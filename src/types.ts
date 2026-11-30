@@ -354,7 +354,88 @@ export interface SchoolAchievement {
   date?: string;
 }
 
-export type ActiveTab = 
+export interface OfficialDocumentDraft {
+  docTitle: string;
+  docNumber: string;
+  docDate: string;
+  signerTitle: string;
+  signerName: string;
+  signerNip: string;
+  content: string;
+}
+
+export type EdmAspectKey = 'A' | 'B' | 'C' | 'D' | 'E';
+
+export interface EdmIndicatorItem {
+  id: string;
+  code: string;
+  aspect: EdmAspectKey;
+  aspectTitle: string;
+  indicator: string;
+  score: 1 | 2 | 3 | 4;
+  conditionDesc: string;
+  evidenceList: string[];
+  selectedEvidences: string[];
+  evidenceNote: string;
+  recommendation: string;
+  rkamNeed: string;
+  estimatedBudget?: number;
+  documentDraft?: OfficialDocumentDraft;
+}
+
+export interface EdmDocument {
+  id: string;
+  academicYear: string;
+  teamChair: string;
+  teamSecretary: string;
+  assessmentDate: string;
+  notes: string;
+  items: EdmIndicatorItem[];
+  updatedAt: number;
+}
+
+export type PkkmComponentKey = '1' | '2' | '3' | '4' | '5';
+
+export type PkkmPeriodType =
+  | 'Tahunan (Tahun ke-1)'
+  | 'Tahunan (Tahun ke-2)'
+  | 'Tahunan (Tahun ke-3)'
+  | 'Empat Tahunan (Tahun ke-4)';
+
+export interface PkkmIndicatorItem {
+  id: string;
+  code: string;
+  component: PkkmComponentKey;
+  componentTitle: string;
+  criteria: string;
+  expectedEvidence: string[];
+  checkedEvidences: string[];
+  score: 1 | 2 | 3 | 4;
+  assessorNote: string;
+  evidenceLink?: string;
+  documentDraft?: OfficialDocumentDraft;
+}
+
+export interface PkkmDocument {
+  id: string;
+  academicYear: string;
+  periodType: PkkmPeriodType;
+  assessmentDate: string;
+  headmasterName: string;
+  headmasterNip: string;
+  assessor1Name: string;
+  assessor1Nip: string;
+  assessor1Role: string;
+  assessor2Name: string;
+  assessor2Nip: string;
+  assessor2Role: string;
+  includeComponent5: boolean;
+  generalNotes: string;
+  items: PkkmIndicatorItem[];
+  updatedAt: number;
+}
+
+export type ActiveTab =
   | 'kiosk'
   | 'dashboard'
   | 'students'
@@ -365,5 +446,7 @@ export type ActiveTab =
   | 'exam'
   | 'katrol'
   | 'achievements'
+  | 'edm'
+  | 'pkkm'
   | 'settings';
 

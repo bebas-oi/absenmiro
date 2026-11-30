@@ -15,6 +15,8 @@ import { AsasAsatView } from './components/AsasAsatView';
 import { KatrolNilaiView } from './components/KatrolNilaiView';
 import { SettingsScheduleView } from './components/SettingsScheduleView';
 import { AchievementsView } from './components/AchievementsView';
+import { EdmView } from './components/EdmView';
+import { PkkmView } from './components/PkkmView';
 
 const MainLayout: React.FC = () => {
   const { viewMode, isAdminLoggedIn, isGuru, activeTab } = useApp();
@@ -52,6 +54,8 @@ const MainLayout: React.FC = () => {
           {activeTab === 'exam' && <AsasAsatView />}
           {activeTab === 'katrol' && <KatrolNilaiView />}
           {activeTab === 'achievements' && <AchievementsView />}
+          {activeTab === 'edm' && <EdmView />}
+          {activeTab === 'pkkm' && <PkkmView />}
           {activeTab === 'settings' && !isGuru && <SettingsScheduleView />}
           {activeTab === 'settings' && isGuru && <DashboardView />}
           {activeTab === 'kiosk' && <KioskScanner />}

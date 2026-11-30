@@ -12,12 +12,15 @@ import {
   ExamScheduleItem,
   ExamType,
   GradeKatrolSheet,
+  PkkmDocument,
+  EdmDocument,
   ScanResultState,
   SchoolSettings,
   SchoolAchievement,
   Student,
   Teacher,
 } from '../types';
+import { createDefaultEdmDocument, createDefaultPkkmDocument } from '../data/edmPkkmTemplates';
 import {
   getSampleAttendanceRecords,
   getTodayDateString,
@@ -312,6 +315,16 @@ interface AppContextType {
   addAchievement: (item: Omit<SchoolAchievement, 'id'>) => SchoolAchievement;
   updateAchievement: (item: SchoolAchievement) => void;
   deleteAchievement: (id: string) => void;
+
+  // EDM & PKKM
+  edmDocuments: Record<string, EdmDocument>;
+  saveEdmDocument: (doc: EdmDocument, silent?: boolean) => void;
+  resetEdmDocument: (academicYear: string) => EdmDocument;
+  copyEdmFromYear: (sourceYear: string, targetYear: string) => boolean;
+  pkkmDocuments: Record<string, PkkmDocument>;
+  savePkkmDocument: (doc: PkkmDocument, silent?: boolean) => void;
+  resetPkkmDocument: (academicYear: string) => PkkmDocument;
+  copyPkkmFromYear: (sourceYear: string, targetYear: string) => boolean;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
@@ -537,6 +550,41 @@ const normalizeSchoolName = (name?: string): string => {
       // ignore
     }
   }, [achievements]);
+
+  // 6.6 EDM & PKKM state (keyed by academicYear)
+  const [edmDocuments, setEdmDocuments] = useState<Record<string, EdmDocument>>(() => {
+    try {
+      const saved = localStorage.getItem('mi_rowosari_edm_v1');
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('mi_rowosari_edm_v1', JSON.stringify(edmDocuments));
+    } catch {
+      // ignore
+    }
+  }, [edmDocuments]);
+
+  const [pkkmDocuments, setPkkmDocuments] = useState<Record<string, PkkmDocument>>(() => {
+    try {
+      const saved = localStorage.getItem('mi_rowosari_pkkm_v1');
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('mi_rowosari_pkkm_v1', JSON.stringify(pkkmDocuments));
+    } catch {
+      // ignore
+    }
+  }, [pkkmDocuments]);
 
   // 7. ASAS & ASAT Exam Schedules state
   const [examSchedules, setExamSchedules] = useState<ExamScheduleItem[]>(() => {
@@ -1019,12 +1067,53 @@ const normalizeSchoolName = (name?: string): string => {
 
   const hasRestrictedGuruScope = isGuru && allowedClassSet.size > 0;
 
+  const sortedStudents = useMemo(() => {
+    const classOrderMap = new Map<string, number>();
+    sortedClasses.forEach((c, idx) => {
+      const key = (c.name || '').trim().toLowerCase();
+      if (key && !classOrderMap.has(key)) {
+        classOrderMap.set(key, idx);
+      }
+    });
+
+    return [...students].sort((a, b) => {
+      const classA = (a.className || '').trim();
+      const classB = (b.className || '').trim();
+      const idxA = classOrderMap.get(classA.toLowerCase());
+      const idxB = classOrderMap.get(classB.toLowerCase());
+
+      if (idxA !== undefined && idxB !== undefined && idxA !== idxB) {
+        return idxA - idxB;
+      }
+      if (idxA !== undefined && idxB === undefined) return -1;
+      if (idxA === undefined && idxB !== undefined) return 1;
+
+      if (classA.toLowerCase() !== classB.toLowerCase()) {
+        const gradeA = getClassGradeNumber({ name: classA, grade: '' });
+        const gradeB = getClassGradeNumber({ name: classB, grade: '' });
+        if (gradeA !== gradeB) return gradeA - gradeB;
+        const classCmp = classA.localeCompare(classB, 'id', {
+          numeric: true,
+          sensitivity: 'base',
+        });
+        if (classCmp !== 0) return classCmp;
+      }
+
+      const nameCmp = (a.name || '').trim().localeCompare((b.name || '').trim(), 'id', {
+        sensitivity: 'base',
+      });
+      if (nameCmp !== 0) return nameCmp;
+
+      return (a.nis || '').localeCompare(b.nis || '', 'id', { numeric: true });
+    });
+  }, [students, sortedClasses]);
+
   const accessibleStudents = useMemo(
     () =>
       hasRestrictedGuruScope
-        ? students.filter((s) => allowedClassSet.has(s.className.toLowerCase()))
-        : students,
-    [hasRestrictedGuruScope, students, allowedClassSet]
+        ? sortedStudents.filter((s) => allowedClassSet.has(s.className.toLowerCase()))
+        : sortedStudents,
+    [hasRestrictedGuruScope, sortedStudents, allowedClassSet]
   );
 
   const accessibleAttendance = useMemo(
@@ -2211,6 +2300,125 @@ const normalizeSchoolName = (name?: string): string => {
     }
   }, []);
 
+  // EDM & PKKM Actions
+  const saveEdmDocument = useCallback((doc: EdmDocument, silent = false) => {
+    const updatedDoc: EdmDocument = { ...doc, updatedAt: Date.now() };
+    setEdmDocuments((prev) => ({
+      ...prev,
+      [doc.academicYear]: updatedDoc,
+    }));
+    if (!silent) {
+      showSuccessToast(`Data EDM Tahun Ajaran ${doc.academicYear} berhasil disimpan.`);
+    }
+  }, []);
+
+  const resetEdmDocument = useCallback(
+    (academicYear: string) => {
+      const fresh = createDefaultEdmDocument(academicYear, {
+        schoolName: settings.schoolName,
+        headmasterName: settings.headmaster,
+        headmasterNip: settings.headmasterNip,
+      });
+      setEdmDocuments((prev) => ({
+        ...prev,
+        [academicYear]: fresh,
+      }));
+      showSuccessToast(`Instrumen EDM Tahun Ajaran ${academicYear} dikembalikan ke standar awal.`);
+      return fresh;
+    },
+    [settings.schoolName, settings.headmaster, settings.headmasterNip]
+  );
+
+  const copyEdmFromYear = useCallback(
+    (sourceYear: string, targetYear: string) => {
+      const source = edmDocuments[sourceYear];
+      if (!source) {
+        showWarningToast(`Belum ada data EDM tersimpan pada Tahun Ajaran ${sourceYear}.`);
+        return false;
+      }
+      const cloned: EdmDocument = {
+        ...source,
+        id: `edm-${targetYear}`,
+        academicYear: targetYear,
+        assessmentDate: new Date().toISOString().split('T')[0],
+        items: source.items.map((item, idx) => ({
+          ...item,
+          id: `edm-item-${targetYear}-${idx + 1}`,
+          evidenceList: [...item.evidenceList],
+          selectedEvidences: [...item.selectedEvidences],
+          documentDraft: item.documentDraft ? { ...item.documentDraft } : undefined,
+        })),
+        updatedAt: Date.now(),
+      };
+      setEdmDocuments((prev) => ({
+        ...prev,
+        [targetYear]: cloned,
+      }));
+      showSuccessToast(`Data EDM berhasil disalin dari TA ${sourceYear} ke TA ${targetYear}.`);
+      return true;
+    },
+    [edmDocuments]
+  );
+
+  const savePkkmDocument = useCallback((doc: PkkmDocument, silent = false) => {
+    const updatedDoc: PkkmDocument = { ...doc, updatedAt: Date.now() };
+    setPkkmDocuments((prev) => ({
+      ...prev,
+      [doc.academicYear]: updatedDoc,
+    }));
+    if (!silent) {
+      showSuccessToast(`Data PKKM Tahun Ajaran ${doc.academicYear} berhasil disimpan.`);
+    }
+  }, []);
+
+  const resetPkkmDocument = useCallback(
+    (academicYear: string) => {
+      const fresh = createDefaultPkkmDocument(academicYear, {
+        headmasterName: settings.headmaster,
+        headmasterNip: settings.headmasterNip,
+        schoolName: settings.schoolName,
+      });
+      setPkkmDocuments((prev) => ({
+        ...prev,
+        [academicYear]: fresh,
+      }));
+      showSuccessToast(`Instrumen PKKM Tahun Ajaran ${academicYear} dikembalikan ke standar awal.`);
+      return fresh;
+    },
+    [settings.headmaster, settings.headmasterNip, settings.schoolName]
+  );
+
+  const copyPkkmFromYear = useCallback(
+    (sourceYear: string, targetYear: string) => {
+      const source = pkkmDocuments[sourceYear];
+      if (!source) {
+        showWarningToast(`Belum ada data PKKM tersimpan pada Tahun Ajaran ${sourceYear}.`);
+        return false;
+      }
+      const cloned: PkkmDocument = {
+        ...source,
+        id: `pkkm-${targetYear}`,
+        academicYear: targetYear,
+        assessmentDate: new Date().toISOString().split('T')[0],
+        items: source.items.map((item, idx) => ({
+          ...item,
+          id: `pkkm-item-${targetYear}-${idx + 1}`,
+          expectedEvidence: [...item.expectedEvidence],
+          checkedEvidences: [...item.checkedEvidences],
+          documentDraft: item.documentDraft ? { ...item.documentDraft } : undefined,
+        })),
+        updatedAt: Date.now(),
+      };
+      setPkkmDocuments((prev) => ({
+        ...prev,
+        [targetYear]: cloned,
+      }));
+      showSuccessToast(`Data PKKM berhasil disalin dari TA ${sourceYear} ke TA ${targetYear}.`);
+      return true;
+    },
+    [pkkmDocuments]
+  );
+
   return (
     <AppContext.Provider
       value={{
@@ -2233,7 +2441,7 @@ const normalizeSchoolName = (name?: string): string => {
         cloudProvider,
         syncWithCloud,
         updateSupabaseConfig,
-        students,
+        students: sortedStudents,
         classes: sortedClasses,
         teachers,
         users,
@@ -2300,6 +2508,14 @@ const normalizeSchoolName = (name?: string): string => {
         addAchievement,
         updateAchievement,
         deleteAchievement,
+        edmDocuments,
+        saveEdmDocument,
+        resetEdmDocument,
+        copyEdmFromYear,
+        pkkmDocuments,
+        savePkkmDocument,
+        resetPkkmDocument,
+        copyPkkmFromYear,
       }}
     >
       {children}

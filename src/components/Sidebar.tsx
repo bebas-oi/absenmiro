@@ -18,6 +18,8 @@ import {
   TrendingUp,
   Award,
   Calendar,
+  ClipboardCheck,
+  UserCheck,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { ActiveTab } from '../types';
@@ -131,6 +133,18 @@ export const Sidebar: React.FC = () => {
           subLabel: 'Penghargaan & Kejuaraan',
           icon: Award,
         },
+        {
+          id: 'edm',
+          label: 'EDM Madrasah',
+          subLabel: 'Evaluasi Diri & RKAM',
+          icon: ClipboardCheck,
+        },
+        {
+          id: 'pkkm',
+          label: 'PKKM Kepala',
+          subLabel: 'Penilaian Kinerja Kepala',
+          icon: UserCheck,
+        },
       ]
     : [
         {
@@ -186,6 +200,18 @@ export const Sidebar: React.FC = () => {
           label: 'Prestasi Sekolah',
           subLabel: 'Penghargaan & Kejuaraan',
           icon: Award,
+        },
+        {
+          id: 'edm',
+          label: 'EDM Madrasah',
+          subLabel: 'Evaluasi Diri & e-RKAM',
+          icon: ClipboardCheck,
+        },
+        {
+          id: 'pkkm',
+          label: 'PKKM Kepala',
+          subLabel: 'Kinerja Kepala Madrasah',
+          icon: UserCheck,
         },
         {
           id: 'settings',

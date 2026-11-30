@@ -671,6 +671,204 @@ export const StudentsClassesView: React.FC = () => {
   };
 
   // =========================================================================
+  // PRINT ROMBEL SUMMARY TABLE (NO, KELAS, WALI KELAS, PA, PI, TOTAL)
+  // =========================================================================
+  const handlePrintRombelSummary = () => {
+    if (classes.length === 0) {
+      showWarningToast('Belum ada data rombel kelas yang dapat dicetak.');
+      return;
+    }
+
+    const escapeHtml = (val: string) =>
+      String(val || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const activeYear = settings.activeAcademicYear || classes[0]?.academicYear || '2026/2027';
+    const todayFormatted = new Intl.DateTimeFormat('id-ID', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+    }).format(new Date());
+
+    let grandMale = 0;
+    let grandFemale = 0;
+    let grandTotal = 0;
+
+    const rowsHtml = classes
+      .map((cls, idx) => {
+        const classStudents = students.filter((s) => s.className === cls.name);
+        const paCount = classStudents.filter((s) => s.gender === 'L').length;
+        const piCount = classStudents.filter((s) => s.gender === 'P').length;
+        const totalCount = classStudents.length;
+
+        grandMale += paCount;
+        grandFemale += piCount;
+        grandTotal += totalCount;
+
+        const homeroom =
+          teachers.find((t) => t.id === cls.homeroomTeacherId) ||
+          teachers.find((t) => t.assignedClass === cls.name);
+        const waliName = homeroom ? homeroom.name : 'Belum Ditentukan';
+
+        return `
+          <tr>
+            <td style="text-align:center;">${idx + 1}</td>
+            <td style="font-weight:700;">${escapeHtml(cls.name)}</td>
+            <td>${escapeHtml(waliName)}</td>
+            <td style="text-align:center;font-weight:700;">${paCount}</td>
+            <td style="text-align:center;font-weight:700;">${piCount}</td>
+            <td style="text-align:center;font-weight:800;color:#065f46;">${totalCount}</td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    const html = `
+      <!DOCTYPE html>
+      <html lang="id">
+      <head>
+        <base href="${origin}/" />
+        <meta charset="UTF-8" />
+        <title>Rekapitulasi Data Rombel Kelas - MI Islamiyah Rowosari</title>
+        <style>
+          @page { size: 215mm 330mm; margin: 12mm; }
+          *, *::before, *::after {
+            box-sizing: border-box;
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+            color-adjust: exact !important;
+          }
+          body {
+            font-family: 'Times New Roman', Times, serif;
+            color: #0f172a;
+            margin: 0;
+            padding: 8px;
+            font-size: 11.5px;
+            background: #ffffff;
+          }
+          .doc-title {
+            text-align: center;
+            margin: 12px 0 14px 0;
+          }
+          .doc-title h3 {
+            margin: 0;
+            font-size: 14.5px;
+            font-weight: 800;
+            text-decoration: underline;
+            text-transform: uppercase;
+            letter-spacing: 0.4px;
+          }
+          .doc-title p {
+            margin: 4px 0 0 0;
+            font-size: 11.5px;
+            font-weight: 700;
+            color: #047857;
+          }
+          .data-table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 8px;
+            margin-bottom: 22px;
+          }
+          .data-table th {
+            background: #065f46 !important;
+            color: #ffffff !important;
+            font-size: 11px;
+            font-weight: 800;
+            text-transform: uppercase;
+            padding: 8px 7px;
+            border: 1px solid #065f46;
+            text-align: center;
+          }
+          .data-table td {
+            padding: 7px 8px;
+            border: 1px solid #94a3b8;
+            font-size: 11px;
+          }
+          .data-table tbody tr:nth-child(even) td {
+            background: #f8fafc !important;
+          }
+          .data-table tfoot td {
+            background: #ecfdf5 !important;
+            font-weight: 800;
+            font-size: 11.5px;
+            border: 1px solid #065f46;
+            color: #064e3b;
+          }
+          .signs {
+            display: flex;
+            justify-content: flex-end;
+            padding: 0 24px;
+            margin-top: 26px;
+            page-break-inside: avoid;
+            font-size: 11.5px;
+          }
+          .sign-box {
+            text-align: center;
+            width: 240px;
+          }
+          .sign-space {
+            height: 58px;
+          }
+        </style>
+      </head>
+      <body>
+        <div class="sub-doc-page">
+          ${buildOfficialKopHtml(origin, { compact: true })}
+
+          <div class="doc-title">
+            <h3>REKAPITULASI DATA ROMBONGAN BELAJAR (ROMBEL)</h3>
+            <p>${escapeHtml(settings.schoolName || 'MI Islamiyah Rowosari')} &bull; TAHUN AJARAN ${escapeHtml(activeYear)}</p>
+          </div>
+
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width:40px;">No</th>
+                <th style="width:120px;">Kelas</th>
+                <th>Wali Kelas</th>
+                <th style="width:88px;">Jumlah Pa</th>
+                <th style="width:88px;">Jumlah Pi</th>
+                <th style="width:88px;">Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsHtml}
+            </tbody>
+            <tfoot>
+              <tr>
+                <td colspan="3" style="text-align:center;text-transform:uppercase;letter-spacing:0.4px;">
+                  Jumlah Keseluruhan (${classes.length} Rombel)
+                </td>
+                <td style="text-align:center;">${grandMale}</td>
+                <td style="text-align:center;">${grandFemale}</td>
+                <td style="text-align:center;">${grandTotal}</td>
+              </tr>
+            </tfoot>
+          </table>
+
+          <div class="signs">
+            <div class="sign-box">
+              <p style="margin:0;">Rowosari, ${escapeHtml(todayFormatted)}</p>
+              <p style="margin:2px 0 0 0;font-weight:700;">Kepala Madrasah</p>
+              <div class="sign-space"></div>
+              <p style="margin:0;font-weight:800;text-decoration:underline;">${escapeHtml(settings.headmaster)}</p>
+              <p style="margin:2px 0 0 0;font-size:10.5px;color:#334155;">NIP. ${escapeHtml(settings.headmasterNip || '-')}</p>
+            </div>
+          </div>
+        </div>
+      </body>
+      </html>
+    `;
+
+    printHtmlDocument(html);
+  };
+
+  // =========================================================================
   // BULK PHOTO UPLOAD & AUTO MATCHING BY NIS / STUDENT NAME
   // =========================================================================
   const normalizePhotoText = (raw: string) =>
@@ -967,10 +1165,13 @@ export const StudentsClassesView: React.FC = () => {
                     </option>
                   )}
                   {accessibleClasses.map((cls) => {
-                    const count = accessibleStudents.filter((s) => s.className === cls.name).length;
+                    const clsList = accessibleStudents.filter((s) => s.className === cls.name);
+                    const count = clsList.length;
+                    const male = clsList.filter((s) => s.gender === 'L').length;
+                    const female = clsList.filter((s) => s.gender === 'P').length;
                     return (
                       <option key={cls.id} value={cls.name}>
-                        {cls.name} ({count} Siswa)
+                        {cls.name} ({count} Siswa • L:{male} / P:{female})
                       </option>
                     );
                   })}
@@ -1261,13 +1462,21 @@ export const StudentsClassesView: React.FC = () => {
                 Tambah, ubah nama/tingkat rombel (otomatis memperbarui kelas siswa terkait), atau hapus rombel yang tidak dipakai.
               </p>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => setActiveSubTab('students')}
                 className="px-3.5 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 font-black text-xs uppercase tracking-wider cursor-pointer"
               >
                 Kembali ke Data Siswa
+              </button>
+              <button
+                type="button"
+                onClick={handlePrintRombelSummary}
+                className="px-4 py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-950 text-white font-black text-xs uppercase tracking-wider shadow-md flex items-center space-x-1.5 cursor-pointer"
+              >
+                <Printer className="w-4 h-4 text-emerald-400" />
+                <span>Cetak Rombel</span>
               </button>
               <button
                 type="button"
@@ -1280,9 +1489,49 @@ export const StudentsClassesView: React.FC = () => {
             </div>
           </div>
 
+          {/* Ringkasan Total Siswa & Gender Semua Rombel */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-xs">
+              <div className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                Total Rombel
+              </div>
+              <div className="text-xl font-black text-slate-900 mt-0.5">
+                {classes.length} <span className="text-xs font-bold text-slate-500">Kelas</span>
+              </div>
+            </div>
+            <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-xs">
+              <div className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                Total Seluruh Siswa
+              </div>
+              <div className="text-xl font-black text-emerald-700 mt-0.5">
+                {students.length} <span className="text-xs font-bold text-emerald-600">Siswa</span>
+              </div>
+            </div>
+            <div className="bg-blue-50/70 rounded-2xl border border-blue-200 p-3.5 shadow-xs">
+              <div className="text-[10px] font-black uppercase tracking-wider text-blue-700">
+                Total Laki-laki (L)
+              </div>
+              <div className="text-xl font-black text-blue-900 mt-0.5">
+                {students.filter((s) => s.gender === 'L').length}{' '}
+                <span className="text-xs font-bold text-blue-700">Siswa</span>
+              </div>
+            </div>
+            <div className="bg-rose-50/70 rounded-2xl border border-rose-200 p-3.5 shadow-xs">
+              <div className="text-[10px] font-black uppercase tracking-wider text-rose-700">
+                Total Perempuan (P)
+              </div>
+              <div className="text-xl font-black text-rose-900 mt-0.5">
+                {students.filter((s) => s.gender === 'P').length}{' '}
+                <span className="text-xs font-bold text-rose-700">Siswa</span>
+              </div>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {classes.map((cls) => {
               const classStudents = students.filter((s) => s.className === cls.name);
+              const maleCount = classStudents.filter((s) => s.gender === 'L').length;
+              const femaleCount = classStudents.filter((s) => s.gender === 'P').length;
               const homeroom =
                 teachers.find((t) => t.id === cls.homeroomTeacherId) ||
                 teachers.find((t) => t.assignedClass === cls.name);
@@ -1309,12 +1558,24 @@ export const StudentsClassesView: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200 text-xs space-y-1">
+                  <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200 text-xs space-y-2">
                     <div className="flex items-center justify-between text-slate-600">
                       <span>Total Siswa:</span>
                       <strong className="text-slate-900">{classStudents.length} Siswa</strong>
                     </div>
-                    <div className="flex items-center justify-between text-slate-600">
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-800">
+                        <span className="font-bold text-[11px]">Laki-laki (L)</span>
+                        <strong className="font-black">{maleCount}</strong>
+                      </div>
+                      <div className="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800">
+                        <span className="font-bold text-[11px]">Perempuan (P)</span>
+                        <strong className="font-black">{femaleCount}</strong>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between text-slate-600 pt-1 border-t border-slate-200/70">
                       <span>Wali Kelas:</span>
                       <strong className="text-emerald-700 truncate max-w-[160px]">
                         {homeroom ? homeroom.name : 'Belum Ditentukan'}
