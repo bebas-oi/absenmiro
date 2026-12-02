@@ -25,13 +25,21 @@ import {
   Image as ImageIcon,
   Link as LinkIcon,
   Upload,
+  CalendarDays,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { ClassRoom, ImportPreviewResult, Student } from '../types';
+import { ClassRoom, ImportPreviewResult, LessonScheduleEntry, Student } from '../types';
 import { showConfirmDialog, showSuccessToast, showWarningToast } from '../utils/alerts';
 import { downloadStudentExcelTemplate, parseAndValidateStudentExcel } from '../utils/excelUtils';
 import { convertGoogleDriveUrl, getAvatarFallback, getStudentPhotoSrc, isGoogleDriveUrl } from '../utils/googleDriveUtils';
 import { buildOfficialKopHtml, printHtmlDocument } from '../utils/printUtils';
+import {
+  ClassScheduleModal,
+  getScheduleForClass,
+  loadRombelSchedules,
+  printRombelSchedulesHtml,
+  saveRombelSchedules,
+} from './ClassScheduleModal';
 
 export const StudentsClassesView: React.FC = () => {
   const {
@@ -118,6 +126,38 @@ export const StudentsClassesView: React.FC = () => {
     academicYear: '2026/2027',
     homeroomTeacherId: '',
   });
+
+  // Rombel Lesson Schedules State
+  const [schedulesMap, setSchedulesMap] = useState<Record<string, LessonScheduleEntry[]>>(() =>
+    loadRombelSchedules()
+  );
+  const [scheduleTargetClass, setScheduleTargetClass] = useState<ClassRoom | null>(null);
+
+  const handleUpdateClassSchedule = (
+    classRoom: ClassRoom,
+    nextEntries: LessonScheduleEntry[]
+  ) => {
+    setSchedulesMap((prev) => {
+      const updated = {
+        ...prev,
+        [classRoom.id]: nextEntries,
+      };
+      saveRombelSchedules(updated);
+      return updated;
+    });
+  };
+
+  const handleOpenScheduleForFilter = () => {
+    const target =
+      selectedClassFilter !== 'all'
+        ? accessibleClasses.find((c) => c.name === selectedClassFilter)
+        : accessibleClasses[0];
+    if (!target) {
+      showWarningToast('Belum ada rombel kelas tersedia untuk melihat jadwal pelajaran.');
+      return;
+    }
+    setScheduleTargetClass(target);
+  };
 
   // Filter accessible students
   const filteredStudents = accessibleStudents.filter((student) => {
@@ -1235,6 +1275,20 @@ export const StudentsClassesView: React.FC = () => {
                 </span>
               </button>
 
+              <button
+                type="button"
+                onClick={handleOpenScheduleForFilter}
+                className="px-3.5 py-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-2xl font-black text-xs uppercase tracking-wider flex items-center space-x-1.5 cursor-pointer transition-colors"
+                title="Lihat, edit, dan cetak jadwal pelajaran rombel"
+              >
+                <CalendarDays className="w-3.5 h-3.5 text-indigo-700" />
+                <span>
+                  {selectedClassFilter === 'all'
+                    ? 'JADWAL PELAJARAN'
+                    : `JADWAL ${selectedClassFilter.toUpperCase()}`}
+                </span>
+              </button>
+
               {!isGuru && (
                 <button
                   type="button"
@@ -1472,6 +1526,15 @@ export const StudentsClassesView: React.FC = () => {
               </button>
               <button
                 type="button"
+                onClick={() => printRombelSchedulesHtml(classes, schedulesMap, teachers, settings)}
+                className="px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs uppercase tracking-wider shadow-md flex items-center space-x-1.5 cursor-pointer"
+                title="Cetak Jadwal Pelajaran seluruh rombel (Senin - Sabtu)"
+              >
+                <CalendarDays className="w-4 h-4" />
+                <span>Cetak Semua Jadwal</span>
+              </button>
+              <button
+                type="button"
                 onClick={handlePrintRombelSummary}
                 className="px-4 py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-950 text-white font-black text-xs uppercase tracking-wider shadow-md flex items-center space-x-1.5 cursor-pointer"
               >
@@ -1535,6 +1598,9 @@ export const StudentsClassesView: React.FC = () => {
               const homeroom =
                 teachers.find((t) => t.id === cls.homeroomTeacherId) ||
                 teachers.find((t) => t.assignedClass === cls.name);
+              const lessonCount = getScheduleForClass(schedulesMap, cls, teachers).filter(
+                (entry) => !entry.isBreak
+              ).length;
 
               return (
                 <div
@@ -1581,45 +1647,63 @@ export const StudentsClassesView: React.FC = () => {
                         {homeroom ? homeroom.name : 'Belum Ditentukan'}
                       </strong>
                     </div>
+
+                    <div className="flex items-center justify-between text-slate-600 pt-1 border-t border-slate-200/70">
+                      <span>Jadwal Pelajaran:</span>
+                      <strong className="text-indigo-700">
+                        {lessonCount} JP &bull; Senin–Sabtu
+                      </strong>
+                    </div>
                   </div>
 
-                  <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-slate-100">
+                  <div className="space-y-2 pt-1 border-t border-slate-100">
                     <button
                       type="button"
-                      onClick={() => {
-                        setSelectedClassFilter(cls.name);
-                        setActiveSubTab('students');
-                      }}
-                      className="flex-1 py-2 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-black uppercase tracking-wider cursor-pointer transition-colors"
+                      onClick={() => setScheduleTargetClass(cls)}
+                      className="w-full py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-black uppercase tracking-wider flex items-center justify-center space-x-1.5 cursor-pointer transition-colors shadow-xs"
                     >
-                      Lihat Siswa
+                      <CalendarDays className="w-3.5 h-3.5" />
+                      <span>Jadwal Pelajaran ({lessonCount} JP)</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => handlePrintClassStudents(cls.name)}
-                      className="py-2 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-black uppercase flex items-center space-x-1 cursor-pointer transition-colors"
-                      title={`Cetak Data Siswa ${cls.name} & Wali Kelas`}
-                    >
-                      <Printer className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>Cetak</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleOpenEditClass(cls)}
-                      className="py-2 px-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-black uppercase flex items-center space-x-1 cursor-pointer transition-colors"
-                      title="Edit Rombel"
-                    >
-                      <Edit2 className="w-3.5 h-3.5" />
-                      <span>Edit</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteClass(cls)}
-                      className="py-2 px-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-black uppercase flex items-center cursor-pointer transition-colors"
-                      title="Hapus Rombel"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+
+                    <div className="flex items-center justify-between gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedClassFilter(cls.name);
+                          setActiveSubTab('students');
+                        }}
+                        className="flex-1 py-2 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-black uppercase tracking-wider cursor-pointer transition-colors"
+                      >
+                        Lihat Siswa
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handlePrintClassStudents(cls.name)}
+                        className="py-2 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-black uppercase flex items-center space-x-1 cursor-pointer transition-colors"
+                        title={`Cetak Data Siswa ${cls.name} & Wali Kelas`}
+                      >
+                        <Printer className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Cetak</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEditClass(cls)}
+                        className="py-2 px-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-black uppercase flex items-center space-x-1 cursor-pointer transition-colors"
+                        title="Edit Rombel"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                        <span>Edit</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteClass(cls)}
+                        className="py-2 px-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-black uppercase flex items-center cursor-pointer transition-colors"
+                        title="Hapus Rombel"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 </div>
               );
@@ -2436,6 +2520,21 @@ export const StudentsClassesView: React.FC = () => {
             </form>
           </div>
         </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL 5: JADWAL PELAJARAN PER ROMBEL                                  */}
+      {/* ===================================================================== */}
+      {scheduleTargetClass && (
+        <ClassScheduleModal
+          cls={scheduleTargetClass}
+          allClasses={accessibleClasses}
+          teachers={teachers}
+          settings={settings}
+          schedulesMap={schedulesMap}
+          onUpdateClassSchedule={handleUpdateClassSchedule}
+          onClose={() => setScheduleTargetClass(null)}
+        />
       )}
     </div>
   );

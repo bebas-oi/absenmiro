@@ -62,6 +62,19 @@ export interface ClassRoom {
   homeroomTeacherId?: string;
 }
 
+export type LessonDay = 'Senin' | 'Selasa' | 'Rabu' | 'Kamis' | 'Jumat' | 'Sabtu';
+
+export interface LessonScheduleEntry {
+  id: string;
+  day: LessonDay;
+  period: number;
+  timeStart: string;
+  timeEnd: string;
+  subject: string;
+  teacherName?: string;
+  isBreak?: boolean;
+}
+
 export interface Teacher {
   id: string;
   name: string;
@@ -435,9 +448,194 @@ export interface PkkmDocument {
   updatedAt: number;
 }
 
+export type StrukType = 'pulsa' | 'internet' | 'listrik' | 'custom';
+
+export interface StrukReceipt {
+  id: string;
+  academicYear: string;
+  type: StrukType;
+  providerTitle: string;
+  providerSubtitle: string;
+  providerAddress: string;
+  transactionTitle: string;
+  receiptNumber: string;
+  transactionDate: string;
+  transactionTime: string;
+  customerIdLabel: string;
+  customerIdValue: string;
+  customerName: string;
+  productLabel: string;
+  periodOrSnLabel: string;
+  periodOrSnValue: string;
+  baseAmount: number;
+  adminFee: number;
+  discount: number;
+  paymentMethod: string;
+  cashierName: string;
+  statusLabel: string;
+  footerNote: string;
+  paperSize: '58mm' | '80mm' | 'A4' | '11x20cm';
+  updatedAt: number;
+}
+
+export interface NotaLineItem {
+  id: string;
+  itemName: string;
+  qty: number;
+  unit: string;
+  unitPrice: number;
+}
+
+export interface NotaDocument {
+  id: string;
+  academicYear: string;
+  notaNumber: string;
+  notaDate: string;
+  storeName: string;
+  storeTagline: string;
+  storeAddress: string;
+  storePhone: string;
+  buyerName: string;
+  buyerAddress: string;
+  paymentStatus: 'LUNAS' | 'TUNAI' | 'BELUM LUNAS';
+  items: NotaLineItem[];
+  discount: number;
+  notes: string;
+  sellerName: string;
+  receiverName: string;
+  accentColor: 'slate' | 'emerald' | 'blue' | 'rose';
+  paperSize: 'A5' | 'F4' | 'A4';
+  updatedAt: number;
+}
+
+export type LetterCategory =
+  | 'pemberitahuan'
+  | 'undangan'
+  | 'surat_tugas'
+  | 'keterangan'
+  | 'edaran'
+  | 'lainnya';
+
+export interface LetterDetailRow {
+  id: string;
+  label: string;
+  value: string;
+}
+
+export interface SchoolLetter {
+  id: string;
+  academicYear: string;
+  category: LetterCategory;
+  showTopMaarifLine: boolean;
+  kopLine1: string;
+  kopTitle: string;
+  kopSubTitle: string;
+  kopSkLine: string;
+  kopEmailLine: string;
+  kopAddressLine: string;
+  letterNumber: string;
+  attachment: string;
+  subject: string;
+  recipientLine1: string;
+  recipientLine2: string;
+  recipientLine3: string;
+  openingGreeting: string;
+  bodyContent: string;
+  detailRows: LetterDetailRow[];
+  closingParagraph: string;
+  closingMotto: string;
+  closingGreeting: string;
+  city: string;
+  letterDate: string;
+  signerTitle: string;
+  signerName: string;
+  signerNip: string;
+  showStamp: boolean;
+  showSignature: boolean;
+  stampOffsetX?: number;
+  stampOffsetY?: number;
+  stampSize?: number;
+  signatureOffsetX?: number;
+  signatureOffsetY?: number;
+  signatureScale?: number;
+  customStampUrl?: string;
+  customSignatureUrl?: string;
+  paperSize: 'A4' | 'F4';
+  updatedAt: number;
+}
+
+export type OrgChartTier = 'pembina' | 'kepala' | 'staf' | 'waka' | 'guru' | 'siswa';
+
+export interface OrgChartNode {
+  id: string;
+  tier: OrgChartTier;
+  roleTitle: string;
+  personName: string;
+  nip?: string;
+  unitDetail?: string;
+}
+
+export interface SchoolProfileData {
+  // Identitas & Legalitas
+  educationLevel: string;
+  schoolStatus: 'Swasta' | 'Negeri';
+  foundingFoundation: string;
+  skMenkumham: string;
+  foundingYear: string;
+  skPendirianNo: string;
+  skPendirianDate: string;
+  skOperasionalNo: string;
+  skOperasionalDate: string;
+  accreditationStatus: string;
+  accreditationScore: string;
+  accreditationYear: string;
+  accreditationSk: string;
+  npwp: string;
+  // Kepala & Operator
+  headmasterStartDate: string;
+  operatorName: string;
+  operatorPhone: string;
+  committeeChairName: string;
+  foundationChairName: string;
+  // Tanah, Bangunan & Sarana
+  landArea: string;
+  buildingArea: string;
+  yardArea: string;
+  landOwnershipStatus: string;
+  landCertificateNo: string;
+  classroomsCount: string;
+  teacherRoomsCount: string;
+  libraryCount: string;
+  mosqueCount: string;
+  toiletCount: string;
+  electricityPower: string;
+  internetProvider: string;
+  // Alamat & Kontak
+  rtRw: string;
+  province: string;
+  postalCode: string;
+  phone: string;
+  email: string;
+  website: string;
+  coordinates: string;
+  // Visi, Misi & Tujuan
+  motto: string;
+  vision: string;
+  visionIndicators: string[];
+  missions: string[];
+  goals: string[];
+  shortHistory: string;
+  // Struktur Organisasi
+  orgNodes: OrgChartNode[];
+  orgChartDecreeNo: string;
+  orgChartAcademicYear: string;
+  updatedAt: number;
+}
+
 export type ActiveTab =
   | 'kiosk'
   | 'dashboard'
+  | 'profile'
   | 'students'
   | 'teachers'
   | 'users'
@@ -448,5 +646,7 @@ export type ActiveTab =
   | 'achievements'
   | 'edm'
   | 'pkkm'
+  | 'receipts'
+  | 'letters'
   | 'settings';
 

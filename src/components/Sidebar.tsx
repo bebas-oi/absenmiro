@@ -20,6 +20,9 @@ import {
   Calendar,
   ClipboardCheck,
   UserCheck,
+  Receipt,
+  Mail,
+  Landmark,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { ActiveTab } from '../types';
@@ -92,6 +95,12 @@ export const Sidebar: React.FC = () => {
           icon: LayoutDashboard,
         },
         {
+          id: 'profile',
+          label: 'Profil Madrasah',
+          subLabel: 'Visi Misi, Data & Struktur',
+          icon: Landmark,
+        },
+        {
           id: 'students',
           label: 'Data Siswa',
           subLabel: `${accessibleStudents.length} Siswa (${guruClassBadge})`,
@@ -145,6 +154,18 @@ export const Sidebar: React.FC = () => {
           subLabel: 'Penilaian Kinerja Kepala',
           icon: UserCheck,
         },
+        {
+          id: 'receipts',
+          label: 'Struk & Nota',
+          subLabel: 'Pulsa, Internet & Nota SPJ',
+          icon: Receipt,
+        },
+        {
+          id: 'letters',
+          label: 'Surat-Surat',
+          subLabel: 'Surat Resmi & Penomoran',
+          icon: Mail,
+        },
       ]
     : [
         {
@@ -152,6 +173,12 @@ export const Sidebar: React.FC = () => {
           label: 'Dashboard Statistik',
           subLabel: 'Ringkasan & Tren Kehadiran',
           icon: LayoutDashboard,
+        },
+        {
+          id: 'profile',
+          label: 'Profil Madrasah',
+          subLabel: 'Visi Misi, Lahan & Struktur',
+          icon: Landmark,
         },
         {
           id: 'students',
@@ -212,6 +239,18 @@ export const Sidebar: React.FC = () => {
           label: 'PKKM Kepala',
           subLabel: 'Kinerja Kepala Madrasah',
           icon: UserCheck,
+        },
+        {
+          id: 'receipts',
+          label: 'Struk & Nota',
+          subLabel: 'Pulsa, Internet & Nota SPJ',
+          icon: Receipt,
+        },
+        {
+          id: 'letters',
+          label: 'Surat-Surat',
+          subLabel: 'Surat Resmi & Nomor Otomatis',
+          icon: Mail,
         },
         {
           id: 'settings',
