@@ -24,6 +24,7 @@ import {
   ShieldCheck,
   Trash2,
   Users,
+  Copy,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { initialExamInstruments } from '../data/initialData';
@@ -34,6 +35,7 @@ import {
   ExamScheduleItem,
   ExamType,
 } from '../types';
+import { copyTextToClipboard } from '../utils/clipboardUtils';
 import { buildOfficialKopHtml, downloadDaftarHadirSatuLembarPdf, downloadF4PortraitPdf, printHtmlDocument } from '../utils/printUtils';
 import { showErrorToast, showSuccessToast, showWarningToast } from '../utils/alerts';
 
@@ -2521,6 +2523,47 @@ const handlePrintDaftarHadirSemuaMapel = () => {
         </div>
       `
     );
+  };
+
+  const handleCopyDaftarNilaiToExcel = async (mode: 'column' | 'table') => {
+    const classStudents = [
+      ...accessibleStudents.filter(
+        (s) => s.className === subMenuClass && s.status === 'aktif'
+      ),
+    ].sort((a, b) => a.name.localeCompare(b.name, 'id', { sensitivity: 'base' }));
+
+    if (classStudents.length === 0) {
+      showWarningToast(`Belum ada siswa aktif pada kelas ${subMenuClass}.`);
+      return;
+    }
+
+    let tsv = '';
+    if (mode === 'column') {
+      tsv = classStudents.map((st) => (scoreMap[st.id] || '').trim()).join('\n');
+    } else {
+      const header = ['No', 'NISN', 'Nama Siswa', 'L/P', `Nilai ${examType} (${currentSubjectData.subject})`].join('\t');
+      const body = classStudents.map((st, idx) =>
+        [
+          idx + 1,
+          st.nisn || st.nis || '-',
+          st.name,
+          st.gender,
+          (scoreMap[st.id] || '').trim(),
+        ].join('\t')
+      );
+      tsv = [header, ...body].join('\n');
+    }
+
+    const ok = await copyTextToClipboard(tsv);
+    if (ok) {
+      showSuccessToast(
+        mode === 'column'
+          ? `Kolom Nilai ${examType} (${classStudents.length} siswa) disalin! Langsung tekan Ctrl+V di Excel.`
+          : `Tabel Nilai ${examType} ${subMenuClass} disalin! Langsung tekan Ctrl+V di Excel.`
+      );
+    } else {
+      showErrorToast('Gagal menyalin nilai ke clipboard.');
+    }
   };
 
   // DAFTAR NILAI 1 LEMBAR PER KELAS (F4 LANDSCAPE 330x215mm): matriks siswa (A-Z) x semua mapel kelas itu
@@ -5382,6 +5425,24 @@ const handlePrintDaftarHadirSemuaMapel = () => {
                       </table>
                     </div>
                     <div className="flex flex-wrap items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => handleCopyDaftarNilaiToExcel('column')}
+                        className="px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-black uppercase text-xs flex items-center space-x-2 cursor-pointer"
+                        title="Salin hanya kolom nilai (urut A-Z) untuk langsung Ctrl+V ke Excel"
+                      >
+                        <Copy className="w-4 h-4" />
+                        <span>Salin Kolom Nilai (Excel)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyDaftarNilaiToExcel('table')}
+                        className="px-4 py-2.5 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white font-black uppercase text-xs flex items-center space-x-2 cursor-pointer"
+                        title="Salin tabel No, NISN, Nama, L/P, dan Nilai untuk langsung Ctrl+V ke Excel"
+                      >
+                        <FileSpreadsheet className="w-4 h-4" />
+                        <span>Salin Tabel (Excel)</span>
+                      </button>
                       <button
                         type="button"
                         onClick={handlePrintDaftarNilai}

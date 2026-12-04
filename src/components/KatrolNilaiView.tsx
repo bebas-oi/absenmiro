@@ -20,11 +20,16 @@ import {
   BookOpen,
   X,
   FolderOpen,
+  Copy,
+  Check,
+  Table2,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { useApp } from '../context/AppContext';
 import { GradeKatrolSheet, KatrolMethod } from '../types';
 import { computeKatrolGrades, formatScoreDisplay, parseScoreInput } from '../utils/katrolNilai';
+import { copyTextToClipboard } from '../utils/clipboardUtils';
+import { CopyGradesExcelModal } from './CopyGradesExcelModal';
 import { buildOfficialKopHtml, downloadF4PortraitPdf, printHtmlDocument } from '../utils/printUtils';
 import {
   showConfirmDialog,
@@ -208,6 +213,8 @@ export const KatrolNilaiView: React.FC = () => {
 
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [isPasteModalOpen, setIsPasteModalOpen] = useState<boolean>(false);
+  const [isCopyModalOpen, setIsCopyModalOpen] = useState<boolean>(false);
+  const [copiedQuickKind, setCopiedQuickKind] = useState<'final' | 'raw' | 'table' | null>(null);
   const [pasteText, setPasteText] = useState<string>('');
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState<boolean>(false);
@@ -635,6 +642,74 @@ export const KatrolNilaiView: React.FC = () => {
     showSuccessToast(`${applied} nilai berhasil ditempel ke daftar siswa (urut A–Z).`);
   };
 
+  // Copy 1-column or full table TSV directly to Excel clipboard
+  const handleQuickCopyExcel = async (mode: 'final' | 'raw' | 'table') => {
+    if (rows.length === 0) {
+      showWarningToast('Tidak ada data siswa untuk disalin.');
+      return;
+    }
+
+    let tsv = '';
+    if (mode === 'final') {
+      tsv = rows
+        .map((r) => (r.finalScore !== null ? formatScoreDisplay(r.finalScore, roundDigits) : ''))
+        .join('\n');
+    } else if (mode === 'raw') {
+      tsv = rows
+        .map((r) => (r.rawScore !== null ? formatScoreDisplay(r.rawScore, roundDigits) : ''))
+        .join('\n');
+    } else {
+      const header = [
+        'No',
+        'NISN',
+        'NIS',
+        'Nama Siswa',
+        'L/P',
+        'Nilai Murni',
+        'Selisih',
+        'Nilai Katrol',
+        'Status KKM',
+        'Predikat',
+      ].join('\t');
+      const body = rows.map((r, idx) =>
+        [
+          idx + 1,
+          r.student.nisn || '-',
+          r.student.nis || '-',
+          r.student.name,
+          r.student.gender,
+          r.rawScore !== null ? formatScoreDisplay(r.rawScore, roundDigits) : '',
+          r.diff !== null
+            ? r.diff > 0
+              ? `+${formatScoreDisplay(r.diff, roundDigits)}`
+              : formatScoreDisplay(r.diff, roundDigits)
+            : '',
+          r.finalScore !== null ? formatScoreDisplay(r.finalScore, roundDigits) : '',
+          r.finalScore === null ? '-' : r.isPassedFinal ? 'TUNTAS' : 'BELUM TUNTAS',
+          r.predicate,
+        ].join('\t')
+      );
+      tsv = [header, ...body].join('\n');
+    }
+
+    const ok = await copyTextToClipboard(tsv);
+    if (ok) {
+      setCopiedQuickKind(mode);
+      setTimeout(() => setCopiedQuickKind(null), 2200);
+      const label =
+        mode === 'final'
+          ? 'Kolom Nilai Katrol'
+          : mode === 'raw'
+          ? 'Kolom Nilai Murni'
+          : 'Tabel Nilai Lengkap';
+      showSuccessToast(
+        `${label} (${rows.length} siswa, urut A–Z) disalin! Langsung tekan Ctrl+V di Excel.`
+      );
+    } else {
+      showErrorToast('Gagal menyalin ke clipboard.');
+    }
+  };
+
   // Import Excel (.xlsx / .csv)
   const handleImportExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1060,6 +1135,16 @@ export const KatrolNilaiView: React.FC = () => {
           >
             <Save className="w-4 h-4" />
             <span>{isSaving ? 'Menyimpan...' : 'Simpan Data'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsCopyModalOpen(true)}
+            className="px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-black uppercase tracking-wider text-xs flex items-center space-x-2 cursor-pointer shadow-sm"
+            title="Salin gabungan Nilai ASAS & Nilai Harian untuk langsung di-paste ke Excel"
+          >
+            <Table2 className="w-4 h-4" />
+            <span>Salin ASAS &amp; Harian</span>
           </button>
 
           <button
@@ -1823,6 +1908,48 @@ export const KatrolNilaiView: React.FC = () => {
 
             <button
               type="button"
+              onClick={() => handleQuickCopyExcel('final')}
+              className="px-3.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-black uppercase tracking-wider flex items-center space-x-1.5 cursor-pointer"
+              title="Salin kolom Nilai Katrol (urut A-Z) untuk langsung Ctrl+V ke Excel"
+            >
+              {copiedQuickKind === 'final' ? (
+                <Check className="w-3.5 h-3.5 text-emerald-600" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              <span>{copiedQuickKind === 'final' ? 'Tersalin!' : 'Salin Kolom Nilai'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleQuickCopyExcel('raw')}
+              className="px-3.5 py-2 rounded-xl bg-violet-50 hover:bg-violet-100 text-violet-800 border border-violet-200 text-xs font-black uppercase tracking-wider flex items-center space-x-1.5 cursor-pointer"
+              title="Salin kolom Nilai Murni (urut A-Z) untuk langsung Ctrl+V ke Excel"
+            >
+              {copiedQuickKind === 'raw' ? (
+                <Check className="w-3.5 h-3.5 text-emerald-600" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              <span>{copiedQuickKind === 'raw' ? 'Tersalin!' : 'Salin Murni'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleQuickCopyExcel('table')}
+              className="px-3.5 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-xs font-black uppercase tracking-wider flex items-center space-x-1.5 cursor-pointer"
+              title="Salin seluruh tabel (Nama + Nilai Murni + Nilai Katrol) dalam format Excel"
+            >
+              {copiedQuickKind === 'table' ? (
+                <Check className="w-3.5 h-3.5 text-emerald-600" />
+              ) : (
+                <Table2 className="w-3.5 h-3.5" />
+              )}
+              <span>{copiedQuickKind === 'table' ? 'Tersalin!' : 'Salin Tabel Excel'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => fileInputRef.current?.click()}
               className="px-3.5 py-2 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 text-xs font-black uppercase tracking-wider flex items-center space-x-1.5 cursor-pointer"
             >
@@ -2087,6 +2214,28 @@ export const KatrolNilaiView: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Combined ASAS & Harian Copy Modal */}
+      <CopyGradesExcelModal
+        isOpen={isCopyModalOpen}
+        onClose={() => setIsCopyModalOpen(false)}
+        initialClassName={className}
+        initialSubject={subject}
+        accessibleClasses={accessibleClasses}
+        allStudents={accessibleStudents}
+        savedSheets={accessibleGradeKatrolSheets}
+        activeDraft={{
+          assessmentType,
+          className,
+          subject,
+          topicLabel,
+          rows: rows.map((r) => ({
+            student: r.student,
+            rawScore: r.rawScore,
+            finalScore: r.finalScore,
+          })),
+        }}
+      />
 
       {/* Modal Tambah Kelas dari Katrol Nilai */}
       {isAddClassModalOpen && (
