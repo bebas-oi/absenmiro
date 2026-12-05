@@ -3,10 +3,8 @@ import {
   initializeFirestore,
   getFirestore,
   Firestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
 } from 'firebase/firestore';
-import { getAuth, Auth, signInAnonymously } from 'firebase/auth';
+import { getAuth, Auth } from 'firebase/auth';
 import firebaseConfigJson from '../../firebase-applet-config.json';
 
 const firebaseConfig = {
@@ -26,29 +24,20 @@ const databaseId =
     ? firebaseConfigJson.firestoreDatabaseId
     : undefined;
 
-// Initialize Firestore with robust connection settings and persistent cache
+// Initialize Firestore with forced long-polling so embedded iframes / proxies never stall on WebChannel
 let firestoreInstance: Firestore;
 try {
   firestoreInstance = initializeFirestore(
     app,
     {
-      localCache: persistentLocalCache({
-        tabManager: persistentMultipleTabManager(),
-      }),
-      experimentalAutoDetectLongPolling: true,
+      experimentalForceLongPolling: true,
     },
     databaseId
   );
 } catch {
-  // If already initialized or in fallback mode
+  // Fallback if Firestore instance was already initialized (e.g., hot reload)
   firestoreInstance = databaseId ? getFirestore(app, databaseId) : getFirestore(app);
 }
 
 export const db: Firestore = firestoreInstance;
-
-// Initialize Firebase Auth and sign in anonymously for authorized channel access
 export const auth: Auth = getAuth(app);
-signInAnonymously(auth).catch((err) => {
-  console.debug('[Firebase Auth] Anonymous sign-in note:', err?.message || err);
-});
-

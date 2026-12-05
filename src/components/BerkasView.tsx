@@ -1,8 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   Download,
   Edit3,
+  ExternalLink,
   Eye,
   File as FileIcon,
   FileSpreadsheet,
@@ -21,6 +24,8 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 import { useApp } from '../context/AppContext';
 import { BerkasCategory, BerkasFileKind, MadrasahBerkas } from '../types';
 import {
@@ -126,6 +131,53 @@ interface SheetPreviewData {
   htmlTable: string;
 }
 
+interface PdfPageRender {
+  pageNumber: number;
+  dataUrl: string;
+  width: number;
+  height: number;
+}
+
+async function renderPdfBlobToImages(
+  blob: Blob,
+  scale = 1.6,
+  mimeType: 'image/png' | 'image/jpeg' = 'image/png',
+  maxPages = 50
+): Promise<PdfPageRender[]> {
+  const buffer = await blob.arrayBuffer();
+  const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
+  const pdfDoc = await loadingTask.promise;
+  try {
+    const pageCount = Math.min(pdfDoc.numPages, maxPages);
+    const pages: PdfPageRender[] = [];
+    for (let pageNum = 1; pageNum <= pageCount; pageNum += 1) {
+      const page = await pdfDoc.getPage(pageNum);
+      const viewport = page.getViewport({ scale });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.floor(viewport.width));
+      canvas.height = Math.max(1, Math.floor(viewport.height));
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      }
+      await page.render({ canvas, viewport }).promise;
+      pages.push({
+        pageNumber: pageNum,
+        dataUrl:
+          mimeType === 'image/jpeg'
+            ? canvas.toDataURL('image/jpeg', 0.92)
+            : canvas.toDataURL('image/png'),
+        width: canvas.width,
+        height: canvas.height,
+      });
+    }
+    return pages;
+  } finally {
+    await loadingTask.destroy();
+  }
+}
+
 export const BerkasView: React.FC = () => {
   const { isGuru, currentUser, activeAcademicYear, academicYears } = useApp();
   const canManage = !isGuru;
@@ -170,6 +222,8 @@ export const BerkasView: React.FC = () => {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewText, setPreviewText] = useState<string | null>(null);
   const [previewSheets, setPreviewSheets] = useState<SheetPreviewData[] | null>(null);
+  const [previewPdfPages, setPreviewPdfPages] = useState<PdfPageRender[] | null>(null);
+  const [pdfPreviewFallback, setPdfPreviewFallback] = useState(false);
   const [activeSheetIdx, setActiveSheetIdx] = useState(0);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [imageZoom, setImageZoom] = useState(100);
@@ -452,9 +506,14 @@ export const BerkasView: React.FC = () => {
     setPreviewItem(item);
     setPreviewLoading(true);
     setPreviewBlob(null);
+    if (previewUrl) {
+      URL.revokeObjectURL(previewUrl);
+    }
     setPreviewUrl(null);
     setPreviewText(null);
     setPreviewSheets(null);
+    setPreviewPdfPages(null);
+    setPdfPreviewFallback(false);
     setActiveSheetIdx(0);
     setPreviewError(null);
     setImageZoom(100);
@@ -472,10 +531,17 @@ export const BerkasView: React.FC = () => {
       }
 
       setPreviewBlob(blob);
+      const objectUrl = URL.createObjectURL(blob);
+      setPreviewUrl(objectUrl);
 
-      if (item.fileKind === 'image' || item.fileKind === 'pdf') {
-        const objectUrl = URL.createObjectURL(blob);
-        setPreviewUrl(objectUrl);
+      if (item.fileKind === 'pdf') {
+        try {
+          const pages = await renderPdfBlobToImages(blob, 1.7, 'image/png');
+          setPreviewPdfPages(pages);
+        } catch (pdfErr) {
+          console.warn('[BerkasView] PDF inline render fallback to new tab:', pdfErr);
+          setPdfPreviewFallback(true);
+        }
       } else if (isSpreadsheetFile(item)) {
         const buffer = await blob.arrayBuffer();
         const workbook = XLSX.read(buffer, { type: 'array' });
@@ -511,6 +577,8 @@ export const BerkasView: React.FC = () => {
     setPreviewBlob(null);
     setPreviewText(null);
     setPreviewSheets(null);
+    setPreviewPdfPages(null);
+    setPdfPreviewFallback(false);
     setPreviewError(null);
     if (previewUrl) {
       URL.revokeObjectURL(previewUrl);
@@ -624,6 +692,58 @@ export const BerkasView: React.FC = () => {
       }
 
       if (item.fileKind === 'pdf') {
+        try {
+          const pdfPages = await renderPdfBlobToImages(blob, 2.0, 'image/jpeg');
+          if (pdfPages.length > 0) {
+            const pagesHtml = pdfPages
+              .map(
+                (p) => `
+                  <div class="pdf-page">
+                    <img src="${p.dataUrl}" alt="${escapeHtml(item.title)} - Halaman ${p.pageNumber}" />
+                  </div>
+                `
+              )
+              .join('');
+            const html = `
+              <!doctype html>
+              <html lang="id">
+              <head>
+                <meta charset="utf-8" />
+                <title>Cetak PDF - ${escapeHtml(item.title)}</title>
+                <style>
+                  @page { size: A4; margin: 0; }
+                  * { box-sizing: border-box; }
+                  body { margin: 0; background: #fff; }
+                  .pdf-page {
+                    width: 100%;
+                    page-break-after: always;
+                    break-after: page;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                  }
+                  .pdf-page:last-child {
+                    page-break-after: auto;
+                    break-after: auto;
+                  }
+                  .pdf-page img {
+                    width: 100%;
+                    height: auto;
+                    max-height: 297mm;
+                    object-fit: contain;
+                    display: block;
+                  }
+                </style>
+              </head>
+              <body>${pagesHtml}</body>
+              </html>
+            `;
+            printHtmlDocument(html);
+            return;
+          }
+        } catch (pdfPrintErr) {
+          console.warn('[BerkasView] PDF canvas print fallback to iframe:', pdfPrintErr);
+        }
         printPdfBlobViaIframe(blob, item.title);
         return;
       }
@@ -1650,7 +1770,10 @@ export const BerkasView: React.FC = () => {
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
-                {previewItem.fileKind === 'image' && previewUrl && (
+                {((previewItem.fileKind === 'image' && previewUrl) ||
+                  (previewItem.fileKind === 'pdf' &&
+                    previewPdfPages &&
+                    previewPdfPages.length > 0)) && (
                   <div className="hidden sm:flex items-center gap-1 border border-slate-200 rounded-lg p-1 bg-slate-50">
                     <button
                       type="button"
@@ -1671,15 +1794,30 @@ export const BerkasView: React.FC = () => {
                     >
                       <ZoomIn className="w-4 h-4" />
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setImageRotate((r) => (r + 90) % 360)}
-                      className="p-1.5 rounded text-slate-600 hover:bg-white cursor-pointer"
-                      title="Putar 90°"
-                    >
-                      <RotateCw className="w-4 h-4" />
-                    </button>
+                    {previewItem.fileKind === 'image' && (
+                      <button
+                        type="button"
+                        onClick={() => setImageRotate((r) => (r + 90) % 360)}
+                        className="p-1.5 rounded text-slate-600 hover:bg-white cursor-pointer"
+                        title="Putar 90°"
+                      >
+                        <RotateCw className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
+                )}
+
+                {previewUrl && (
+                  <a
+                    href={previewUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold whitespace-nowrap"
+                    title="Buka berkas di tab baru browser"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Buka di Tab Baru</span>
+                  </a>
                 )}
 
                 <button
@@ -1718,12 +1856,56 @@ export const BerkasView: React.FC = () => {
                     className="max-h-[66vh] max-w-full object-contain rounded-lg shadow-md bg-white transition-transform duration-150"
                   />
                 </div>
-              ) : previewItem.fileKind === 'pdf' && previewUrl ? (
-                <iframe
-                  src={previewUrl}
-                  title={previewItem.title}
-                  className="w-full h-[68vh] rounded-xl border border-slate-200 bg-white"
-                />
+              ) : previewItem.fileKind === 'pdf' &&
+                previewPdfPages &&
+                previewPdfPages.length > 0 ? (
+                <div className="space-y-4 mx-auto w-full flex flex-col items-center">
+                  <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                    Menampilkan {previewPdfPages.length} halaman PDF
+                  </div>
+                  {previewPdfPages.map((page) => (
+                    <div
+                      key={page.pageNumber}
+                      style={{ width: `${Math.round((780 * imageZoom) / 100)}px`, maxWidth: '100%' }}
+                      className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden"
+                    >
+                      <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-100 text-[11px] font-mono tabular-nums font-semibold text-slate-500 flex items-center justify-between">
+                        <span>Halaman {page.pageNumber}</span>
+                        <span>{previewPdfPages.length} hal</span>
+                      </div>
+                      <img
+                        src={page.dataUrl}
+                        alt={`${previewItem.title} - Halaman ${page.pageNumber}`}
+                        className="w-full h-auto block"
+                      />
+                    </div>
+                  ))}
+                </div>
+              ) : previewItem.fileKind === 'pdf' && pdfPreviewFallback ? (
+                <div className="m-auto max-w-md bg-white border border-slate-200 rounded-2xl p-6 text-center space-y-4">
+                  <div className="w-12 h-12 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-center mx-auto">
+                    <FileText className="w-6 h-6 text-rose-600" />
+                  </div>
+                  <div className="space-y-1">
+                    <h4 className="text-sm font-black text-slate-900">
+                      Pratinjau PDF Dalam Halaman Tidak Tersedia
+                    </h4>
+                    <p className="text-xs text-slate-500 font-medium">
+                      Silakan buka berkas PDF ini di tab baru browser atau unduh file untuk membukanya langsung.
+                    </p>
+                  </div>
+                  {previewUrl && (
+                    <a
+                      href={previewUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold whitespace-nowrap"
+                    >
+                      <ExternalLink className="w-4 h-4" />
+                      <span>Buka PDF di Tab Baru</span>
+                    </a>
+                  )}
+                </div>
               ) : previewSheets && previewSheets.length > 0 ? (
                 <div className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col flex-1 min-h-0">
                   {previewSheets.length > 1 && (
@@ -1780,9 +1962,20 @@ export const BerkasView: React.FC = () => {
                       Pratinjau Dokumen {getFileExtension(previewItem.fileName).toUpperCase()}
                     </h4>
                     <p className="text-xs text-slate-500 font-medium">
-                      Format dokumen ini dibuka paling baik dengan mengunduh file ke perangkat Anda. Anda tetap dapat mencetak Lembar Informasi Arsip atau mengunduh file aslinya di bawah.
+                      Format dokumen ini dibuka paling baik dengan membuka di tab baru atau mengunduh file ke perangkat Anda.
                     </p>
                   </div>
+                  {previewUrl && (
+                    <a
+                      href={previewUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-bold whitespace-nowrap"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Buka di Tab Baru</span>
+                    </a>
+                  )}
                   {previewItem.notes && (
                     <div className="text-left bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs text-slate-700">
                       <span className="font-bold">Keterangan:</span> {previewItem.notes}
@@ -1797,7 +1990,18 @@ export const BerkasView: React.FC = () => {
               <div className="text-xs text-slate-500 font-medium">
                 Diunggah {formatDateTimeId(previewItem.uploadedAt)} oleh {previewItem.uploadedBy}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {previewUrl && (
+                  <a
+                    href={previewUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold whitespace-nowrap"
+                  >
+                    <ExternalLink className="w-4 h-4" />
+                    <span>Buka di Tab Baru</span>
+                  </a>
+                )}
                 <button
                   type="button"
                   disabled={!previewBlob}
