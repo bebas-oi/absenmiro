@@ -23,6 +23,7 @@ import {
   Receipt,
   Mail,
   Landmark,
+  FolderOpen,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { ActiveTab } from '../types';
@@ -166,6 +167,12 @@ export const Sidebar: React.FC = () => {
           subLabel: 'Surat Resmi & Penomoran',
           icon: Mail,
         },
+        {
+          id: 'files',
+          label: 'Berkas Madrasah',
+          subLabel: 'Gambar, PDF & Dokumen',
+          icon: FolderOpen,
+        },
       ]
     : [
         {
@@ -251,6 +258,12 @@ export const Sidebar: React.FC = () => {
           label: 'Surat-Surat',
           subLabel: 'Surat Resmi & Nomor Otomatis',
           icon: Mail,
+        },
+        {
+          id: 'files',
+          label: 'Berkas Madrasah',
+          subLabel: 'Upload, Cetak & Unduh File',
+          icon: FolderOpen,
         },
         {
           id: 'settings',

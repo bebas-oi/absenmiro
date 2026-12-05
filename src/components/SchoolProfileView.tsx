@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -35,126 +35,13 @@ const TIER_LABELS: Record<OrgChartTier, string> = {
   siswa: 'Tingkat 6 · Peserta Didik',
 };
 
-function createDefaultOrgNodes(
-  settings: SchoolSettings,
-  teachers: Teacher[],
-  studentCount: number
-): OrgChartNode[] {
-  const teacherNodes: OrgChartNode[] =
-    teachers.length > 0
-      ? teachers.map((t, idx) => ({
-          id: `org-guru-${t.id || idx}`,
-          tier: 'guru' as OrgChartTier,
-          roleTitle: t.assignedSubject
-            ? `Guru ${t.assignedSubject}`
-            : t.assignedClass
-            ? `Wali ${t.assignedClass}`
-            : 'Guru Kelas',
-          personName: t.name,
-          nip: t.nip && t.nip !== '-' ? t.nip : '',
-          unitDetail: t.assignedClass || '',
-        }))
-      : [
-          {
-            id: 'org-guru-1',
-            tier: 'guru',
-            roleTitle: 'Wali Kelas 1A – 6A',
-            personName: 'Dewan Guru MI Islamiyah Rowosari',
-            nip: '',
-            unitDetail: 'Seluruh Rombel',
-          },
-        ];
-
-  return [
-    {
-      id: 'org-pembina-1',
-      tier: 'pembina',
-      roleTitle: 'Ketua LP Ma’arif NU / Pengurus',
-      personName: 'KH. Ahmad Mudzakir',
-      nip: '',
-      unitDetail: 'Penyelenggara / Yayasan',
-    },
-    {
-      id: 'org-pembina-2',
-      tier: 'pembina',
-      roleTitle: 'Ketua Komite Madrasah',
-      personName: 'H. Abdul Ghofur',
-      nip: '',
-      unitDetail: 'Mitra & Pengawas',
-    },
-    {
-      id: 'org-kepala-1',
-      tier: 'kepala',
-      roleTitle: 'Kepala Madrasah',
-      personName: settings.headmaster || "H. Muhammad Syafi'i, M.Pd.I",
-      nip: settings.headmasterNip || '197605142005011003',
-      unitDetail: 'Pimpinan Madrasah',
-    },
-    {
-      id: 'org-staf-1',
-      tier: 'staf',
-      roleTitle: 'Kepala Tata Usaha & Operator',
-      personName: 'Ahmad Fauzan, S.Kom',
-      nip: '',
-      unitDetail: 'Administrasi & EMIS',
-    },
-    {
-      id: 'org-staf-2',
-      tier: 'staf',
-      roleTitle: 'Bendahara BOS / Madrasah',
-      personName: 'Ustadzah Nurul Hidayah, S.Ag',
-      nip: '',
-      unitDetail: 'Keuangan & RKAM',
-    },
-    {
-      id: 'org-waka-1',
-      tier: 'waka',
-      roleTitle: 'Koordinator Kurikulum',
-      personName: 'Ustadz Muhammad Ridwan, M.Pd',
-      nip: '',
-      unitDetail: 'Pembelajaran & Ujian',
-    },
-    {
-      id: 'org-waka-2',
-      tier: 'waka',
-      roleTitle: 'Koordinator Kesiswaan',
-      personName: 'Ustadz Budi Santoso, S.Pd.I',
-      nip: '',
-      unitDetail: 'Ekstrakurikuler & Disiplin',
-    },
-    {
-      id: 'org-waka-3',
-      tier: 'waka',
-      roleTitle: 'Koordinator Sarpras & UKS',
-      personName: 'Ustadz Hendra Kusuma, S.Pd',
-      nip: '',
-      unitDetail: 'Inventaris & Fasilitas',
-    },
-    {
-      id: 'org-waka-4',
-      tier: 'waka',
-      roleTitle: 'Koordinator Keagamaan & Humas',
-      personName: 'Ustadzah Siti Fatimah, S.Pd.I',
-      nip: '',
-      unitDetail: 'Tahfidz, Dhuha & Masyarakat',
-    },
-    ...teacherNodes,
-    {
-      id: 'org-siswa-1',
-      tier: 'siswa',
-      roleTitle: 'Peserta Didik / Siswa-Siswi',
-      personName: `Seluruh Siswa (${studentCount} Peserta Didik Aktif)`,
-      nip: '',
-      unitDetail: 'Kelas I s.d. Kelas VI',
-    },
-  ];
+function createDefaultOrgNodes(): OrgChartNode[] {
+  return [];
 }
 
 function createDefaultProfileData(
   settings: SchoolSettings,
-  teachers: Teacher[],
-  classCount: number,
-  studentCount: number
+  classCount: number
 ): SchoolProfileData {
   return {
     educationLevel: 'Madrasah Ibtidaiyah (MI)',
@@ -172,10 +59,10 @@ function createDefaultProfileData(
     accreditationSk: '1347/BAN-SM/SK/2022',
     npwp: '00.415.782.4-513.000',
     headmasterStartDate: '01 Juli 2021',
-    operatorName: 'Ahmad Fauzan, S.Kom',
-    operatorPhone: '085226789112',
-    committeeChairName: 'H. Abdul Ghofur',
-    foundationChairName: 'KH. Ahmad Mudzakir',
+    operatorName: '',
+    operatorPhone: '',
+    committeeChairName: '',
+    foundationChairName: '',
     landArea: '1.450 m²',
     buildingArea: '920 m²',
     yardArea: '530 m²',
@@ -219,46 +106,215 @@ function createDefaultProfileData(
     ],
     shortHistory:
       'MI Islamiyah Rowosari didirikan oleh para tokoh masyarakat dan ulama Nahdlatul Ulama Desa Rowosari pada tahun 1968 di bawah naungan Lembaga Pendidikan Ma’arif NU sebagai wujud kepedulian terhadap pendidikan dasar Islam yang memadukan ilmu pengetahuan umum dan ajaran agama Islam.',
-    orgNodes: createDefaultOrgNodes(settings, teachers, studentCount),
+    orgNodes: createDefaultOrgNodes(),
     orgChartDecreeNo: 'SK/014/MI.075/LPMNU/VII/2026',
     orgChartAcademicYear: settings.activeAcademicYear || '2026/2027',
-    updatedAt: Date.now(),
+    updatedAt: 0,
+  };
+}
+
+const LEGACY_DEFAULT_COMMITTEE_CHAIRS = new Set(['', 'H. Abdul Ghofur']);
+const LEGACY_DEFAULT_FOUNDATION_CHAIRS = new Set(['', 'KH. Ahmad Mudzakir']);
+
+function isKomiteNode(node: OrgChartNode): boolean {
+  if (node.id === 'org-pembina-2') return true;
+  return node.roleTitle.toLowerCase().includes('komite');
+}
+
+function isPengurusNode(node: OrgChartNode): boolean {
+  if (node.id === 'org-pembina-1') return true;
+  const lower = node.roleTitle.toLowerCase();
+  return (
+    node.tier === 'pembina' &&
+    !lower.includes('komite') &&
+    (lower.includes('pengurus') ||
+      lower.includes('yayasan') ||
+      lower.includes('ma’arif') ||
+      lower.includes("ma'arif"))
+  );
+}
+
+function resolveCommitteeSigner(profile: SchoolProfileData): {
+  title: string;
+  name: string;
+  nip: string;
+} {
+  const komiteNode =
+    profile.orgNodes.find((n) => n.tier === 'pembina' && isKomiteNode(n)) ||
+    profile.orgNodes.find((n) => isKomiteNode(n));
+
+  if (komiteNode && komiteNode.personName.trim()) {
+    const nodeName = komiteNode.personName.trim();
+    const fieldName = (profile.committeeChairName || '').trim();
+    const resolvedName =
+      fieldName &&
+      !LEGACY_DEFAULT_COMMITTEE_CHAIRS.has(fieldName) &&
+      LEGACY_DEFAULT_COMMITTEE_CHAIRS.has(nodeName)
+        ? fieldName
+        : nodeName;
+    return {
+      title: komiteNode.roleTitle.trim() || 'Ketua Komite Madrasah',
+      name: resolvedName,
+      nip: (komiteNode.nip || '').trim(),
+    };
+  }
+
+  return {
+    title: 'Ketua Komite Madrasah',
+    name: (profile.committeeChairName || '').trim() || '-',
+    nip: '',
+  };
+}
+
+function resolveFoundationChairName(profile: SchoolProfileData): string {
+  const pengurusNode =
+    profile.orgNodes.find((n) => n.tier === 'pembina' && isPengurusNode(n)) ||
+    profile.orgNodes.find((n) => isPengurusNode(n));
+  if (pengurusNode && pengurusNode.personName.trim()) {
+    const nodeName = pengurusNode.personName.trim();
+    const fieldName = (profile.foundationChairName || '').trim();
+    if (
+      fieldName &&
+      !LEGACY_DEFAULT_FOUNDATION_CHAIRS.has(fieldName) &&
+      LEGACY_DEFAULT_FOUNDATION_CHAIRS.has(nodeName)
+    ) {
+      return fieldName;
+    }
+    return nodeName;
+  }
+  return (profile.foundationChairName || '').trim() || '-';
+}
+
+function resolveHeadmasterSigner(
+  profile: SchoolProfileData,
+  coreForm: { headmaster: string; headmasterNip: string }
+): { title: string; name: string; nip: string } {
+  const kepalaNode = profile.orgNodes.find((n) => n.tier === 'kepala');
+  if (kepalaNode && kepalaNode.personName.trim()) {
+    return {
+      title: kepalaNode.roleTitle.trim() || 'Kepala Madrasah',
+      name: kepalaNode.personName.trim(),
+      nip: (kepalaNode.nip || coreForm.headmasterNip || '').trim(),
+    };
+  }
+  return {
+    title: 'Kepala Madrasah',
+    name: (coreForm.headmaster || '').trim() || '-',
+    nip: (coreForm.headmasterNip || '').trim(),
+  };
+}
+
+function normalizeLoadedProfile(
+  parsed: Partial<SchoolProfileData>,
+  defaults: SchoolProfileData
+): SchoolProfileData {
+  // Keep user-saved orgNodes completely intact (even if empty []); NEVER inject dummy examples
+  let orgNodes = Array.isArray(parsed.orgNodes) ? parsed.orgNodes : [];
+
+  let committeeChairName =
+    typeof parsed.committeeChairName === 'string'
+      ? parsed.committeeChairName.trim()
+      : defaults.committeeChairName;
+  let foundationChairName =
+    typeof parsed.foundationChairName === 'string'
+      ? parsed.foundationChairName.trim()
+      : defaults.foundationChairName;
+
+  const komiteNode =
+    orgNodes.find((n) => n.tier === 'pembina' && isKomiteNode(n)) ||
+    orgNodes.find((n) => isKomiteNode(n));
+  if (komiteNode && komiteNode.personName.trim()) {
+    const nodeKomiteName = komiteNode.personName.trim();
+    if (
+      !LEGACY_DEFAULT_COMMITTEE_CHAIRS.has(nodeKomiteName) &&
+      LEGACY_DEFAULT_COMMITTEE_CHAIRS.has(committeeChairName)
+    ) {
+      committeeChairName = nodeKomiteName;
+    } else if (
+      !LEGACY_DEFAULT_COMMITTEE_CHAIRS.has(committeeChairName) &&
+      LEGACY_DEFAULT_COMMITTEE_CHAIRS.has(nodeKomiteName)
+    ) {
+      orgNodes = orgNodes.map((n) =>
+        n.id === komiteNode.id ? { ...n, personName: committeeChairName } : n
+      );
+    }
+  }
+
+  const pengurusNode =
+    orgNodes.find((n) => n.tier === 'pembina' && isPengurusNode(n)) ||
+    orgNodes.find((n) => isPengurusNode(n));
+  if (pengurusNode && pengurusNode.personName.trim()) {
+    const nodePengurusName = pengurusNode.personName.trim();
+    if (
+      !LEGACY_DEFAULT_FOUNDATION_CHAIRS.has(nodePengurusName) &&
+      LEGACY_DEFAULT_FOUNDATION_CHAIRS.has(foundationChairName)
+    ) {
+      foundationChairName = nodePengurusName;
+    } else if (
+      !LEGACY_DEFAULT_FOUNDATION_CHAIRS.has(foundationChairName) &&
+      LEGACY_DEFAULT_FOUNDATION_CHAIRS.has(nodePengurusName)
+    ) {
+      orgNodes = orgNodes.map((n) =>
+        n.id === pengurusNode.id ? { ...n, personName: foundationChairName } : n
+      );
+    }
+  }
+
+  return {
+    ...defaults,
+    ...parsed,
+    committeeChairName,
+    foundationChairName,
+    visionIndicators:
+      Array.isArray(parsed.visionIndicators) && parsed.visionIndicators.length > 0
+        ? parsed.visionIndicators
+        : defaults.visionIndicators,
+    missions:
+      Array.isArray(parsed.missions) && parsed.missions.length > 0
+        ? parsed.missions
+        : defaults.missions,
+    goals: Array.isArray(parsed.goals) && parsed.goals.length > 0 ? parsed.goals : defaults.goals,
+    orgNodes,
+    updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : defaults.updatedAt,
   };
 }
 
 function loadSavedProfile(
   settings: SchoolSettings,
-  teachers: Teacher[],
-  classCount: number,
-  studentCount: number
+  classCount: number
 ): SchoolProfileData {
-  const defaults = createDefaultProfileData(settings, teachers, classCount, studentCount);
+  const defaults = createDefaultProfileData(settings, classCount);
+  let localParsed: Partial<SchoolProfileData> | null = null;
+
   try {
     const raw = localStorage.getItem(PROFILE_STORAGE_KEY);
-    if (!raw) return defaults;
-    const parsed = JSON.parse(raw) as Partial<SchoolProfileData>;
-    if (!parsed || typeof parsed !== 'object') return defaults;
-    return {
-      ...defaults,
-      ...parsed,
-      visionIndicators:
-        Array.isArray(parsed.visionIndicators) && parsed.visionIndicators.length > 0
-          ? parsed.visionIndicators
-          : defaults.visionIndicators,
-      missions:
-        Array.isArray(parsed.missions) && parsed.missions.length > 0
-          ? parsed.missions
-          : defaults.missions,
-      goals:
-        Array.isArray(parsed.goals) && parsed.goals.length > 0 ? parsed.goals : defaults.goals,
-      orgNodes:
-        Array.isArray(parsed.orgNodes) && parsed.orgNodes.length > 0
-          ? parsed.orgNodes
-          : defaults.orgNodes,
-    };
+    if (raw) {
+      const candidate = JSON.parse(raw) as Partial<SchoolProfileData>;
+      if (candidate && typeof candidate === 'object') {
+        localParsed = candidate;
+      }
+    }
   } catch {
-    return defaults;
+    localParsed = null;
   }
+
+  const cloudParsed =
+    settings.schoolProfile && typeof settings.schoolProfile === 'object'
+      ? settings.schoolProfile
+      : null;
+
+  if (localParsed && cloudParsed) {
+    const localTime = typeof localParsed.updatedAt === 'number' ? localParsed.updatedAt : 0;
+    const cloudTime = typeof cloudParsed.updatedAt === 'number' ? cloudParsed.updatedAt : 0;
+    return normalizeLoadedProfile(
+      cloudTime > localTime ? cloudParsed : localParsed,
+      defaults
+    );
+  }
+
+  if (localParsed) return normalizeLoadedProfile(localParsed, defaults);
+  if (cloudParsed) return normalizeLoadedProfile(cloudParsed, defaults);
+  return defaults;
 }
 
 function escapeHtml(val: string | number | undefined | null): string {
@@ -276,7 +332,7 @@ export const SchoolProfileView: React.FC = () => {
   const [subTab, setSubTab] = useState<'identity' | 'visimisi' | 'orgchart'>('identity');
 
   const [profile, setProfile] = useState<SchoolProfileData>(() =>
-    loadSavedProfile(settings, teachers, classes.length, students.length)
+    loadSavedProfile(settings, classes.length)
   );
 
   // Syncable core identity fields linked to AppContext SchoolSettings
@@ -294,6 +350,69 @@ export const SchoolProfileView: React.FC = () => {
     district: settings.district || 'Limpung',
     regency: settings.regency || 'Kabupaten Batang',
   });
+  const hasEditedCoreRef = useRef(false);
+  const hasMountedProfileRef = useRef(false);
+
+  // Sync coreForm and cloud schoolProfile from settings updates ONLY if cloud is newer;
+  // never overwrite locally saved pengurus/orgNodes data with empty/stale data
+  useEffect(() => {
+    if (!hasEditedCoreRef.current) {
+      setCoreForm({
+        schoolName: settings.schoolName || 'MI Islamiyah Rowosari',
+        subTitle: settings.subTitle || "LEMBAGA PENDIDIKAN MA'ARIF NU",
+        npsn: settings.npsn || '60713227',
+        nsm: settings.nsm || '111233250075',
+        headmaster: settings.headmaster || "H. Muhammad Syafi'i, M.Pd.I",
+        headmasterNip: settings.headmasterNip || '197605142005011003',
+        address:
+          settings.address ||
+          'Jl. Masjid Adiloko, No.03, Rt.04/Rw.04, Rowosari, Limpung, Batang',
+        village: settings.village || 'Rowosari',
+        district: settings.district || 'Limpung',
+        regency: settings.regency || 'Kabupaten Batang',
+      });
+    }
+
+    const cloudProfile = settings.schoolProfile;
+    if (cloudProfile && typeof cloudProfile === 'object') {
+      setProfile((prev) => {
+        const cloudTime = typeof cloudProfile.updatedAt === 'number' ? cloudProfile.updatedAt : 0;
+        const prevTime = typeof prev.updatedAt === 'number' ? prev.updatedAt : 0;
+        let hasLocalSaved = false;
+        try {
+          hasLocalSaved = Boolean(localStorage.getItem(PROFILE_STORAGE_KEY));
+        } catch {
+          hasLocalSaved = false;
+        }
+        if (!hasLocalSaved || cloudTime > prevTime) {
+          const merged = normalizeLoadedProfile(
+            cloudProfile,
+            createDefaultProfileData(settings, classes.length)
+          );
+          try {
+            localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(merged));
+          } catch {
+            // ignore
+          }
+          return merged;
+        }
+        return prev;
+      });
+    }
+  }, [settings, classes.length]);
+
+  // Auto-persist profile changes (including Tab 1/2/3 edits & Pengurus nodes) so switching tabs never loses data
+  useEffect(() => {
+    if (!hasMountedProfileRef.current) {
+      hasMountedProfileRef.current = true;
+      return;
+    }
+    try {
+      localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [profile]);
 
   // Org Chart Print & Node Modal State
   const [orgPaperSize, setOrgPaperSize] = useState<'A4' | 'F4'>('A4');
@@ -316,13 +435,29 @@ export const SchoolProfileView: React.FC = () => {
     return byTier;
   }, [profile.orgNodes]);
 
-  const persistProfile = (nextProfile: SchoolProfileData) => {
-    const stamped = { ...nextProfile, updatedAt: Date.now() };
+  const committeeSigner = useMemo(() => resolveCommitteeSigner(profile), [profile]);
+  const headmasterSigner = useMemo(
+    () => resolveHeadmasterSigner(profile, coreForm),
+    [profile, coreForm]
+  );
+
+  const persistProfile = (
+    nextProfile: SchoolProfileData,
+    options?: { syncCloud?: boolean; nextSettingsBase?: SchoolSettings }
+  ) => {
+    const stamped: SchoolProfileData = { ...nextProfile, updatedAt: Date.now() };
     setProfile(stamped);
     try {
       localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(stamped));
     } catch {
       // ignore storage quota errors
+    }
+    if (options?.syncCloud !== false && !isGuru) {
+      const base = options?.nextSettingsBase || settings;
+      updateSettings({
+        ...base,
+        schoolProfile: stamped,
+      });
     }
   };
 
@@ -343,23 +478,35 @@ export const SchoolProfileView: React.FC = () => {
       district: coreForm.district.trim(),
       regency: coreForm.regency.trim(),
     };
-    updateSettings(updatedSettings);
 
-    // Keep Kepala Madrasah node synced if user didn't customize a different name
-    const syncedNodes = profile.orgNodes.map((node) =>
-      node.id === 'org-kepala-1'
-        ? {
-            ...node,
-            personName: updatedSettings.headmaster,
-            nip: updatedSettings.headmasterNip,
-          }
-        : node
+    // Keep Kepala Madrasah node synced ONLY if user edited coreForm headmaster fields;
+    // never overwrite saved pengurus/komite/staf/waka/guru nodes
+    const syncedNodes = hasEditedCoreRef.current
+      ? profile.orgNodes.map((node) =>
+          node.id === 'org-kepala-1'
+            ? {
+                ...node,
+                personName: updatedSettings.headmaster,
+                nip: updatedSettings.headmasterNip,
+              }
+            : node
+        )
+      : profile.orgNodes;
+
+    const resolvedCommitteeName = resolveCommitteeSigner(profile).name;
+    const resolvedFoundationName = resolveFoundationChairName(profile);
+
+    persistProfile(
+      {
+        ...profile,
+        committeeChairName:
+          resolvedCommitteeName === '-' ? profile.committeeChairName : resolvedCommitteeName,
+        foundationChairName:
+          resolvedFoundationName === '-' ? profile.foundationChairName : resolvedFoundationName,
+        orgNodes: syncedNodes,
+      },
+      { syncCloud: true, nextSettingsBase: updatedSettings }
     );
-
-    persistProfile({
-      ...profile,
-      orgNodes: syncedNodes,
-    });
     showSuccessToast('Profil Madrasah & Struktur Organisasi berhasil disimpan.');
   };
 
@@ -367,56 +514,74 @@ export const SchoolProfileView: React.FC = () => {
     if (isGuru) return;
     const confirmed = await showConfirmDialog(
       'Reset Profil Madrasah?',
-      'Data Visi, Misi, Data Lahan/Bangunan, dan Bagan Struktur Organisasi akan dikembalikan ke template standar MI Islamiyah Rowosari. Lanjutkan?'
+      'Data Visi, Misi, dan Data Lahan/Bangunan akan dikembalikan ke standar (tanpa menambahkan contoh pengurus). Lanjutkan?'
     );
     if (!confirmed) return;
 
-    const fresh = createDefaultProfileData(settings, teachers, classes.length, students.length);
-    persistProfile(fresh);
+    const fresh = createDefaultProfileData(settings, classes.length);
+    persistProfile(fresh, { syncCloud: true });
     showSuccessToast('Profil Madrasah dikembalikan ke data standar.');
   };
 
   const handleSyncTeachersToOrg = () => {
     if (isGuru) return;
-    const existingNonTeacher = profile.orgNodes.filter((n) => n.tier !== 'guru');
-    const syncedGuruNodes: OrgChartNode[] = teachers.map((t, idx) => ({
-      id: `org-guru-${t.id || idx}`,
-      tier: 'guru',
-      roleTitle: t.assignedSubject
-        ? `Guru ${t.assignedSubject}`
-        : t.assignedClass
-        ? `Wali ${t.assignedClass}`
-        : 'Guru Madrasah',
-      personName: t.name,
-      nip: t.nip && t.nip !== '-' ? t.nip : '',
-      unitDetail: t.assignedClass || '',
-    }));
+    const existingGuruNodes = profile.orgNodes.filter((n) => n.tier === 'guru');
+    const existingIds = new Set(existingGuruNodes.map((n) => n.id));
+    const existingNames = new Set(
+      existingGuruNodes.map((n) => n.personName.trim().toLowerCase()).filter(Boolean)
+    );
 
-    // Also update Kepala Madrasah and Siswa count
+    const addedGuruNodes: OrgChartNode[] = [];
+    teachers.forEach((t, idx) => {
+      const targetId = `org-guru-${t.id || idx}`;
+      const normalizedName = t.name.trim().toLowerCase();
+      if (existingIds.has(targetId) || (normalizedName && existingNames.has(normalizedName))) {
+        return;
+      }
+      addedGuruNodes.push({
+        id: targetId,
+        tier: 'guru',
+        roleTitle: t.assignedSubject
+          ? `Guru ${t.assignedSubject}`
+          : t.assignedClass
+          ? `Wali ${t.assignedClass}`
+          : 'Guru Madrasah',
+        personName: t.name,
+        nip: t.nip && t.nip !== '-' ? t.nip : '',
+        unitDetail: t.assignedClass || '',
+      });
+    });
+
+    // Preserve all existing saved pengurus/komite/staf/waka/kepala/guru nodes intact
     const finalNodes = [
-      ...existingNonTeacher.map((n) => {
-        if (n.tier === 'kepala') {
-          return {
-            ...n,
-            personName: coreForm.headmaster || n.personName,
-            nip: coreForm.headmasterNip || n.nip,
-          };
-        }
-        if (n.tier === 'siswa') {
-          return {
-            ...n,
-            personName: `Seluruh Siswa (${students.length} Peserta Didik Aktif)`,
-            unitDetail: `${classes.length} Rombongan Belajar`,
-          };
-        }
-        return n;
-      }),
-      ...syncedGuruNodes,
+      ...profile.orgNodes
+        .filter((n) => n.tier !== 'guru')
+        .map((n) => {
+          if (n.tier === 'kepala' && !n.personName.trim()) {
+            return {
+              ...n,
+              personName: coreForm.headmaster || n.personName,
+              nip: coreForm.headmasterNip || n.nip,
+            };
+          }
+          if (n.tier === 'siswa') {
+            return {
+              ...n,
+              personName: `Seluruh Siswa (${students.length} Peserta Didik Aktif)`,
+              unitDetail: `${classes.length} Rombongan Belajar`,
+            };
+          }
+          return n;
+        }),
+      ...existingGuruNodes,
+      ...addedGuruNodes,
     ];
 
     persistProfile({ ...profile, orgNodes: finalNodes });
     showSuccessToast(
-      `Berhasil menyinkronkan ${syncedGuruNodes.length} data guru & wali kelas ke Bagan Struktur Organisasi.`
+      addedGuruNodes.length > 0
+        ? `Menambahkan ${addedGuruNodes.length} guru baru ke Bagan Struktur (data pengurus tersimpan tetap dipertahankan).`
+        : 'Data guru sudah lengkap. Data pengurus dan jabatan yang tersimpan tetap dipertahankan.'
     );
   };
 
@@ -480,10 +645,50 @@ export const SchoolProfileView: React.FC = () => {
   const saveNodeModal = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingNode || !editingNode.roleTitle.trim() || !editingNode.personName.trim()) return;
+    const trimmedNode: OrgChartNode = {
+      ...editingNode,
+      roleTitle: editingNode.roleTitle.trim(),
+      personName: editingNode.personName.trim(),
+      nip: (editingNode.nip || '').trim(),
+      unitDetail: (editingNode.unitDetail || '').trim(),
+    };
     const nextNodes = isNewNode
-      ? [...profile.orgNodes, editingNode]
-      : profile.orgNodes.map((n) => (n.id === editingNode.id ? editingNode : n));
-    persistProfile({ ...profile, orgNodes: nextNodes });
+      ? [...profile.orgNodes, trimmedNode]
+      : profile.orgNodes.map((n) => (n.id === trimmedNode.id ? trimmedNode : n));
+
+    let nextCommitteeChairName = profile.committeeChairName;
+    let nextFoundationChairName = profile.foundationChairName;
+
+    if (isKomiteNode(trimmedNode)) {
+      nextCommitteeChairName = trimmedNode.personName;
+    } else if (isPengurusNode(trimmedNode)) {
+      nextFoundationChairName = trimmedNode.personName;
+    }
+
+    let nextSettingsBase = settings;
+    if (trimmedNode.id === 'org-kepala-1' || trimmedNode.tier === 'kepala') {
+      hasEditedCoreRef.current = true;
+      setCoreForm((prev) => ({
+        ...prev,
+        headmaster: trimmedNode.personName,
+        headmasterNip: trimmedNode.nip || prev.headmasterNip,
+      }));
+      nextSettingsBase = {
+        ...settings,
+        headmaster: trimmedNode.personName,
+        headmasterNip: trimmedNode.nip || settings.headmasterNip,
+      };
+    }
+
+    persistProfile(
+      {
+        ...profile,
+        committeeChairName: nextCommitteeChairName,
+        foundationChairName: nextFoundationChairName,
+        orgNodes: nextNodes,
+      },
+      { syncCloud: true, nextSettingsBase }
+    );
     setEditingNode(null);
     showSuccessToast(isNewNode ? 'Jabatan ditambahkan ke struktur.' : 'Jabatan diperbarui.');
   };
@@ -848,17 +1053,22 @@ export const SchoolProfileView: React.FC = () => {
               <div class="signs-wrap">
                 <div class="sign-col">
                   <p style="margin:0;">Mengetahui,</p>
-                  <p style="margin:2px 0 0 0;font-weight:700;">Ketua Komite / Pengurus</p>
+                  <p style="margin:2px 0 0 0;font-weight:700;">${escapeHtml(committeeSigner.title)}</p>
                   <div class="sign-space"></div>
-                  <p style="margin:0;font-weight:800;text-decoration:underline;">${escapeHtml(profile.committeeChairName || '-')}</p>
+                  <p style="margin:0;font-weight:800;text-decoration:underline;">${escapeHtml(committeeSigner.name || '-')}</p>
+                  ${
+                    showOrgNip && committeeSigner.nip
+                      ? `<p style="margin:2px 0 0 0;font-size:8.8px;color:#334155;">NIP. ${escapeHtml(committeeSigner.nip)}</p>`
+                      : ''
+                  }
                 </div>
 
                 <div class="sign-col">
                   <p style="margin:0;">${escapeHtml(coreForm.village || 'Rowosari')}, ${escapeHtml(todayFormatted)}</p>
                   <p style="margin:2px 0 0 0;font-weight:700;">Kepala Madrasah</p>
                   <div class="sign-space"></div>
-                  <p style="margin:0;font-weight:800;text-decoration:underline;">${escapeHtml(coreForm.headmaster)}</p>
-                  <p style="margin:2px 0 0 0;font-size:8.8px;color:#334155;">NIP. ${escapeHtml(coreForm.headmasterNip || '-')}</p>
+                  <p style="margin:0;font-weight:800;text-decoration:underline;">${escapeHtml(headmasterSigner.name)}</p>
+                  <p style="margin:2px 0 0 0;font-size:8.8px;color:#334155;">NIP. ${escapeHtml(headmasterSigner.nip || '-')}</p>
                 </div>
               </div>
             </div>
@@ -897,8 +1107,8 @@ export const SchoolProfileView: React.FC = () => {
         `${profile.accreditationStatus} (Nilai: ${profile.accreditationScore || '-'}, Tahun ${profile.accreditationYear || '-'}, SK: ${profile.accreditationSk || '-'})`,
       ],
       ['NPWP Madrasah', profile.npwp || '-'],
-      ['Kepala Madrasah', `${coreForm.headmaster} (NIP. ${coreForm.headmasterNip || '-'})`],
-      ['Ketua Yayasan / Komite', `${profile.foundationChairName || '-'} / ${profile.committeeChairName || '-'}`],
+      ['Kepala Madrasah', `${headmasterSigner.name} (NIP. ${headmasterSigner.nip || '-'})`],
+      ['Ketua Yayasan / Komite', `${resolveFoundationChairName(profile)} / ${committeeSigner.name}`],
       ['Operator Madrasah', `${profile.operatorName || '-'} (${profile.operatorPhone || '-'})`],
       ['Alamat Lengkap', `${coreForm.address} (${profile.rtRw}), Kec. ${coreForm.district}, ${coreForm.regency}, ${profile.province} ${profile.postalCode}`],
       ['Email / Telepon / Website', `${profile.email} | Telp. ${profile.phone} | ${profile.website}`],
@@ -1507,7 +1717,19 @@ export const SchoolProfileView: React.FC = () => {
                   type="text"
                   disabled={isGuru}
                   value={coreForm.headmaster}
-                  onChange={(e) => setCoreForm({ ...coreForm, headmaster: e.target.value })}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    hasEditedCoreRef.current = true;
+                    setCoreForm({ ...coreForm, headmaster: val });
+                    setProfile((prev) => ({
+                      ...prev,
+                      orgNodes: prev.orgNodes.map((n) =>
+                        n.id === 'org-kepala-1' || n.tier === 'kepala'
+                          ? { ...n, personName: val }
+                          : n
+                      ),
+                    }));
+                  }}
                   className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 focus:bg-white focus:border-emerald-600 outline-hidden disabled:opacity-75"
                 />
               </div>
@@ -1518,7 +1740,19 @@ export const SchoolProfileView: React.FC = () => {
                   type="text"
                   disabled={isGuru}
                   value={coreForm.headmasterNip}
-                  onChange={(e) => setCoreForm({ ...coreForm, headmasterNip: e.target.value })}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    hasEditedCoreRef.current = true;
+                    setCoreForm({ ...coreForm, headmasterNip: val });
+                    setProfile((prev) => ({
+                      ...prev,
+                      orgNodes: prev.orgNodes.map((n) =>
+                        n.id === 'org-kepala-1' || n.tier === 'kepala'
+                          ? { ...n, nip: val }
+                          : n
+                      ),
+                    }));
+                  }}
                   className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-mono tabular-nums font-bold text-slate-900 focus:bg-white focus:border-emerald-600 outline-hidden disabled:opacity-75"
                 />
               </div>
@@ -1539,8 +1773,18 @@ export const SchoolProfileView: React.FC = () => {
                 <input
                   type="text"
                   disabled={isGuru}
+                  placeholder="Nama Ketua Yayasan / Pengurus"
                   value={profile.foundationChairName}
-                  onChange={(e) => setProfile({ ...profile, foundationChairName: e.target.value })}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setProfile((prev) => ({
+                      ...prev,
+                      foundationChairName: val,
+                      orgNodes: prev.orgNodes.map((n) =>
+                        isPengurusNode(n) ? { ...n, personName: val } : n
+                      ),
+                    }));
+                  }}
                   className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold text-slate-900 disabled:opacity-75"
                 />
               </div>
@@ -1550,8 +1794,18 @@ export const SchoolProfileView: React.FC = () => {
                 <input
                   type="text"
                   disabled={isGuru}
+                  placeholder="Nama Ketua Komite Madrasah"
                   value={profile.committeeChairName}
-                  onChange={(e) => setProfile({ ...profile, committeeChairName: e.target.value })}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setProfile((prev) => ({
+                      ...prev,
+                      committeeChairName: val,
+                      orgNodes: prev.orgNodes.map((n) =>
+                        isKomiteNode(n) ? { ...n, personName: val } : n
+                      ),
+                    }));
+                  }}
                   className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold text-slate-900 disabled:opacity-75"
                 />
               </div>
@@ -2208,6 +2462,29 @@ export const SchoolProfileView: React.FC = () => {
                 </p>
               </div>
 
+              {profile.orgNodes.length === 0 && (
+                <div className="w-full max-w-xl rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center space-y-3 my-4">
+                  <p className="text-xs sm:text-sm font-bold text-slate-700">
+                    Belum ada data pengurus atau jabatan pada Bagan Struktur Organisasi.
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Silakan tambahkan pengurus, komite, kepala, staf, atau guru secara langsung tanpa data contoh bawaan.
+                  </p>
+                  {!isGuru && (
+                    <div className="flex flex-wrap justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => openAddNode('pembina')}
+                        className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Tambah Pengurus / Komite</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Tier 1: Pembina & Komite */}
               {groupedNodes.pembina.length > 0 && (
                 <>
@@ -2284,6 +2561,44 @@ export const SchoolProfileView: React.FC = () => {
                   {groupedNodes.siswa.map((n) => renderOrgNodeCard(n, 'siswa'))}
                 </div>
               )}
+
+              {/* Preview Tanda Tangan Bawah Bagan (Sesuai Hasil Cetak) */}
+              <div className="mt-8 pt-6 border-t border-dashed border-slate-300 w-full flex flex-wrap items-start justify-between gap-8 px-4 sm:px-10">
+                <div className="text-center min-w-[210px]">
+                  <p className="text-xs text-slate-600">Mengetahui,</p>
+                  <p className="text-xs font-bold text-slate-900 mt-0.5">
+                    {committeeSigner.title}
+                  </p>
+                  <div className="h-12" />
+                  <p className="text-xs sm:text-sm font-extrabold text-slate-900 underline underline-offset-2">
+                    {committeeSigner.name || '-'}
+                  </p>
+                  {showOrgNip && committeeSigner.nip && (
+                    <p className="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5">
+                      NIP. {committeeSigner.nip}
+                    </p>
+                  )}
+                </div>
+
+                <div className="text-center min-w-[210px]">
+                  <p className="text-xs text-slate-600">
+                    {coreForm.village || 'Rowosari'},{' '}
+                    {new Intl.DateTimeFormat('id-ID', {
+                      day: 'numeric',
+                      month: 'long',
+                      year: 'numeric',
+                    }).format(new Date())}
+                  </p>
+                  <p className="text-xs font-bold text-slate-900 mt-0.5">Kepala Madrasah</p>
+                  <div className="h-12" />
+                  <p className="text-xs sm:text-sm font-extrabold text-slate-900 underline underline-offset-2">
+                    {headmasterSigner.name}
+                  </p>
+                  <p className="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5">
+                    NIP. {headmasterSigner.nip || '-'}
+                  </p>
+                </div>
+              </div>
 
               {/* Legend */}
               <div className="mt-6 pt-4 border-t border-slate-200 w-full flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">

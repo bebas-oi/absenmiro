@@ -22,6 +22,7 @@ import {
   ExamScheduleItem,
   ExamType,
   GradeKatrolSheet,
+  MadrasahBerkas,
   SchoolSettings,
   Student,
   Teacher,
@@ -39,6 +40,7 @@ const EXAM_SCHEDULES_COLLECTION = 'exam_schedules';
 const EXAM_CONFIGS_COLLECTION = 'exam_configs';
 const EXAM_INSTRUMENTS_COLLECTION = 'exam_instruments';
 const GRADE_KATROL_COLLECTION = 'grade_katrol';
+const MADRASAH_FILES_COLLECTION = 'madrasah_files';
 
 export enum OperationType {
   CREATE = 'create',
@@ -522,6 +524,146 @@ export async function deleteCloudGradeKatrol(id: string): Promise<void> {
   try {
     const docRef = doc(db, GRADE_KATROL_COLLECTION, id);
     await deleteDoc(docRef);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+// ==========================================
+// MADRASAH FILES (BERKAS ARSIP)
+// ==========================================
+export function subscribeCloudBerkas(
+  callback: (files: MadrasahBerkas[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, MADRASAH_FILES_COLLECTION),
+    orderBy('uploadedAt', 'desc'),
+    limit(250)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: MadrasahBerkas[] = [];
+      snapshot.forEach((d) => {
+        items.push({ ...(d.data() as MadrasahBerkas), id: d.id });
+      });
+      callback(items);
+    },
+    (err) => {
+      console.warn('[Firestore] MadrasahBerkas subscription notice:', err.message);
+      onError?.(err);
+    }
+  );
+}
+
+export async function saveCloudBerkas(
+  berkas: MadrasahBerkas,
+  base64Chunks: string[]
+): Promise<void> {
+  const path = `${MADRASAH_FILES_COLLECTION}/${berkas.id}`;
+  try {
+    const sanitized: MadrasahBerkas = {
+      id: berkas.id,
+      title: berkas.title.slice(0, 200),
+      category: berkas.category,
+      academicYear: berkas.academicYear.slice(0, 32),
+      fileName: berkas.fileName.slice(0, 260),
+      mimeType: berkas.mimeType.slice(0, 160),
+      fileKind: berkas.fileKind,
+      fileSize: berkas.fileSize,
+      ...(berkas.notes ? { notes: berkas.notes.slice(0, 1000) } : {}),
+      uploadedBy: berkas.uploadedBy.slice(0, 120),
+      uploadedAt: berkas.uploadedAt,
+      updatedAt: berkas.updatedAt,
+      hasCloudBlob: base64Chunks.length > 0,
+      cloudChunkCount: base64Chunks.length,
+    };
+
+    const batch = writeBatch(db);
+    const parentRef = doc(db, MADRASAH_FILES_COLLECTION, sanitized.id);
+    batch.set(parentRef, stripUndefined(sanitized));
+
+    base64Chunks.forEach((chunkData, idx) => {
+      const chunkId = `chunk-${String(idx).padStart(4, '0')}`;
+      const chunkRef = doc(db, MADRASAH_FILES_COLLECTION, sanitized.id, 'chunks', chunkId);
+      batch.set(chunkRef, { index: idx, data: chunkData });
+    });
+
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function updateCloudBerkasMeta(berkas: MadrasahBerkas): Promise<void> {
+  const path = `${MADRASAH_FILES_COLLECTION}/${berkas.id}`;
+  try {
+    const sanitized: MadrasahBerkas = {
+      id: berkas.id,
+      title: berkas.title.slice(0, 200),
+      category: berkas.category,
+      academicYear: berkas.academicYear.slice(0, 32),
+      fileName: berkas.fileName.slice(0, 260),
+      mimeType: berkas.mimeType.slice(0, 160),
+      fileKind: berkas.fileKind,
+      fileSize: berkas.fileSize,
+      ...(berkas.notes ? { notes: berkas.notes.slice(0, 1000) } : {}),
+      uploadedBy: berkas.uploadedBy.slice(0, 120),
+      uploadedAt: berkas.uploadedAt,
+      updatedAt: berkas.updatedAt,
+      ...(typeof berkas.hasCloudBlob === 'boolean' ? { hasCloudBlob: berkas.hasCloudBlob } : {}),
+      ...(typeof berkas.cloudChunkCount === 'number'
+        ? { cloudChunkCount: berkas.cloudChunkCount }
+        : {}),
+    };
+    const docRef = doc(db, MADRASAH_FILES_COLLECTION, sanitized.id);
+    await setDoc(docRef, stripUndefined(sanitized));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function fetchCloudBerkasChunks(fileId: string): Promise<string[] | null> {
+  const path = `${MADRASAH_FILES_COLLECTION}/${fileId}/chunks`;
+  try {
+    const q = query(
+      collection(db, MADRASAH_FILES_COLLECTION, fileId, 'chunks'),
+      orderBy('index', 'asc'),
+      limit(60)
+    );
+    const snap = await getDocs(q);
+    if (snap.empty) return null;
+    const chunks: string[] = [];
+    snap.forEach((d) => {
+      const data = d.data() as { index: number; data: string };
+      if (typeof data.data === 'string') {
+        chunks.push(data.data);
+      }
+    });
+    return chunks.length > 0 ? chunks : null;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function deleteCloudBerkas(fileId: string, chunkCount = 0): Promise<void> {
+  const path = `${MADRASAH_FILES_COLLECTION}/${fileId}`;
+  try {
+    const batch = writeBatch(db);
+    if (chunkCount > 0) {
+      for (let idx = 0; idx < chunkCount; idx += 1) {
+        const chunkId = `chunk-${String(idx).padStart(4, '0')}`;
+        batch.delete(doc(db, MADRASAH_FILES_COLLECTION, fileId, 'chunks', chunkId));
+      }
+    } else {
+      const existingChunks = await getDocs(
+        query(collection(db, MADRASAH_FILES_COLLECTION, fileId, 'chunks'), limit(60))
+      );
+      existingChunks.forEach((d) => batch.delete(d.ref));
+    }
+    batch.delete(doc(db, MADRASAH_FILES_COLLECTION, fileId));
+    await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }

@@ -127,6 +127,7 @@ export interface SchoolSettings {
   soundEnabled: boolean;
   kioskCooldownSeconds: number;
   kioskManualPin?: string; // PIN for manual attendance access on Kiosk (default: '123456')
+  schoolProfile?: SchoolProfileData;
 }
 
 export interface CardPrintSettings {
@@ -632,6 +633,35 @@ export interface SchoolProfileData {
   updatedAt: number;
 }
 
+export type BerkasCategory =
+  | 'sk_legalitas'
+  | 'akreditasi'
+  | 'keuangan_bos'
+  | 'kurikulum_jadwal'
+  | 'kesiswaan'
+  | 'sarpras_foto'
+  | 'surat_arsip'
+  | 'lainnya';
+
+export type BerkasFileKind = 'image' | 'pdf' | 'document';
+
+export interface MadrasahBerkas {
+  id: string;
+  title: string;
+  category: BerkasCategory;
+  academicYear: string;
+  fileName: string;
+  mimeType: string;
+  fileKind: BerkasFileKind;
+  fileSize: number;
+  notes?: string;
+  uploadedBy: string;
+  uploadedAt: number;
+  updatedAt: number;
+  hasCloudBlob?: boolean;
+  cloudChunkCount?: number;
+}
+
 export type ActiveTab =
   | 'kiosk'
   | 'dashboard'
@@ -648,5 +678,6 @@ export type ActiveTab =
   | 'pkkm'
   | 'receipts'
   | 'letters'
+  | 'files'
   | 'settings';
 

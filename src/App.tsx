@@ -20,6 +20,7 @@ import { PkkmView } from './components/PkkmView';
 import { ReceiptsView } from './components/ReceiptsView';
 import { LettersView } from './components/LettersView';
 import { SchoolProfileView } from './components/SchoolProfileView';
+import { BerkasView } from './components/BerkasView';
 
 const MainLayout: React.FC = () => {
   const { viewMode, isAdminLoggedIn, isGuru, activeTab } = useApp();
@@ -62,6 +63,7 @@ const MainLayout: React.FC = () => {
           {activeTab === 'pkkm' && <PkkmView />}
           {activeTab === 'receipts' && <ReceiptsView />}
           {activeTab === 'letters' && <LettersView />}
+          {activeTab === 'files' && <BerkasView />}
           {activeTab === 'settings' && !isGuru && <SettingsScheduleView />}
           {activeTab === 'settings' && isGuru && <DashboardView />}
           {activeTab === 'kiosk' && <KioskScanner />}

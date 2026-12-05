@@ -191,6 +191,50 @@
         "updatedAt": { "type": "number" }
       },
       "required": ["id", "className", "subject", "kkm", "method"]
+    },
+    "madrasah_files": {
+      "title": "MadrasahBerkas",
+      "description": "Metadata for uploaded madrasah files (images, PDFs, documents)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "category": {
+          "type": "string",
+          "enum": [
+            "sk_legalitas",
+            "akreditasi",
+            "keuangan_bos",
+            "kurikulum_jadwal",
+            "kesiswaan",
+            "sarpras_foto",
+            "surat_arsip",
+            "lainnya"
+          ]
+        },
+        "academicYear": { "type": "string", "maxLength": 32 },
+        "fileName": { "type": "string", "maxLength": 260 },
+        "mimeType": { "type": "string", "maxLength": 160 },
+        "fileKind": { "type": "string", "enum": ["image", "pdf", "document"] },
+        "fileSize": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "uploadedBy": { "type": "string", "maxLength": 120 },
+        "uploadedAt": { "type": "number" },
+        "updatedAt": { "type": "number" },
+        "hasCloudBlob": { "type": "boolean" },
+        "cloudChunkCount": { "type": "number" }
+      },
+      "required": ["id", "title", "category", "academicYear", "fileName", "mimeType", "fileKind", "fileSize", "uploadedBy", "uploadedAt", "updatedAt"]
+    },
+    "madrasah_file_chunks": {
+      "title": "MadrasahFileChunk",
+      "description": "Chunked base64 binary segment for cloud file portability",
+      "type": "object",
+      "properties": {
+        "index": { "type": "number" },
+        "data": { "type": "string", "maxLength": 400000 }
+      },
+      "required": ["index", "data"]
     }
   },
   "firestore": {
@@ -234,6 +278,14 @@
       "grade_katrol": {
         "entity": "grade_katrol",
         "description": "Grade scaling (katrol nilai) sheets per class and subject"
+      },
+      "madrasah_files": {
+        "entity": "madrasah_files",
+        "description": "Uploaded madrasah archive documents, PDFs, and images"
+      },
+      "madrasah_files/{fileId}/chunks": {
+        "entity": "madrasah_file_chunks",
+        "description": "Binary base64 chunks belonging to a madrasah_files document"
       }
     }
   }

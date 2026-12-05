@@ -58,5 +58,60 @@ service cloud.firestore {
         && request.resource.data.entries is list;
       allow delete: if true;
     }
+
+    function isValidBerkasId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidMadrasahFile(data, fileId) {
+      return data.keys().hasAll([
+          'id', 'title', 'category', 'academicYear', 'fileName',
+          'mimeType', 'fileKind', 'fileSize', 'uploadedBy', 'uploadedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'category', 'academicYear', 'fileName',
+          'mimeType', 'fileKind', 'fileSize', 'notes', 'uploadedBy',
+          'uploadedAt', 'updatedAt', 'hasCloudBlob', 'cloudChunkCount'
+        ])
+        && data.id == fileId
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 200
+        && data.category in [
+          'sk_legalitas', 'akreditasi', 'keuangan_bos', 'kurikulum_jadwal',
+          'kesiswaan', 'sarpras_foto', 'surat_arsip', 'lainnya'
+        ]
+        && data.academicYear is string && data.academicYear.size() <= 32
+        && data.fileName is string && data.fileName.size() > 0 && data.fileName.size() <= 260
+        && data.mimeType is string && data.mimeType.size() > 0 && data.mimeType.size() <= 160
+        && data.fileKind in ['image', 'pdf', 'document']
+        && data.fileSize is number && data.fileSize > 0 && data.fileSize <= 52428800
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000))
+        && data.uploadedBy is string && data.uploadedBy.size() <= 120
+        && data.uploadedAt is number && data.uploadedAt > 0
+        && data.updatedAt is number && data.updatedAt > 0
+        && (!('hasCloudBlob' in data) || data.hasCloudBlob is bool)
+        && (!('cloudChunkCount' in data) || (data.cloudChunkCount is number && data.cloudChunkCount >= 0 && data.cloudChunkCount <= 60));
+    }
+
+    function isValidFileChunk(data) {
+      return data.keys().hasAll(['index', 'data'])
+        && data.keys().hasOnly(['index', 'data'])
+        && data.index is number && data.index >= 0 && data.index < 60
+        && data.data is string && data.data.size() > 0 && data.data.size() <= 400000;
+    }
+
+    // Madrasah Archive Files (Berkas)
+    match /madrasah_files/{fileId} {
+      allow read: if true;
+      allow create, update: if isValidBerkasId(fileId) && isValidMadrasahFile(request.resource.data, fileId);
+      allow delete: if isValidBerkasId(fileId);
+
+      match /chunks/{chunkId} {
+        allow read: if true;
+        allow create, update: if isValidBerkasId(fileId)
+          && isValidBerkasId(chunkId)
+          && isValidFileChunk(request.resource.data);
+        allow delete: if isValidBerkasId(fileId) && isValidBerkasId(chunkId);
+      }
+    }
   }
 }
