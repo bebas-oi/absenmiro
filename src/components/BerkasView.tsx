@@ -3,6 +3,9 @@ import * as XLSX from 'xlsx';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
+  ArrowLeft,
+  Check,
+  ChevronRight,
   Download,
   Edit3,
   ExternalLink,
@@ -10,9 +13,13 @@ import {
   File as FileIcon,
   FileSpreadsheet,
   FileText,
+  Folder,
+  FolderInput,
   FolderOpen,
+  FolderPlus,
   Grid,
   Image as ImageIcon,
+  Layers,
   List,
   Loader2,
   Printer,
@@ -27,9 +34,20 @@ import {
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 import { useApp } from '../context/AppContext';
-import { BerkasCategory, BerkasFileKind, MadrasahBerkas } from '../types';
 import {
+  BerkasCategory,
+  BerkasFileKind,
+  BerkasFolder,
+  BerkasFolderColor,
+  MadrasahBerkas,
+} from '../types';
+import {
+  batchSaveCloudBerkasFolders,
+  batchUpdateCloudBerkasFolder,
+  deleteCloudBerkasFolder,
+  saveCloudBerkasFolder,
   subscribeCloudBerkas,
+  subscribeCloudBerkasFolders,
   updateCloudBerkasMeta,
 } from '../services/firestoreService';
 import {
@@ -40,9 +58,11 @@ import {
   formatBytes,
   getLocalBlob,
   getOrFetchBerkasBlob,
+  loadCachedBerkasFolders,
   loadCachedBerkasMeta,
   removeBerkasFile,
   resolveMimeType,
+  saveCachedBerkasFolders,
   saveCachedBerkasMeta,
   storeBerkasFile,
 } from '../utils/berkasStorage';
@@ -72,6 +92,68 @@ const CATEGORY_LABEL_MAP: Record<BerkasCategory, string> = BERKAS_CATEGORY_OPTIO
     return acc;
   },
   {} as Record<BerkasCategory, string>
+);
+
+const FOLDER_COLOR_OPTIONS: {
+  value: BerkasFolderColor;
+  label: string;
+  iconBoxClass: string;
+  dotClass: string;
+  badgeClass: string;
+}[] = [
+  {
+    value: 'emerald',
+    label: 'Hijau',
+    iconBoxClass: 'bg-emerald-50 border-emerald-200 text-emerald-600',
+    dotClass: 'bg-emerald-500',
+    badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  },
+  {
+    value: 'blue',
+    label: 'Biru',
+    iconBoxClass: 'bg-blue-50 border-blue-200 text-blue-600',
+    dotClass: 'bg-blue-500',
+    badgeClass: 'bg-blue-50 text-blue-700 border-blue-200',
+  },
+  {
+    value: 'amber',
+    label: 'Kuning',
+    iconBoxClass: 'bg-amber-50 border-amber-200 text-amber-600',
+    dotClass: 'bg-amber-500',
+    badgeClass: 'bg-amber-50 text-amber-700 border-amber-200',
+  },
+  {
+    value: 'rose',
+    label: 'Merah',
+    iconBoxClass: 'bg-rose-50 border-rose-200 text-rose-600',
+    dotClass: 'bg-rose-500',
+    badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
+  },
+  {
+    value: 'violet',
+    label: 'Ungu',
+    iconBoxClass: 'bg-violet-50 border-violet-200 text-violet-600',
+    dotClass: 'bg-violet-500',
+    badgeClass: 'bg-violet-50 text-violet-700 border-violet-200',
+  },
+  {
+    value: 'slate',
+    label: 'Abu',
+    iconBoxClass: 'bg-slate-100 border-slate-200 text-slate-600',
+    dotClass: 'bg-slate-500',
+    badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
+  },
+];
+
+const FOLDER_COLOR_MAP: Record<
+  BerkasFolderColor,
+  (typeof FOLDER_COLOR_OPTIONS)[number]
+> = FOLDER_COLOR_OPTIONS.reduce(
+  (acc, opt) => {
+    acc[opt.value] = opt;
+    return acc;
+  },
+  {} as Record<BerkasFolderColor, (typeof FOLDER_COLOR_OPTIONS)[number]>
 );
 
 const ACCEPT_FILE_ATTR =
@@ -185,7 +267,12 @@ export const BerkasView: React.FC = () => {
   const [files, setFiles] = useState<MadrasahBerkas[]>(() =>
     loadCachedBerkasMeta().sort((a, b) => (b.uploadedAt || 0) - (a.uploadedAt || 0))
   );
+  const [folders, setFolders] = useState<BerkasFolder[]>(() =>
+    loadCachedBerkasFolders().sort((a, b) => a.name.localeCompare(b.name, 'id'))
+  );
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
+  const [browseScope, setBrowseScope] = useState<'folder' | 'all'>('folder');
   const [searchQuery, setSearchQuery] = useState('');
   const [kindFilter, setKindFilter] = useState<'all' | BerkasFileKind>('all');
   const [categoryFilter, setCategoryFilter] = useState<'all' | BerkasCategory>('all');
@@ -198,10 +285,13 @@ export const BerkasView: React.FC = () => {
 
   // Upload modal & drag state
   const [isDraggingOver, setIsDraggingOver] = useState(false);
+  const [dragOverFolderId, setDragOverFolderId] = useState<string | null>(null);
+  const [draggingFileId, setDraggingFileId] = useState<string | null>(null);
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [uploadTitle, setUploadTitle] = useState('');
   const [uploadCategory, setUploadCategory] = useState<BerkasCategory>('sk_legalitas');
+  const [uploadFolderId, setUploadFolderId] = useState<string>('');
   const [uploadYear, setUploadYear] = useState<string>(activeAcademicYear || '2025/2026');
   const [uploadNotes, setUploadNotes] = useState('');
   const [isUploading, setIsUploading] = useState(false);
@@ -211,9 +301,26 @@ export const BerkasView: React.FC = () => {
   const [editingItem, setEditingItem] = useState<MadrasahBerkas | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editCategory, setEditCategory] = useState<BerkasCategory>('sk_legalitas');
+  const [editFolderId, setEditFolderId] = useState<string>('');
   const [editYear, setEditYear] = useState('');
   const [editNotes, setEditNotes] = useState('');
   const [isSavingEdit, setIsSavingEdit] = useState(false);
+
+  // Folder create/edit modal
+  const [isFolderModalOpen, setIsFolderModalOpen] = useState(false);
+  const [editingFolder, setEditingFolder] = useState<BerkasFolder | null>(null);
+  const [folderNameInput, setFolderNameInput] = useState('');
+  const [folderParentInput, setFolderParentInput] = useState<string>('');
+  const [folderColorInput, setFolderColorInput] = useState<BerkasFolderColor>('emerald');
+  const [folderDescInput, setFolderDescInput] = useState('');
+  const [isSavingFolder, setIsSavingFolder] = useState(false);
+
+  // Multi-select & move to folder modal
+  const [selectedFileIds, setSelectedFileIds] = useState<string[]>([]);
+  const [moveTargets, setMoveTargets] = useState<MadrasahBerkas[]>([]);
+  const [isMoveModalOpen, setIsMoveModalOpen] = useState(false);
+  const [moveDestFolderId, setMoveDestFolderId] = useState<string>('');
+  const [isMovingFiles, setIsMovingFiles] = useState(false);
 
   // Preview modal state
   const [previewItem, setPreviewItem] = useState<MadrasahBerkas | null>(null);
@@ -232,9 +339,9 @@ export const BerkasView: React.FC = () => {
   // Busy indicator for per-item print/download/delete actions
   const [busyId, setBusyId] = useState<string | null>(null);
 
-  // Sync Firestore subscription
+  // Sync Firestore subscription for files and folders
   useEffect(() => {
-    const unsubscribe = subscribeCloudBerkas(
+    const unsubFiles = subscribeCloudBerkas(
       (cloudFiles) => {
         const sorted = [...cloudFiles].sort(
           (a, b) => (b.uploadedAt || 0) - (a.uploadedAt || 0)
@@ -247,7 +354,17 @@ export const BerkasView: React.FC = () => {
         setIsLoading(false);
       }
     );
-    return () => unsubscribe();
+
+    const unsubFolders = subscribeCloudBerkasFolders((cloudFolders) => {
+      const sorted = [...cloudFolders].sort((a, b) => a.name.localeCompare(b.name, 'id'));
+      setFolders(sorted);
+      saveCachedBerkasFolders(sorted);
+    });
+
+    return () => {
+      unsubFiles();
+      unsubFolders();
+    };
   }, []);
 
   // Keep upload year synced if user hasn't opened modal yet
@@ -321,6 +438,136 @@ export const BerkasView: React.FC = () => {
     };
   }, [previewUrl]);
 
+  const folderMap = useMemo(() => {
+    const map = new Map<string, BerkasFolder>();
+    folders.forEach((folder) => map.set(folder.id, folder));
+    return map;
+  }, [folders]);
+
+  // If currentFolderId no longer exists (e.g. deleted remotely), return to root cleanly
+  useEffect(() => {
+    if (currentFolderId && folders.length > 0 && !folderMap.has(currentFolderId)) {
+      setCurrentFolderId(null);
+    }
+  }, [currentFolderId, folders.length, folderMap]);
+
+  // Prune stale file selections
+  useEffect(() => {
+    const validSet = new Set(files.map((f) => f.id));
+    setSelectedFileIds((prev) => {
+      const next = prev.filter((id) => validSet.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [files]);
+
+  const currentFolder = useMemo(
+    () => (currentFolderId ? folderMap.get(currentFolderId) || null : null),
+    [currentFolderId, folderMap]
+  );
+
+  // Breadcrumb path from Root down to currentFolder
+  const folderBreadcrumbs = useMemo(() => {
+    const trail: BerkasFolder[] = [];
+    const seen = new Set<string>();
+    let cursorId = currentFolderId;
+    while (cursorId && !seen.has(cursorId)) {
+      seen.add(cursorId);
+      const found = folderMap.get(cursorId);
+      if (!found) break;
+      trail.unshift(found);
+      cursorId = found.parentId || null;
+    }
+    return trail;
+  }, [currentFolderId, folderMap]);
+
+  // Indented folder select options for dropdowns (handles arbitrary nesting safely)
+  const folderOptions = useMemo(() => {
+    const result: { id: string; label: string; depth: number; folder: BerkasFolder }[] = [];
+    const visited = new Set<string>();
+
+    const walk = (parentId: string | undefined, depth: number) => {
+      const children = folders
+        .filter((f) => (f.parentId || '') === (parentId || ''))
+        .sort((a, b) => a.name.localeCompare(b.name, 'id'));
+      children.forEach((child) => {
+        if (visited.has(child.id)) return;
+        visited.add(child.id);
+        const prefix = depth > 0 ? `${'— '.repeat(depth)}` : '';
+        result.push({
+          id: child.id,
+          label: `${prefix}${child.name}`,
+          depth,
+          folder: child,
+        });
+        walk(child.id, depth + 1);
+      });
+    };
+
+    walk(undefined, 0);
+    // Catch any orphaned folders if parent missing
+    folders.forEach((f) => {
+      if (!visited.has(f.id)) {
+        result.push({ id: f.id, label: f.name, depth: 0, folder: f });
+      }
+    });
+    return result;
+  }, [folders]);
+
+  const getFolderPathLabel = useCallback(
+    (folderId?: string) => {
+      if (!folderId) return 'Utama (Di Luar Folder)';
+      const parts: string[] = [];
+      const seen = new Set<string>();
+      let cursor: string | undefined = folderId;
+      while (cursor && !seen.has(cursor)) {
+        seen.add(cursor);
+        const f = folderMap.get(cursor);
+        if (!f) break;
+        parts.unshift(f.name);
+        cursor = f.parentId;
+      }
+      return parts.length > 0 ? parts.join(' / ') : 'Utama (Di Luar Folder)';
+    },
+    [folderMap]
+  );
+
+  // Per-folder direct + recursive counts and byte sizes
+  const folderStatsMap = useMemo(() => {
+    const statsMap = new Map<
+      string,
+      { directFiles: number; totalFiles: number; subfolders: number; totalBytes: number }
+    >();
+    folders.forEach((f) => {
+      statsMap.set(f.id, { directFiles: 0, totalFiles: 0, subfolders: 0, totalBytes: 0 });
+    });
+
+    folders.forEach((f) => {
+      if (f.parentId && statsMap.has(f.parentId)) {
+        statsMap.get(f.parentId)!.subfolders += 1;
+      }
+    });
+
+    files.forEach((file) => {
+      if (!file.folderId || !folderMap.has(file.folderId)) return;
+      const direct = statsMap.get(file.folderId);
+      if (direct) direct.directFiles += 1;
+
+      const seen = new Set<string>();
+      let cursor: string | undefined = file.folderId;
+      while (cursor && !seen.has(cursor)) {
+        seen.add(cursor);
+        const st = statsMap.get(cursor);
+        if (st) {
+          st.totalFiles += 1;
+          st.totalBytes += file.fileSize || 0;
+        }
+        cursor = folderMap.get(cursor)?.parentId;
+      }
+    });
+
+    return statsMap;
+  }, [files, folders, folderMap]);
+
   const availableYears = useMemo(() => {
     const set = new Set<string>(academicYears);
     files.forEach((f) => {
@@ -328,6 +575,40 @@ export const BerkasView: React.FC = () => {
     });
     return Array.from(set);
   }, [academicYears, files]);
+
+  const hasActiveFilter =
+    searchQuery.trim() !== '' ||
+    kindFilter !== 'all' ||
+    categoryFilter !== 'all' ||
+    yearFilter !== 'all';
+
+  // Files in active scope (current folder when in folder mode and no global search, or all files when searching / browseScope==='all')
+  const scopedFilesBase = useMemo(() => {
+    if (browseScope === 'all' || hasActiveFilter) {
+      return files;
+    }
+    if (currentFolderId) {
+      return files.filter((f) => f.folderId === currentFolderId);
+    }
+    return files.filter((f) => !f.folderId || !folderMap.has(f.folderId));
+  }, [files, browseScope, hasActiveFilter, currentFolderId, folderMap]);
+
+  // Visible folders in current view
+  const visibleFolders = useMemo(() => {
+    if (browseScope === 'all' && !searchQuery.trim()) return [];
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      return folders.filter(
+        (f) =>
+          f.name.toLowerCase().includes(q) ||
+          (f.description || '').toLowerCase().includes(q)
+      );
+    }
+    if (hasActiveFilter) return [];
+    return folders
+      .filter((f) => (f.parentId || '') === (currentFolderId || ''))
+      .sort((a, b) => a.name.localeCompare(b.name, 'id'));
+  }, [folders, browseScope, searchQuery, hasActiveFilter, currentFolderId]);
 
   const stats = useMemo(() => {
     let images = 0;
@@ -342,34 +623,31 @@ export const BerkasView: React.FC = () => {
     });
     return {
       total: files.length,
+      foldersCount: folders.length,
       images,
       pdfs,
       documents,
       totalBytes,
     };
-  }, [files]);
+  }, [files, folders.length]);
 
   const filteredFiles = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return files.filter((item) => {
+    return scopedFilesBase.filter((item) => {
       if (kindFilter !== 'all' && item.fileKind !== kindFilter) return false;
       if (categoryFilter !== 'all' && item.category !== categoryFilter) return false;
       if (yearFilter !== 'all' && item.academicYear !== yearFilter) return false;
       if (!q) return true;
+      const folderName = item.folderId ? folderMap.get(item.folderId)?.name || '' : '';
       return (
         item.title.toLowerCase().includes(q) ||
         item.fileName.toLowerCase().includes(q) ||
         (item.notes || '').toLowerCase().includes(q) ||
+        folderName.toLowerCase().includes(q) ||
         (CATEGORY_LABEL_MAP[item.category] || '').toLowerCase().includes(q)
       );
     });
-  }, [files, searchQuery, kindFilter, categoryFilter, yearFilter]);
-
-  const hasActiveFilter =
-    searchQuery.trim() !== '' ||
-    kindFilter !== 'all' ||
-    categoryFilter !== 'all' ||
-    yearFilter !== 'all';
+  }, [scopedFilesBase, searchQuery, kindFilter, categoryFilter, yearFilter, folderMap]);
 
   const resetFilters = () => {
     setSearchQuery('');
@@ -404,18 +682,23 @@ export const BerkasView: React.FC = () => {
 
       setPendingFiles(valid);
       setUploadTitle(valid.length === 1 ? stripExtension(valid[0].name) : '');
+      setUploadFolderId(currentFolderId || '');
       setUploadYear(activeAcademicYear || '2025/2026');
       setUploadNotes('');
       setIsUploadModalOpen(true);
     },
-    [activeAcademicYear, canManage]
+    [activeAcademicYear, canManage, currentFolderId]
   );
 
   const handleDropOnZone = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.stopPropagation();
     setIsDraggingOver(false);
+    setDragOverFolderId(null);
+    setDraggingFileId(null);
     if (!canManage) return;
+    // Ignore internal file drag-to-folder events
+    if (e.dataTransfer?.types?.includes('application/x-berkas-id')) return;
     if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
       stageFilesForUpload(e.dataTransfer.files);
     }
@@ -450,6 +733,7 @@ export const BerkasView: React.FC = () => {
           id,
           title: title.slice(0, 200),
           category: uploadCategory,
+          ...(uploadFolderId ? { folderId: uploadFolderId } : {}),
           academicYear: (uploadYear || activeAcademicYear || '2025/2026').trim(),
           fileName: file.name.slice(0, 260),
           mimeType: mime.slice(0, 160),
@@ -859,6 +1143,7 @@ export const BerkasView: React.FC = () => {
     setEditingItem(item);
     setEditTitle(item.title);
     setEditCategory(item.category);
+    setEditFolderId(item.folderId && folderMap.has(item.folderId) ? item.folderId : '');
     setEditYear(item.academicYear);
     setEditNotes(item.notes || '');
   };
@@ -871,6 +1156,7 @@ export const BerkasView: React.FC = () => {
       ...editingItem,
       title: editTitle.trim().slice(0, 200),
       category: editCategory,
+      folderId: editFolderId || undefined,
       academicYear: (editYear || activeAcademicYear || '2025/2026').trim(),
       ...(editNotes.trim() ? { notes: editNotes.trim().slice(0, 1000) } : { notes: undefined }),
       updatedAt: Date.now(),
@@ -914,6 +1200,7 @@ export const BerkasView: React.FC = () => {
         saveCachedBerkasMeta(next);
         return next;
       });
+      setSelectedFileIds((prev) => prev.filter((id) => id !== item.id));
       if (previewItem?.id === item.id) {
         handleClosePreview();
       }
@@ -923,6 +1210,297 @@ export const BerkasView: React.FC = () => {
       showErrorToast('Gagal menghapus berkas.');
     } finally {
       setBusyId(null);
+    }
+  };
+
+  // Folder CRUD helpers
+  const getDescendantFolderIds = useCallback(
+    (rootId: string): Set<string> => {
+      const result = new Set<string>();
+      const queue = [rootId];
+      while (queue.length > 0) {
+        const curr = queue.shift()!;
+        if (result.has(curr)) continue;
+        result.add(curr);
+        folders.forEach((f) => {
+          if (f.parentId === curr && !result.has(f.id)) {
+            queue.push(f.id);
+          }
+        });
+      }
+      return result;
+    },
+    [folders]
+  );
+
+  const openCreateFolderModal = (presetParentId?: string) => {
+    setEditingFolder(null);
+    setFolderNameInput('');
+    setFolderParentInput(
+      typeof presetParentId === 'string' ? presetParentId : currentFolderId || ''
+    );
+    setFolderColorInput('emerald');
+    setFolderDescInput('');
+    setIsFolderModalOpen(true);
+  };
+
+  const openEditFolderModal = (folder: BerkasFolder) => {
+    setEditingFolder(folder);
+    setFolderNameInput(folder.name);
+    setFolderParentInput(
+      folder.parentId && folderMap.has(folder.parentId) ? folder.parentId : ''
+    );
+    setFolderColorInput(folder.color || 'emerald');
+    setFolderDescInput(folder.description || '');
+    setIsFolderModalOpen(true);
+  };
+
+  const handleSaveFolder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canManage || !folderNameInput.trim() || isSavingFolder) return;
+
+    setIsSavingFolder(true);
+    const now = Date.now();
+    const creator = currentUser?.name || currentUser?.username || 'Admin';
+    const nextParentId = folderParentInput.trim() || undefined;
+
+    try {
+      const folderToSave: BerkasFolder = editingFolder
+        ? {
+            ...editingFolder,
+            name: folderNameInput.trim().slice(0, 120),
+            parentId:
+              nextParentId && nextParentId !== editingFolder.id ? nextParentId : undefined,
+            color: folderColorInput,
+            description: folderDescInput.trim()
+              ? folderDescInput.trim().slice(0, 300)
+              : undefined,
+            updatedAt: now,
+          }
+        : {
+            id: `folder-${now}-${Math.random().toString(36).slice(2, 7)}`,
+            name: folderNameInput.trim().slice(0, 120),
+            ...(nextParentId ? { parentId: nextParentId } : {}),
+            color: folderColorInput,
+            ...(folderDescInput.trim()
+              ? { description: folderDescInput.trim().slice(0, 300) }
+              : {}),
+            createdBy: creator,
+            createdAt: now,
+            updatedAt: now,
+          };
+
+      await saveCloudBerkasFolder(folderToSave);
+      setFolders((prev) => {
+        const exists = prev.some((f) => f.id === folderToSave.id);
+        const next = exists
+          ? prev.map((f) => (f.id === folderToSave.id ? folderToSave : f))
+          : [...prev, folderToSave];
+        const sorted = next.sort((a, b) => a.name.localeCompare(b.name, 'id'));
+        saveCachedBerkasFolders(sorted);
+        return sorted;
+      });
+
+      // If upload or move modal is open, pre-select newly created folder
+      if (!editingFolder) {
+        if (isUploadModalOpen) setUploadFolderId(folderToSave.id);
+        if (isMoveModalOpen) setMoveDestFolderId(folderToSave.id);
+      }
+
+      setIsFolderModalOpen(false);
+      showSuccessToast(
+        editingFolder
+          ? `Folder "${folderToSave.name}" diperbarui.`
+          : `Folder "${folderToSave.name}" berhasil dibuat.`
+      );
+    } catch (err) {
+      console.error('[BerkasView] Save folder error:', err);
+      showErrorToast('Gagal menyimpan folder. Silakan coba lagi.');
+    } finally {
+      setIsSavingFolder(false);
+    }
+  };
+
+  const handleDeleteFolder = async (folder: BerkasFolder) => {
+    if (!canManage) return;
+    const directFiles = files.filter((f) => f.folderId === folder.id);
+    const directSubfolders = folders.filter((f) => f.parentId === folder.id);
+    const parentTarget = folder.parentId && folderMap.has(folder.parentId) ? folder.parentId : undefined;
+    const parentLabel = parentTarget ? folderMap.get(parentTarget)?.name || 'Utama' : 'Utama';
+
+    const ok = await showConfirmDialog(
+      `Hapus Folder "${folder.name}"?`,
+      directFiles.length > 0 || directSubfolders.length > 0
+        ? `Folder ini berisi ${directFiles.length} berkas dan ${directSubfolders.length} subfolder. Seluruh isinya tidak dihapus dan akan dipindahkan ke "${parentLabel}".`
+        : 'Folder kosong ini akan dihapus dari daftar arsip.',
+      'Ya, Hapus Folder',
+      'Batal'
+    );
+    if (!ok) return;
+
+    setBusyId(folder.id);
+    try {
+      const now = Date.now();
+      const updatedFiles = directFiles.map((f) => ({
+        ...f,
+        folderId: parentTarget,
+        updatedAt: now,
+      }));
+      const updatedSubfolders = directSubfolders.map((sub) => ({
+        ...sub,
+        parentId: parentTarget,
+        updatedAt: now,
+      }));
+
+      if (updatedFiles.length > 0) {
+        await batchUpdateCloudBerkasFolder(updatedFiles);
+      }
+      if (updatedSubfolders.length > 0) {
+        await batchSaveCloudBerkasFolders(updatedSubfolders);
+      }
+      await deleteCloudBerkasFolder(folder.id);
+
+      if (updatedFiles.length > 0) {
+        const updatedMap = new Map(updatedFiles.map((f) => [f.id, f]));
+        setFiles((prev) => {
+          const next = prev.map((f) => updatedMap.get(f.id) || f);
+          saveCachedBerkasMeta(next);
+          return next;
+        });
+      }
+
+      setFolders((prev) => {
+        const subMap = new Map(updatedSubfolders.map((s) => [s.id, s]));
+        const next = prev
+          .filter((f) => f.id !== folder.id)
+          .map((f) => subMap.get(f.id) || f)
+          .sort((a, b) => a.name.localeCompare(b.name, 'id'));
+        saveCachedBerkasFolders(next);
+        return next;
+      });
+
+      if (currentFolderId === folder.id) {
+        setCurrentFolderId(parentTarget || null);
+      }
+      showSuccessToast(`Folder "${folder.name}" berhasil dihapus.`);
+    } catch (err) {
+      console.error('[BerkasView] Delete folder error:', err);
+      showErrorToast('Gagal menghapus folder.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  // Move single or multiple files to a target folder
+  const executeMoveFilesToFolder = async (
+    targetFiles: MadrasahBerkas[],
+    destFolderId: string | undefined
+  ) => {
+    if (!canManage || targetFiles.length === 0) return;
+    const now = Date.now();
+    const updatedList = targetFiles.map((f) => ({
+      ...f,
+      folderId: destFolderId || undefined,
+      updatedAt: now,
+    }));
+
+    await batchUpdateCloudBerkasFolder(updatedList);
+    const updatedMap = new Map(updatedList.map((f) => [f.id, f]));
+    setFiles((prev) => {
+      const next = prev.map((f) => updatedMap.get(f.id) || f);
+      saveCachedBerkasMeta(next);
+      return next;
+    });
+
+    if (previewItem && updatedMap.has(previewItem.id)) {
+      setPreviewItem(updatedMap.get(previewItem.id)!);
+    }
+
+    const destLabel = destFolderId
+      ? folderMap.get(destFolderId)?.name || 'Folder'
+      : 'Utama (Di Luar Folder)';
+    showSuccessToast(
+      updatedList.length === 1
+        ? `Berkas "${updatedList[0].title}" dipindahkan ke ${destLabel}.`
+        : `${updatedList.length} berkas dipindahkan ke ${destLabel}.`
+    );
+  };
+
+  const openMoveFilesModal = (targets: MadrasahBerkas[]) => {
+    if (targets.length === 0) return;
+    setMoveTargets(targets);
+    const commonFolder =
+      targets.length === 1
+        ? targets[0].folderId || ''
+        : currentFolderId || '';
+    setMoveDestFolderId(commonFolder);
+    setIsMoveModalOpen(true);
+  };
+
+  const handleConfirmMoveFiles = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canManage || moveTargets.length === 0 || isMovingFiles) return;
+    setIsMovingFiles(true);
+    try {
+      await executeMoveFilesToFolder(
+        moveTargets,
+        moveDestFolderId.trim() || undefined
+      );
+      setSelectedFileIds([]);
+      setIsMoveModalOpen(false);
+      setMoveTargets([]);
+    } catch (err) {
+      console.error('[BerkasView] Move files error:', err);
+      showErrorToast('Gagal memindahkan berkas ke folder.');
+    } finally {
+      setIsMovingFiles(false);
+    }
+  };
+
+  const handleDropFileOnFolder = async (
+    e: React.DragEvent,
+    destFolderId: string | undefined
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragOverFolderId(null);
+    setIsDraggingOver(false);
+    if (!canManage) return;
+
+    const draggedId = e.dataTransfer.getData('application/x-berkas-id') || draggingFileId;
+    setDraggingFileId(null);
+    if (!draggedId) return;
+
+    const targetFile = files.find((f) => f.id === draggedId);
+    if (!targetFile) return;
+    if ((targetFile.folderId || '') === (destFolderId || '')) return;
+
+    try {
+      await executeMoveFilesToFolder([targetFile], destFolderId);
+    } catch (err) {
+      console.error('[BerkasView] Drag move error:', err);
+      showErrorToast('Gagal memindahkan berkas.');
+    }
+  };
+
+  const toggleSelectFile = (fileId: string) => {
+    setSelectedFileIds((prev) =>
+      prev.includes(fileId) ? prev.filter((id) => id !== fileId) : [...prev, fileId]
+    );
+  };
+
+  const allFilteredSelected =
+    filteredFiles.length > 0 &&
+    filteredFiles.every((f) => selectedFileIds.includes(f.id));
+
+  const toggleSelectAllFiltered = () => {
+    if (allFilteredSelected) {
+      const filteredSet = new Set(filteredFiles.map((f) => f.id));
+      setSelectedFileIds((prev) => prev.filter((id) => !filteredSet.has(id)));
+    } else {
+      const next = new Set(selectedFileIds);
+      filteredFiles.forEach((f) => next.add(f.id));
+      setSelectedFileIds(Array.from(next));
     }
   };
 
@@ -979,20 +1557,30 @@ export const BerkasView: React.FC = () => {
               Berkas Madrasah
             </h1>
             <p className="text-xs sm:text-sm text-slate-500 font-medium mt-0.5">
-              Arsip terpusat untuk upload gambar, PDF, dan dokumen madrasah — dapat dilihat, dicetak, dan diunduh kembali.
+              Arsip terpusat dengan pengelompokan folder untuk gambar, PDF, dan dokumen madrasah — siap dilihat, dicetak, dan diunduh kembali.
             </p>
           </div>
         </div>
 
         {canManage && (
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Upload className="w-4 h-4" />
-            <span>Upload Berkas</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => openCreateFolderModal()}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-emerald-600 bg-white hover:bg-emerald-50 text-emerald-700 text-xs font-extrabold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <FolderPlus className="w-4 h-4" />
+              <span>Buat Folder</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Upload className="w-4 h-4" />
+              <span>{currentFolder ? `Upload ke ${currentFolder.name}` : 'Upload Berkas'}</span>
+            </button>
+          </div>
         )}
       </div>
 
@@ -1000,14 +1588,14 @@ export const BerkasView: React.FC = () => {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
           <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-            Total Berkas
+            Total Berkas &amp; Folder
           </div>
           <div className="mt-1.5 flex items-baseline justify-between">
             <span className="text-2xl font-black text-slate-900 font-mono tabular-nums">
               {stats.total}
             </span>
             <span className="text-xs font-mono tabular-nums text-slate-500">
-              {formatBytes(stats.totalBytes)}
+              {stats.foldersCount} folder · {formatBytes(stats.totalBytes)}
             </span>
           </div>
         </div>
@@ -1078,6 +1666,254 @@ export const BerkasView: React.FC = () => {
         </div>
       )}
 
+      {/* Folder Navigation, Breadcrumbs & Scope Switcher */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          {/* Breadcrumbs */}
+          <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold">
+            {currentFolderId && browseScope === 'folder' && (
+              <button
+                type="button"
+                onClick={() =>
+                  setCurrentFolderId(
+                    currentFolder?.parentId && folderMap.has(currentFolder.parentId)
+                      ? currentFolder.parentId
+                      : null
+                  )
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 mr-1 cursor-pointer"
+                title="Kembali ke folder sebelumnya"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Kembali</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setBrowseScope('folder');
+                setCurrentFolderId(null);
+              }}
+              onDragOver={(e) => {
+                if (!canManage || !draggingFileId) return;
+                e.preventDefault();
+                setDragOverFolderId('__ROOT__');
+              }}
+              onDragLeave={() => {
+                if (dragOverFolderId === '__ROOT__') setDragOverFolderId(null);
+              }}
+              onDrop={(e) => handleDropFileOnFolder(e, undefined)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                dragOverFolderId === '__ROOT__'
+                  ? 'bg-emerald-100 text-emerald-800 ring-2 ring-emerald-500'
+                  : browseScope === 'folder' && !currentFolderId
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              <span>Arsip Utama</span>
+            </button>
+
+            {browseScope === 'folder' &&
+              folderBreadcrumbs.map((crumb, idx) => {
+                const isLast = idx === folderBreadcrumbs.length - 1;
+                return (
+                  <React.Fragment key={crumb.id}>
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <button
+                      type="button"
+                      onClick={() => setCurrentFolderId(crumb.id)}
+                      onDragOver={(e) => {
+                        if (!canManage || !draggingFileId) return;
+                        e.preventDefault();
+                        setDragOverFolderId(crumb.id);
+                      }}
+                      onDragLeave={() => {
+                        if (dragOverFolderId === crumb.id) setDragOverFolderId(null);
+                      }}
+                      onDrop={(e) => handleDropFileOnFolder(e, crumb.id)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                        dragOverFolderId === crumb.id
+                          ? 'bg-emerald-100 text-emerald-800 ring-2 ring-emerald-500'
+                          : isLast
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      }`}
+                    >
+                      <Folder className="w-3.5 h-3.5" />
+                      <span>{crumb.name}</span>
+                    </button>
+                  </React.Fragment>
+                );
+              })}
+          </div>
+
+          {/* Scope Toggle (Mode Folder vs Semua Berkas) */}
+          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1 self-start sm:self-auto shrink-0">
+            <button
+              type="button"
+              onClick={() => setBrowseScope('folder')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                browseScope === 'folder'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <Folder className="w-3.5 h-3.5" />
+              <span>Per Folder</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setBrowseScope('all')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                browseScope === 'all'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>Semua Berkas ({files.length})</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Folder Cards Grid */}
+        {(visibleFolders.length > 0 || (browseScope === 'folder' && !hasActiveFilter)) && (
+          <div className="pt-2 border-t border-slate-100">
+            <div className="flex items-center justify-between gap-2 mb-2.5">
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
+                {searchQuery.trim()
+                  ? `Folder Cocok (${visibleFolders.length})`
+                  : currentFolder
+                  ? `Subfolder dalam "${currentFolder.name}" (${visibleFolders.length})`
+                  : `Daftar Folder (${visibleFolders.length})`}
+              </div>
+              {canManage && !searchQuery.trim() && (
+                <button
+                  type="button"
+                  onClick={() => openCreateFolderModal(currentFolderId || '')}
+                  className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700 hover:text-emerald-800 cursor-pointer"
+                >
+                  <FolderPlus className="w-3.5 h-3.5" />
+                  <span>{currentFolder ? 'Tambah Subfolder' : 'Buat Folder Baru'}</span>
+                </button>
+              )}
+            </div>
+
+            {visibleFolders.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-slate-500">
+                <span>
+                  {currentFolder
+                    ? 'Belum ada subfolder di dalam folder ini.'
+                    : 'Belum ada folder dibuat. Buat folder untuk mengelompokkan berkas berdasarkan kegiatan, tahun, atau jenis arsip.'}
+                </span>
+                {canManage && (
+                  <button
+                    type="button"
+                    onClick={() => openCreateFolderModal(currentFolderId || '')}
+                    className="inline-flex items-center gap-1.5 font-bold text-emerald-700 hover:text-emerald-800 cursor-pointer whitespace-nowrap self-start sm:self-auto"
+                  >
+                    <FolderPlus className="w-3.5 h-3.5" />
+                    <span>+ Buat Folder</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+                {visibleFolders.map((folder) => {
+                  const colorCfg = FOLDER_COLOR_MAP[folder.color] || FOLDER_COLOR_MAP.emerald;
+                  const fStats = folderStatsMap.get(folder.id) || {
+                    directFiles: 0,
+                    totalFiles: 0,
+                    subfolders: 0,
+                    totalBytes: 0,
+                  };
+                  const isDropTarget = dragOverFolderId === folder.id;
+                  const isFolderBusy = busyId === folder.id;
+
+                  return (
+                    <div
+                      key={folder.id}
+                      onDragOver={(e) => {
+                        if (!canManage || !draggingFileId) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setDragOverFolderId(folder.id);
+                      }}
+                      onDragLeave={() => {
+                        if (dragOverFolderId === folder.id) setDragOverFolderId(null);
+                      }}
+                      onDrop={(e) => handleDropFileOnFolder(e, folder.id)}
+                      className={`group rounded-xl border p-3.5 transition-all flex items-start justify-between gap-2.5 ${
+                        isDropTarget
+                          ? 'border-emerald-500 bg-emerald-50 ring-2 ring-emerald-500/40'
+                          : 'border-slate-200 bg-white hover:border-emerald-300 hover:bg-slate-50/70'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBrowseScope('folder');
+                          setCurrentFolderId(folder.id);
+                          if (searchQuery.trim()) setSearchQuery('');
+                        }}
+                        className="flex items-start gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                      >
+                        <div
+                          className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${colorCfg.iconBoxClass}`}
+                        >
+                          <Folder className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs sm:text-sm font-extrabold text-slate-900 truncate group-hover:text-emerald-700">
+                            {folder.name}
+                          </div>
+                          <div className="text-[11px] font-semibold text-slate-500 mt-0.5">
+                            {fStats.totalFiles} berkas
+                            {fStats.subfolders > 0 ? ` · ${fStats.subfolders} subfolder` : ''}
+                            {fStats.totalBytes > 0 ? ` · ${formatBytes(fStats.totalBytes)}` : ''}
+                          </div>
+                          {folder.description && (
+                            <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                              {folder.description}
+                            </div>
+                          )}
+                        </div>
+                      </button>
+
+                      {canManage && (
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={isFolderBusy}
+                            onClick={() => openEditFolderModal(folder)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                            title="Edit Folder"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isFolderBusy}
+                            onClick={() => handleDeleteFolder(folder)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            title="Hapus Folder"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
       {/* Search, Filter & View Controls */}
       <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
         <div className="flex flex-col lg:flex-row lg:items-center gap-3">
@@ -1088,7 +1924,7 @@ export const BerkasView: React.FC = () => {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Cari judul berkas, nama file, kategori, atau keterangan..."
+              placeholder="Cari judul berkas, nama file, nama folder, atau keterangan..."
               className="w-full pl-10 pr-9 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm font-medium text-slate-900 focus:bg-white focus:outline-hidden focus:border-emerald-600"
             />
             {searchQuery && (
@@ -1164,10 +2000,22 @@ export const BerkasView: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
           <div className="flex flex-wrap items-center gap-1.5">
             {[
-              { key: 'all', label: 'Semua', count: stats.total },
-              { key: 'image', label: 'Gambar', count: stats.images },
-              { key: 'pdf', label: 'PDF', count: stats.pdfs },
-              { key: 'document', label: 'Dokumen', count: stats.documents },
+              { key: 'all', label: 'Semua', count: scopedFilesBase.length },
+              {
+                key: 'image',
+                label: 'Gambar',
+                count: scopedFilesBase.filter((f) => f.fileKind === 'image').length,
+              },
+              {
+                key: 'pdf',
+                label: 'PDF',
+                count: scopedFilesBase.filter((f) => f.fileKind === 'pdf').length,
+              },
+              {
+                key: 'document',
+                label: 'Dokumen',
+                count: scopedFilesBase.filter((f) => f.fileKind === 'document').length,
+              },
             ].map((tab) => {
               const active = kindFilter === tab.key;
               return (
@@ -1199,6 +2047,35 @@ export const BerkasView: React.FC = () => {
         </div>
       </div>
 
+      {/* Multi-select Bulk Move Toolbar */}
+      {canManage && selectedFileIds.length > 0 && (
+        <div className="bg-emerald-50 border border-emerald-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs sm:text-sm font-bold text-emerald-900">
+            {selectedFileIds.length} berkas dipilih
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const selectedSet = new Set(selectedFileIds);
+                openMoveFilesModal(files.filter((f) => selectedSet.has(f.id)));
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer whitespace-nowrap"
+            >
+              <FolderInput className="w-4 h-4" />
+              <span>Pindahkan ke Folder</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedFileIds([])}
+              className="px-3 py-2 rounded-xl border border-emerald-300 bg-white hover:bg-emerald-100/60 text-emerald-800 text-xs font-bold cursor-pointer"
+            >
+              Batal Pilihan
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main Content Area: Loading / Empty / Filtered Empty / Table / Grid */}
       {isLoading && files.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-2xl p-12 text-center space-y-3">
@@ -1214,36 +2091,80 @@ export const BerkasView: React.FC = () => {
             <h3 className="text-base font-black text-slate-900">Belum Ada Berkas Diunggah</h3>
             <p className="text-xs sm:text-sm text-slate-500 font-medium">
               {canManage
-                ? 'Unggah SK madrasah, dokumen akreditasi, SPJ BOS, jadwal, foto kegiatan, atau arsip PDF/Word/Excel agar tersimpan rapi dan siap dicetak kapan saja.'
+                ? 'Unggah SK madrasah, dokumen akreditasi, SPJ BOS, jadwal, foto kegiatan, atau arsip PDF/Word/Excel dan kelompokkan ke dalam folder.'
                 : 'Belum ada berkas madrasah yang diunggah oleh Admin.'}
             </p>
           </div>
           {canManage && (
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold uppercase tracking-wider cursor-pointer"
-            >
-              <Upload className="w-4 h-4" />
-              <span>Upload Berkas Pertama</span>
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => openCreateFolderModal()}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-emerald-600 text-emerald-700 hover:bg-emerald-50 text-xs font-extrabold uppercase tracking-wider cursor-pointer"
+              >
+                <FolderPlus className="w-4 h-4" />
+                <span>Buat Folder</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold uppercase tracking-wider cursor-pointer"
+              >
+                <Upload className="w-4 h-4" />
+                <span>Upload Berkas Pertama</span>
+              </button>
+            </div>
           )}
         </div>
       ) : filteredFiles.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-3">
           <h3 className="text-sm font-black text-slate-900">
-            Tidak ada berkas yang cocok dengan filter
+            {hasActiveFilter
+              ? 'Tidak ada berkas yang cocok dengan filter'
+              : currentFolder
+              ? `Belum ada berkas langsung di folder "${currentFolder.name}"`
+              : 'Tidak ada berkas di luar folder'}
           </h3>
           <p className="text-xs text-slate-500 font-medium">
-            Coba ubah kata kunci pencarian atau pilih kategori dan tahun ajaran lain.
+            {hasActiveFilter
+              ? 'Coba ubah kata kunci pencarian atau pilih kategori dan tahun ajaran lain.'
+              : currentFolder
+              ? 'Upload berkas baru langsung ke folder ini atau pindahkan berkas yang sudah ada.'
+              : 'Semua berkas Anda saat ini sudah dikelompokkan ke dalam folder, atau klik "Semua Berkas" untuk melihat seluruhnya.'}
           </p>
-          <button
-            type="button"
-            onClick={resetFilters}
-            className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
-          >
-            Tampilkan Semua Berkas
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {hasActiveFilter ? (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Tampilkan Semua Berkas
+              </button>
+            ) : (
+              <>
+                {canManage && currentFolder && (
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Upload ke Folder Ini</span>
+                  </button>
+                )}
+                {!currentFolder && (
+                  <button
+                    type="button"
+                    onClick={() => setBrowseScope('all')}
+                    className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    Lihat Semua Berkas ({files.length})
+                  </button>
+                )}
+              </>
+            )}
+          </div>
         </div>
       ) : viewMode === 'table' ? (
         <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
@@ -1251,10 +2172,21 @@ export const BerkasView: React.FC = () => {
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-extrabold uppercase tracking-wider text-slate-600">
+                  {canManage && (
+                    <th className="py-3 pl-4 pr-2 w-10">
+                      <input
+                        type="checkbox"
+                        checked={allFilteredSelected}
+                        onChange={toggleSelectAllFiltered}
+                        className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                        aria-label="Pilih semua berkas"
+                      />
+                    </th>
+                  )}
                   <th className="py-3 px-4 w-12">No</th>
                   <th className="py-3 px-4">Berkas</th>
                   <th className="py-3 px-4">Jenis &amp; Ukuran</th>
-                  <th className="py-3 px-4">Kategori &amp; Tahun</th>
+                  <th className="py-3 px-4">Folder / Kategori</th>
                   <th className="py-3 px-4">Diunggah</th>
                   <th className="py-3 px-4 text-right">Aksi</th>
                 </tr>
@@ -1263,8 +2195,40 @@ export const BerkasView: React.FC = () => {
                 {filteredFiles.map((item, idx) => {
                   const thumb = thumbUrls[item.id];
                   const isBusy = busyId === item.id;
+                  const isSelected = selectedFileIds.includes(item.id);
+                  const folderObj = item.folderId ? folderMap.get(item.folderId) : undefined;
+                  const folderColorCfg = folderObj
+                    ? FOLDER_COLOR_MAP[folderObj.color] || FOLDER_COLOR_MAP.emerald
+                    : null;
                   return (
-                    <tr key={item.id} className="hover:bg-slate-50/70 transition-colors">
+                    <tr
+                      key={item.id}
+                      draggable={canManage}
+                      onDragStart={(e) => {
+                        if (!canManage) return;
+                        e.dataTransfer.setData('application/x-berkas-id', item.id);
+                        e.dataTransfer.effectAllowed = 'move';
+                        setDraggingFileId(item.id);
+                      }}
+                      onDragEnd={() => {
+                        setDraggingFileId(null);
+                        setDragOverFolderId(null);
+                      }}
+                      className={`transition-colors ${
+                        isSelected ? 'bg-emerald-50/50' : 'hover:bg-slate-50/70'
+                      }`}
+                    >
+                      {canManage && (
+                        <td className="py-3.5 pl-4 pr-2">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleSelectFile(item.id)}
+                            className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                            aria-label={`Pilih ${item.title}`}
+                          />
+                        </td>
+                      )}
                       <td className="py-3.5 px-4 font-mono tabular-nums text-slate-500 font-semibold">
                         {idx + 1}
                       </td>
@@ -1304,13 +2268,31 @@ export const BerkasView: React.FC = () => {
                         </span>
                       </td>
                       <td className="py-3.5 px-4 whitespace-nowrap text-slate-700">
-                        <span className="font-semibold">
-                          {CATEGORY_LABEL_MAP[item.category] || 'Lainnya'}
-                        </span>
-                        <span className="text-slate-400"> · </span>
-                        <span className="font-mono tabular-nums text-slate-600">
-                          {item.academicYear}
-                        </span>
+                        <div className="flex flex-col items-start gap-1">
+                          {folderObj && folderColorCfg && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setBrowseScope('folder');
+                                setCurrentFolderId(folderObj.id);
+                              }}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-bold cursor-pointer ${folderColorCfg.badgeClass}`}
+                              title={`Buka folder ${folderObj.name}`}
+                            >
+                              <Folder className="w-3 h-3" />
+                              <span className="max-w-[140px] truncate">{folderObj.name}</span>
+                            </button>
+                          )}
+                          <div>
+                            <span className="font-semibold">
+                              {CATEGORY_LABEL_MAP[item.category] || 'Lainnya'}
+                            </span>
+                            <span className="text-slate-400"> · </span>
+                            <span className="font-mono tabular-nums text-slate-600">
+                              {item.academicYear}
+                            </span>
+                          </div>
+                        </div>
                       </td>
                       <td className="py-3.5 px-4 whitespace-nowrap text-slate-600">
                         <div className="font-mono tabular-nums">
@@ -1357,10 +2339,19 @@ export const BerkasView: React.FC = () => {
                             <>
                               <button
                                 type="button"
+                                onClick={() => openMoveFilesModal([item])}
+                                disabled={isBusy}
+                                className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 cursor-pointer"
+                                title="Pindahkan ke Folder"
+                              >
+                                <FolderInput className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => openEditModal(item)}
                                 disabled={isBusy}
                                 className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 cursor-pointer"
-                                title="Edit Judul & Kategori"
+                                title="Edit Judul, Folder & Kategori"
                               >
                                 <Edit3 className="w-3.5 h-3.5" />
                               </button>
@@ -1389,11 +2380,41 @@ export const BerkasView: React.FC = () => {
           {filteredFiles.map((item) => {
             const thumb = thumbUrls[item.id];
             const isBusy = busyId === item.id;
+            const isSelected = selectedFileIds.includes(item.id);
+            const folderObj = item.folderId ? folderMap.get(item.folderId) : undefined;
+            const folderColorCfg = folderObj
+              ? FOLDER_COLOR_MAP[folderObj.color] || FOLDER_COLOR_MAP.emerald
+              : null;
             return (
               <div
                 key={item.id}
-                className="bg-white border border-slate-200 rounded-2xl overflow-hidden flex flex-col"
+                draggable={canManage}
+                onDragStart={(e) => {
+                  if (!canManage) return;
+                  e.dataTransfer.setData('application/x-berkas-id', item.id);
+                  e.dataTransfer.effectAllowed = 'move';
+                  setDraggingFileId(item.id);
+                }}
+                onDragEnd={() => {
+                  setDraggingFileId(null);
+                  setDragOverFolderId(null);
+                }}
+                className={`bg-white border rounded-2xl overflow-hidden flex flex-col relative ${
+                  isSelected ? 'border-emerald-500 ring-2 ring-emerald-500/20' : 'border-slate-200'
+                }`}
               >
+                {canManage && (
+                  <label className="absolute top-2.5 left-2.5 z-10 inline-flex items-center justify-center w-6 h-6 rounded-md bg-white/90 border border-slate-300 shadow-xs cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onChange={() => toggleSelectFile(item.id)}
+                      className="w-3.5 h-3.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                      aria-label={`Pilih ${item.title}`}
+                    />
+                  </label>
+                )}
+
                 {/* Thumbnail / File Type Cover */}
                 <button
                   type="button"
@@ -1421,6 +2442,19 @@ export const BerkasView: React.FC = () => {
                 {/* Body */}
                 <div className="p-4 flex-1 flex flex-col justify-between gap-3">
                   <div className="space-y-1">
+                    {folderObj && folderColorCfg && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBrowseScope('folder');
+                          setCurrentFolderId(folderObj.id);
+                        }}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-bold mb-1 cursor-pointer ${folderColorCfg.badgeClass}`}
+                      >
+                        <Folder className="w-3 h-3" />
+                        <span className="truncate max-w-[180px]">{folderObj.name}</span>
+                      </button>
+                    )}
                     <h3
                       onClick={() => handleOpenPreview(item)}
                       className="text-sm font-extrabold text-slate-900 line-clamp-2 hover:text-emerald-700 cursor-pointer"
@@ -1475,6 +2509,15 @@ export const BerkasView: React.FC = () => {
 
                     {canManage && (
                       <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => openMoveFilesModal([item])}
+                          disabled={isBusy}
+                          className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600 cursor-pointer"
+                          title="Pindahkan ke Folder"
+                        >
+                          <FolderInput className="w-3.5 h-3.5" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => openEditModal(item)}
@@ -1561,6 +2604,34 @@ export const BerkasView: React.FC = () => {
                   required={pendingFiles.length === 1}
                   className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:bg-white focus:outline-hidden focus:border-emerald-600"
                 />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600">
+                    Simpan ke Folder
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => openCreateFolderModal(uploadFolderId)}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 hover:text-emerald-800 cursor-pointer"
+                  >
+                    <FolderPlus className="w-3 h-3" />
+                    <span>+ Folder Baru</span>
+                  </button>
+                </div>
+                <select
+                  value={uploadFolderId}
+                  onChange={(e) => setUploadFolderId(e.target.value)}
+                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:bg-white focus:outline-hidden focus:border-emerald-600 cursor-pointer"
+                >
+                  <option value="">Utama (Tanpa Folder)</option>
+                  {folderOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1678,6 +2749,24 @@ export const BerkasView: React.FC = () => {
                 />
               </div>
 
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Folder
+                </label>
+                <select
+                  value={editFolderId}
+                  onChange={(e) => setEditFolderId(e.target.value)}
+                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 cursor-pointer"
+                >
+                  <option value="">Utama (Tanpa Folder)</option>
+                  {folderOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
@@ -1748,6 +2837,263 @@ export const BerkasView: React.FC = () => {
         </div>
       )}
 
+      {/* Move Files to Folder Modal */}
+      {isMoveModalOpen && canManage && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isMovingFiles) setIsMoveModalOpen(false);
+          }}
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-black text-slate-900">Pindahkan Berkas ke Folder</h3>
+                <p className="text-xs text-slate-500 font-medium">
+                  {moveTargets.length === 1
+                    ? moveTargets[0].title
+                    : `${moveTargets.length} berkas dipilih`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isMovingFiles && setIsMoveModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmMoveFiles} className="p-6 space-y-4">
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600">
+                    Pilih Folder Tujuan
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => openCreateFolderModal(moveDestFolderId)}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 hover:text-emerald-800 cursor-pointer"
+                  >
+                    <FolderPlus className="w-3 h-3" />
+                    <span>+ Buat Folder Baru</span>
+                  </button>
+                </div>
+
+                <div className="max-h-60 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => setMoveDestFolderId('')}
+                    className={`w-full px-3.5 py-2.5 text-left text-xs font-bold flex items-center justify-between gap-2 cursor-pointer ${
+                      moveDestFolderId === ''
+                        ? 'bg-emerald-50 text-emerald-800'
+                        : 'bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <FolderOpen className="w-4 h-4 text-slate-500" />
+                      <span>Utama (Di Luar Folder)</span>
+                    </span>
+                    {moveDestFolderId === '' && <Check className="w-4 h-4 text-emerald-600" />}
+                  </button>
+
+                  {folderOptions.map((opt) => {
+                    const colorCfg =
+                      FOLDER_COLOR_MAP[opt.folder.color] || FOLDER_COLOR_MAP.emerald;
+                    const active = moveDestFolderId === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setMoveDestFolderId(opt.id)}
+                        className={`w-full px-3.5 py-2.5 text-left text-xs font-bold flex items-center justify-between gap-2 cursor-pointer ${
+                          active
+                            ? 'bg-emerald-50 text-emerald-800'
+                            : 'bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span
+                          className="inline-flex items-center gap-2 min-w-0"
+                          style={{ paddingLeft: `${opt.depth * 14}px` }}
+                        >
+                          <Folder className={`w-4 h-4 shrink-0 ${colorCfg.iconBoxClass.split(' ').pop()}`} />
+                          <span className="truncate">{opt.folder.name}</span>
+                        </span>
+                        {active && <Check className="w-4 h-4 text-emerald-600 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={isMovingFiles}
+                  onClick={() => setIsMoveModalOpen(false)}
+                  className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 font-bold text-xs hover:bg-slate-50 cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isMovingFiles}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs uppercase tracking-wider cursor-pointer disabled:opacity-60"
+                >
+                  {isMovingFiles ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Memindahkan...</span>
+                    </>
+                  ) : (
+                    <>
+                      <FolderInput className="w-4 h-4" />
+                      <span>Pindahkan</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Create / Edit Folder Modal */}
+      {isFolderModalOpen && canManage && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isSavingFolder) setIsFolderModalOpen(false);
+          }}
+        >
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-700">
+                  <FolderPlus className="w-4 h-4" />
+                </div>
+                <h3 className="text-base font-black text-slate-900">
+                  {editingFolder ? 'Edit Folder' : 'Buat Folder Baru'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isSavingFolder && setIsFolderModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveFolder} className="p-6 space-y-4">
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Nama Folder
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={120}
+                  value={folderNameInput}
+                  onChange={(e) => setFolderNameInput(e.target.value)}
+                  placeholder="Contoh: SPJ BOS 2026 / SK Guru / Foto Akreditasi"
+                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 focus:bg-white focus:outline-hidden focus:border-emerald-600"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Lokasi Induk Folder
+                </label>
+                <select
+                  value={folderParentInput}
+                  onChange={(e) => setFolderParentInput(e.target.value)}
+                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 cursor-pointer"
+                >
+                  <option value="">Arsip Utama (Folder Teratas)</option>
+                  {folderOptions
+                    .filter((opt) => {
+                      if (!editingFolder) return true;
+                      const excluded = getDescendantFolderIds(editingFolder.id);
+                      return !excluded.has(opt.id);
+                    })
+                    .map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5">
+                  Warna Label Folder
+                </label>
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                  {FOLDER_COLOR_OPTIONS.map((opt) => {
+                    const selected = folderColorInput === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => setFolderColorInput(opt.value)}
+                        className={`px-2 py-2 rounded-xl border text-[11px] font-bold flex flex-col items-center gap-1 cursor-pointer transition-all ${
+                          selected
+                            ? 'border-slate-900 bg-slate-50 ring-2 ring-slate-900/15'
+                            : 'border-slate-200 bg-white hover:bg-slate-50'
+                        }`}
+                      >
+                        <span className={`w-4 h-4 rounded-full ${opt.dotClass}`} />
+                        <span className="text-slate-700">{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Keterangan (Opsional)
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={300}
+                  value={folderDescInput}
+                  onChange={(e) => setFolderDescInput(e.target.value)}
+                  placeholder="Catatan singkat isi kelompok berkas..."
+                  className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:bg-white focus:outline-hidden focus:border-emerald-600"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={isSavingFolder}
+                  onClick={() => setIsFolderModalOpen(false)}
+                  className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 font-bold text-xs hover:bg-slate-50 cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingFolder}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs uppercase tracking-wider cursor-pointer disabled:opacity-60"
+                >
+                  {isSavingFolder ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Menyimpan...</span>
+                    </>
+                  ) : (
+                    <span>{editingFolder ? 'Simpan Perubahan' : 'Buat Folder'}</span>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Preview Modal */}
       {previewItem && (
         <div
@@ -1764,6 +3110,7 @@ export const BerkasView: React.FC = () => {
                   {previewItem.title}
                 </h3>
                 <p className="text-xs text-slate-500 font-medium truncate">
+                  {previewItem.folderId ? `${getFolderPathLabel(previewItem.folderId)} · ` : ''}
                   {previewItem.fileName} · {CATEGORY_LABEL_MAP[previewItem.category]} · TA{' '}
                   {previewItem.academicYear} · {formatBytes(previewItem.fileSize)}
                 </p>

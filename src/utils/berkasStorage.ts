@@ -1,4 +1,4 @@
-import { BerkasFileKind, MadrasahBerkas } from '../types';
+import { BerkasFileKind, BerkasFolder, MadrasahBerkas } from '../types';
 import {
   deleteCloudBerkas,
   fetchCloudBerkasChunks,
@@ -9,6 +9,7 @@ const DB_NAME = 'mi_rowosari_berkas_db';
 const DB_VERSION = 1;
 const BLOB_STORE = 'file_blobs';
 export const BERKAS_META_STORAGE_KEY = 'mi_rowosari_berkas_meta_v1';
+export const BERKAS_FOLDERS_STORAGE_KEY = 'mi_rowosari_berkas_folders_v1';
 
 // Max binary size synced via chunked Firestore subcollection (4 MB raw ≈ 5.4 MB base64 ≈ 22 chunks)
 export const MAX_CLOUD_FILE_BYTES = 4 * 1024 * 1024;
@@ -86,6 +87,25 @@ export function loadCachedBerkasMeta(): MadrasahBerkas[] {
 export function saveCachedBerkasMeta(items: MadrasahBerkas[]): void {
   try {
     localStorage.setItem(BERKAS_META_STORAGE_KEY, JSON.stringify(items));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function loadCachedBerkasFolders(): BerkasFolder[] {
+  try {
+    const raw = localStorage.getItem(BERKAS_FOLDERS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveCachedBerkasFolders(folders: BerkasFolder[]): void {
+  try {
+    localStorage.setItem(BERKAS_FOLDERS_STORAGE_KEY, JSON.stringify(folders));
   } catch {
     // ignore quota errors
   }

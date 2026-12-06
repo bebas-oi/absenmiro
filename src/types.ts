@@ -645,10 +645,24 @@ export type BerkasCategory =
 
 export type BerkasFileKind = 'image' | 'pdf' | 'document';
 
+export type BerkasFolderColor = 'emerald' | 'blue' | 'amber' | 'rose' | 'violet' | 'slate';
+
+export interface BerkasFolder {
+  id: string;
+  name: string;
+  parentId?: string;
+  color: BerkasFolderColor;
+  description?: string;
+  createdBy: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface MadrasahBerkas {
   id: string;
   title: string;
   category: BerkasCategory;
+  folderId?: string;
   academicYear: string;
   fileName: string;
   mimeType: string;

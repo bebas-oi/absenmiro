@@ -69,7 +69,7 @@ service cloud.firestore {
           'mimeType', 'fileKind', 'fileSize', 'uploadedBy', 'uploadedAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'title', 'category', 'academicYear', 'fileName',
+          'id', 'title', 'category', 'folderId', 'academicYear', 'fileName',
           'mimeType', 'fileKind', 'fileSize', 'notes', 'uploadedBy',
           'uploadedAt', 'updatedAt', 'hasCloudBlob', 'cloudChunkCount'
         ])
@@ -79,6 +79,7 @@ service cloud.firestore {
           'sk_legalitas', 'akreditasi', 'keuangan_bos', 'kurikulum_jadwal',
           'kesiswaan', 'sarpras_foto', 'surat_arsip', 'lainnya'
         ]
+        && (!('folderId' in data) || isValidBerkasId(data.folderId))
         && data.academicYear is string && data.academicYear.size() <= 32
         && data.fileName is string && data.fileName.size() > 0 && data.fileName.size() <= 260
         && data.mimeType is string && data.mimeType.size() > 0 && data.mimeType.size() <= 160
@@ -99,6 +100,24 @@ service cloud.firestore {
         && data.data is string && data.data.size() > 0 && data.data.size() <= 400000;
     }
 
+    function isValidMadrasahFolder(data, folderId) {
+      return data.keys().hasAll([
+          'id', 'name', 'color', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'parentId', 'color', 'description',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.id == folderId
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 120
+        && (!('parentId' in data) || (isValidBerkasId(data.parentId) && data.parentId != folderId))
+        && data.color in ['emerald', 'blue', 'amber', 'rose', 'violet', 'slate']
+        && (!('description' in data) || (data.description is string && data.description.size() <= 300))
+        && data.createdBy is string && data.createdBy.size() <= 120
+        && data.createdAt is number && data.createdAt > 0
+        && data.updatedAt is number && data.updatedAt > 0;
+    }
+
     // Madrasah Archive Files (Berkas)
     match /madrasah_files/{fileId} {
       allow read: if true;
@@ -112,6 +131,13 @@ service cloud.firestore {
           && isValidFileChunk(request.resource.data);
         allow delete: if isValidBerkasId(fileId) && isValidBerkasId(chunkId);
       }
+    }
+
+    // Madrasah Archive Folders
+    match /madrasah_folders/{folderId} {
+      allow read: if true;
+      allow create, update: if isValidBerkasId(folderId) && isValidMadrasahFolder(request.resource.data, folderId);
+      allow delete: if isValidBerkasId(folderId);
     }
   }
 }

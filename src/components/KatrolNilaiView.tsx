@@ -66,12 +66,21 @@ function getGradeNumberFromClass(cls: { name: string; grade: number | string }):
 const ASSESSMENT_TYPES = [
   'Nilai SAS',
   'Nilai Sumatif (Harian)',
+  'Nilai Praktik',
 ] as const;
 
 type KatrolCategory = (typeof ASSESSMENT_TYPES)[number];
 
 const normalizeAssessmentCategory = (val?: string): KatrolCategory => {
   const lower = (val || '').toLowerCase();
+  if (
+    lower.includes('praktik') ||
+    lower.includes('praktek') ||
+    lower.includes('psikomotor') ||
+    lower.includes('keterampilan')
+  ) {
+    return 'Nilai Praktik';
+  }
   if (lower.includes('sumatif') && lower.includes('harian')) {
     return 'Nilai Sumatif (Harian)';
   }
@@ -431,6 +440,14 @@ export const KatrolNilaiView: React.FC = () => {
     [accessibleGradeKatrolSheets]
   );
 
+  const praktikCount = useMemo(
+    () =>
+      accessibleGradeKatrolSheets.filter(
+        (s) => normalizeAssessmentCategory(s.assessmentType) === 'Nilai Praktik'
+      ).length,
+    [accessibleGradeKatrolSheets]
+  );
+
   const displayedSavedSheets = useMemo(() => {
     if (savedFilterMode === 'all') return accessibleGradeKatrolSheets;
     return accessibleGradeKatrolSheets.filter(
@@ -529,8 +546,10 @@ export const KatrolNilaiView: React.FC = () => {
     }
     setIsSaving(true);
     try {
+      const supportsTopic =
+        assessmentType === 'Nilai Sumatif (Harian)' || assessmentType === 'Nilai Praktik';
       const topicSlug =
-        assessmentType === 'Nilai Sumatif (Harian)' && topicLabel.trim()
+        supportsTopic && topicLabel.trim()
           ? `_${topicLabel.trim()}`
           : '';
       const slug = `${className}_${assessmentType}_${cleanSubject}${topicSlug}_${semester}_${academicYear}`
@@ -544,7 +563,7 @@ export const KatrolNilaiView: React.FC = () => {
         className,
         subject: cleanSubject,
         assessmentType,
-        topicLabel: assessmentType === 'Nilai Sumatif (Harian)' ? topicLabel.trim() : '',
+        topicLabel: supportsTopic ? topicLabel.trim() : '',
         semester,
         academicYear,
         kkm: Number(kkm) || 75,
@@ -790,8 +809,10 @@ export const KatrolNilaiView: React.FC = () => {
     }
 
     const methodObj = KATROL_METHODS.find((m) => m.id === method);
+    const supportsTopic =
+      assessmentType === 'Nilai Sumatif (Harian)' || assessmentType === 'Nilai Praktik';
     const topicDisplay =
-      assessmentType === 'Nilai Sumatif (Harian)' && topicLabel.trim()
+      supportsTopic && topicLabel.trim()
         ? ` (${topicLabel.trim()})`
         : '';
     const sheetRows: (string | number)[][] = [
@@ -1018,7 +1039,17 @@ export const KatrolNilaiView: React.FC = () => {
           ${buildOfficialKopHtml(origin, { compact: true })}
           <div class="doc-title">
             <h2>DAFTAR HASIL KATROL ${escapeHtml(assessmentType.toUpperCase())}</h2>
-            <p>${escapeHtml(assessmentType === 'Nilai SAS' ? 'SUMATIF AKHIR SEMESTER (SAS)' : topicLabel.trim() ? `SUMATIF HARIAN: ${topicLabel.trim().toUpperCase()}` : 'SUMATIF HARIAN / LINGKUP MATERI')} &bull; SEMESTER ${escapeHtml(semester.toUpperCase())} &bull; TAHUN AJARAN ${escapeHtml(academicYear)}</p>
+            <p>${escapeHtml(
+              assessmentType === 'Nilai SAS'
+                ? 'SUMATIF AKHIR SEMESTER (SAS)'
+                : assessmentType === 'Nilai Praktik'
+                  ? topicLabel.trim()
+                    ? `PENILAIAN PRAKTIK: ${topicLabel.trim().toUpperCase()}`
+                    : 'UJIAN / PENILAIAN PRAKTIK & KETERAMPILAN'
+                  : topicLabel.trim()
+                    ? `SUMATIF HARIAN: ${topicLabel.trim().toUpperCase()}`
+                    : 'SUMATIF HARIAN / LINGKUP MATERI'
+            )} &bull; SEMESTER ${escapeHtml(semester.toUpperCase())} &bull; TAHUN AJARAN ${escapeHtml(academicYear)}</p>
           </div>
           <div class="meta-grid">
             <div class="meta-row"><span class="meta-label">Kelas / Rombel</span><span>: ${escapeHtml(className)}</span></div>
@@ -1141,10 +1172,10 @@ export const KatrolNilaiView: React.FC = () => {
             type="button"
             onClick={() => setIsCopyModalOpen(true)}
             className="px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-black uppercase tracking-wider text-xs flex items-center space-x-2 cursor-pointer shadow-sm"
-            title="Salin gabungan Nilai ASAS & Nilai Harian untuk langsung di-paste ke Excel"
+            title="Salin gabungan Nilai ASAS, Harian & Praktik untuk langsung di-paste ke Excel"
           >
             <Table2 className="w-4 h-4" />
-            <span>Salin ASAS &amp; Harian</span>
+            <span>Salin ke Excel</span>
           </button>
 
           <button
@@ -1177,19 +1208,19 @@ export const KatrolNilaiView: React.FC = () => {
         </div>
       </div>
 
-      {/* Two Katrol Categories Switcher: Nilai SAS & Nilai Sumatif (Harian) */}
+      {/* Three Katrol Categories Switcher: Nilai SAS, Nilai Sumatif (Harian), & Nilai Praktik */}
       <div className="bg-white rounded-3xl p-3 sm:p-4 border border-slate-200 shadow-xs">
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           <button
             type="button"
             onClick={() => handleSwitchAssessmentCategory('Nilai SAS')}
-            className={`p-4 rounded-2xl border text-left transition-all cursor-pointer flex items-center justify-between ${
+            className={`p-4 rounded-2xl border text-left transition-all cursor-pointer flex items-center justify-between gap-2 ${
               assessmentType === 'Nilai SAS'
                 ? 'bg-emerald-600 text-white border-emerald-600 shadow-md shadow-emerald-600/20'
                 : 'bg-slate-50 hover:bg-emerald-50 text-slate-800 border-slate-200'
             }`}
           >
-            <div>
+            <div className="min-w-0">
               <div className="text-sm font-black uppercase tracking-tight">
                 1. Katrol Nilai SAS
               </div>
@@ -1198,7 +1229,7 @@ export const KatrolNilaiView: React.FC = () => {
                   assessmentType === 'Nilai SAS' ? 'text-emerald-100' : 'text-slate-500'
                 }`}
               >
-                Sumatif Akhir Semester (Ujian Akhir Semester)
+                Sumatif Akhir Semester (Ujian Akhir)
               </div>
             </div>
             <span
@@ -1215,13 +1246,13 @@ export const KatrolNilaiView: React.FC = () => {
           <button
             type="button"
             onClick={() => handleSwitchAssessmentCategory('Nilai Sumatif (Harian)')}
-            className={`p-4 rounded-2xl border text-left transition-all cursor-pointer flex items-center justify-between ${
+            className={`p-4 rounded-2xl border text-left transition-all cursor-pointer flex items-center justify-between gap-2 ${
               assessmentType === 'Nilai Sumatif (Harian)'
                 ? 'bg-emerald-600 text-white border-emerald-600 shadow-md shadow-emerald-600/20'
                 : 'bg-slate-50 hover:bg-emerald-50 text-slate-800 border-slate-200'
             }`}
           >
-            <div>
+            <div className="min-w-0">
               <div className="text-sm font-black uppercase tracking-tight">
                 2. Katrol Nilai Sumatif (Harian)
               </div>
@@ -1232,7 +1263,7 @@ export const KatrolNilaiView: React.FC = () => {
                     : 'text-slate-500'
                 }`}
               >
-                Penilaian Harian / Sumatif Lingkup Materi
+                Penilaian Harian / Lingkup Materi
               </div>
             </div>
             <span
@@ -1243,6 +1274,40 @@ export const KatrolNilaiView: React.FC = () => {
               }`}
             >
               {sumatifCount} Tersimpan
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSwitchAssessmentCategory('Nilai Praktik')}
+            className={`p-4 rounded-2xl border text-left transition-all cursor-pointer flex items-center justify-between gap-2 ${
+              assessmentType === 'Nilai Praktik'
+                ? 'bg-emerald-600 text-white border-emerald-600 shadow-md shadow-emerald-600/20'
+                : 'bg-slate-50 hover:bg-emerald-50 text-slate-800 border-slate-200'
+            }`}
+          >
+            <div className="min-w-0">
+              <div className="text-sm font-black uppercase tracking-tight">
+                3. Katrol Nilai Praktik
+              </div>
+              <div
+                className={`text-[11px] font-semibold mt-0.5 ${
+                  assessmentType === 'Nilai Praktik'
+                    ? 'text-emerald-100'
+                    : 'text-slate-500'
+                }`}
+              >
+                Ujian &amp; Penilaian Praktik per Kelas
+              </div>
+            </div>
+            <span
+              className={`px-2.5 py-1 rounded-full text-[11px] font-black shrink-0 ${
+                assessmentType === 'Nilai Praktik'
+                  ? 'bg-emerald-500 text-white'
+                  : 'bg-white text-slate-600 border border-slate-200'
+              }`}
+            >
+              {praktikCount} Tersimpan
             </span>
           </button>
         </div>
@@ -1408,17 +1473,23 @@ export const KatrolNilaiView: React.FC = () => {
             </div>
           </div>
 
-          {assessmentType === 'Nilai Sumatif (Harian)' && (
+          {(assessmentType === 'Nilai Sumatif (Harian)' || assessmentType === 'Nilai Praktik') && (
             <div>
               <label className="block text-[11px] font-black uppercase tracking-wider text-slate-600 mb-1">
-                Keterangan Sumatif / Lingkup Materi{' '}
+                {assessmentType === 'Nilai Praktik'
+                  ? 'Keterangan / Jenis Praktik'
+                  : 'Keterangan Sumatif / Lingkup Materi'}{' '}
                 <span className="text-slate-400 font-semibold">(Opsional)</span>
               </label>
               <input
                 type="text"
                 value={topicLabel}
                 onChange={(e) => setTopicLabel(e.target.value)}
-                placeholder="Contoh: Sumatif 1 / Bab 2 / Rata-rata Harian"
+                placeholder={
+                  assessmentType === 'Nilai Praktik'
+                    ? 'Contoh: Praktik Sholat / Baca Al-Qur’an / Senam / Praktik Komputer'
+                    : 'Contoh: Sumatif 1 / Bab 2 / Rata-rata Harian'
+                }
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900"
               />
             </div>
@@ -1538,49 +1609,69 @@ export const KatrolNilaiView: React.FC = () => {
               </div>
             </div>
 
-            {subjectCoverageClasses.length > 1 && (
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {subjectCoverageClasses.map((cls) => {
-                  const isSelected = cls.name === className;
-                  const hasSaved = accessibleGradeKatrolSheets.some(
-                    (s) =>
-                      s.className === cls.name &&
-                      s.subject.toLowerCase() === subject.trim().toLowerCase() &&
-                      normalizeAssessmentCategory(s.assessmentType) === assessmentType
-                  );
-                  return (
-                    <button
-                      key={cls.id}
-                      type="button"
-                      onClick={() => {
-                        const saved = accessibleGradeKatrolSheets.find(
+            {subjectCoverageClasses.length > 0 && (
+              <div className="space-y-1.5 pt-1">
+                <div className="flex items-center justify-between text-[10px] font-bold text-slate-500">
+                  <span>
+                    Pilih Kelas untuk {assessmentType} ({subject}):
+                  </span>
+                  <span>
+                    {
+                      subjectCoverageClasses.filter((cls) =>
+                        accessibleGradeKatrolSheets.some(
                           (s) =>
                             s.className === cls.name &&
                             s.subject.toLowerCase() === subject.trim().toLowerCase() &&
                             normalizeAssessmentCategory(s.assessmentType) === assessmentType
-                        );
-                        if (saved) {
-                          applySheetToEditor(saved);
-                        } else {
-                          setActiveSheetId('');
-                          setClassName(cls.name);
-                        }
-                      }}
-                      className={`px-2.5 py-1 rounded-xl text-[10px] font-black border transition-all cursor-pointer flex items-center space-x-1 ${
-                        isSelected
-                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                          : hasSaved
-                            ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                            : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300'
-                      }`}
-                    >
-                      <span>{cls.name}</span>
-                      {hasSaved && !isSelected && (
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block" />
-                      )}
-                    </button>
-                  );
-                })}
+                        )
+                      ).length
+                    }
+                    /{subjectCoverageClasses.length} Kelas Tersimpan
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {subjectCoverageClasses.map((cls) => {
+                    const isSelected = cls.name === className;
+                    const hasSaved = accessibleGradeKatrolSheets.some(
+                      (s) =>
+                        s.className === cls.name &&
+                        s.subject.toLowerCase() === subject.trim().toLowerCase() &&
+                        normalizeAssessmentCategory(s.assessmentType) === assessmentType
+                    );
+                    return (
+                      <button
+                        key={cls.id}
+                        type="button"
+                        onClick={() => {
+                          const saved = accessibleGradeKatrolSheets.find(
+                            (s) =>
+                              s.className === cls.name &&
+                              s.subject.toLowerCase() === subject.trim().toLowerCase() &&
+                              normalizeAssessmentCategory(s.assessmentType) === assessmentType
+                          );
+                          if (saved) {
+                            applySheetToEditor(saved);
+                          } else {
+                            setActiveSheetId('');
+                            setClassName(cls.name);
+                          }
+                        }}
+                        className={`px-2.5 py-1 rounded-xl text-[10px] font-black border transition-all cursor-pointer flex items-center space-x-1 ${
+                          isSelected
+                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                            : hasSaved
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                              : 'bg-white text-slate-600 border-slate-200 hover:border-emerald-300'
+                        }`}
+                      >
+                        <span>{cls.name}</span>
+                        {hasSaved && !isSelected && (
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </div>

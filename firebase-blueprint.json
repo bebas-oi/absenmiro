@@ -212,6 +212,7 @@
             "lainnya"
           ]
         },
+        "folderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "academicYear": { "type": "string", "maxLength": 32 },
         "fileName": { "type": "string", "maxLength": 260 },
         "mimeType": { "type": "string", "maxLength": 160 },
@@ -235,6 +236,22 @@
         "data": { "type": "string", "maxLength": 400000 }
       },
       "required": ["index", "data"]
+    },
+    "madrasah_folders": {
+      "title": "BerkasFolder",
+      "description": "Folders for grouping and organizing madrasah archive files",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "parentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "color": { "type": "string", "enum": ["emerald", "blue", "amber", "rose", "violet", "slate"] },
+        "description": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "name", "color", "createdBy", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -286,6 +303,10 @@
       "madrasah_files/{fileId}/chunks": {
         "entity": "madrasah_file_chunks",
         "description": "Binary base64 chunks belonging to a madrasah_files document"
+      },
+      "madrasah_folders": {
+        "entity": "madrasah_folders",
+        "description": "Folders used to group madrasah archive files"
       }
     }
   }

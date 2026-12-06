@@ -14,7 +14,7 @@ import { copyTextToClipboard } from '../utils/clipboardUtils';
 import { showErrorToast, showSuccessToast, showWarningToast } from '../utils/alerts';
 
 export interface ActiveDraftForCopy {
-  assessmentType: 'Nilai SAS' | 'Nilai Sumatif (Harian)';
+  assessmentType: 'Nilai SAS' | 'Nilai Sumatif (Harian)' | 'Nilai Praktik';
   className: string;
   subject: string;
   topicLabel: string;
@@ -38,7 +38,7 @@ interface CopyGradesExcelModalProps {
 
 interface ScoreColumnSource {
   id: string;
-  kind: 'sas' | 'harian';
+  kind: 'sas' | 'harian' | 'praktik';
   label: string;
   subLabel: string;
   entriesMap: Map<string, { raw: number | null; final: number | null }>;
@@ -46,9 +46,17 @@ interface ScoreColumnSource {
   entriesByName: Map<string, { raw: number | null; final: number | null }>;
 }
 
-const normalizeCategory = (val?: string): 'sas' | 'harian' => {
+const normalizeCategory = (val?: string): 'sas' | 'harian' | 'praktik' => {
   const lower = (val || '').toLowerCase();
-  if (lower.includes('harian') || lower.includes('sumatif') && !lower.includes('akhir')) {
+  if (
+    lower.includes('praktik') ||
+    lower.includes('praktek') ||
+    lower.includes('psikomotor') ||
+    lower.includes('keterampilan')
+  ) {
+    return 'praktik';
+  }
+  if (lower.includes('harian') || (lower.includes('sumatif') && !lower.includes('akhir'))) {
     return 'harian';
   }
   return 'sas';
@@ -67,6 +75,7 @@ export const CopyGradesExcelModal: React.FC<CopyGradesExcelModalProps> = ({
   const [targetClass, setTargetClass] = useState<string>(initialClassName);
   const [selectedSasId, setSelectedSasId] = useState<string>('');
   const [selectedHarianIds, setSelectedHarianIds] = useState<string[]>([]);
+  const [selectedPraktikIds, setSelectedPraktikIds] = useState<string[]>([]);
   const [scoreFieldMode, setScoreFieldMode] = useState<'final' | 'raw' | 'both'>('final');
   const [identityMode, setIdentityMode] = useState<'values_only' | 'name_values' | 'full_table'>(
     'name_values'
@@ -84,14 +93,15 @@ export const CopyGradesExcelModal: React.FC<CopyGradesExcelModalProps> = ({
     }
   }, [isOpen, initialClassName]);
 
-  // Build available SAS and Harian sources for targetClass
-  const { sasSources, harianSources } = useMemo(() => {
+  // Build available SAS, Harian, and Praktik sources for targetClass
+  const { sasSources, harianSources, praktikSources } = useMemo(() => {
     const sasList: ScoreColumnSource[] = [];
     const harianList: ScoreColumnSource[] = [];
+    const praktikList: ScoreColumnSource[] = [];
 
     const buildFromEntries = (
       id: string,
-      kind: 'sas' | 'harian',
+      kind: 'sas' | 'harian' | 'praktik',
       label: string,
       subLabel: string,
       entries: GradeKatrolEntry[]
@@ -115,8 +125,12 @@ export const CopyGradesExcelModal: React.FC<CopyGradesExcelModalProps> = ({
 
     // Include active unsaved draft first if matching targetClass
     if (activeDraft.className === targetClass) {
-      const draftKind: 'sas' | 'harian' =
-        activeDraft.assessmentType === 'Nilai SAS' ? 'sas' : 'harian';
+      const draftKind: 'sas' | 'harian' | 'praktik' =
+        activeDraft.assessmentType === 'Nilai SAS'
+          ? 'sas'
+          : activeDraft.assessmentType === 'Nilai Praktik'
+            ? 'praktik'
+            : 'harian';
       const draftEntries: GradeKatrolEntry[] = activeDraft.rows.map((r) => ({
         studentId: r.student.id,
         nis: r.student.nis || '',
@@ -128,17 +142,23 @@ export const CopyGradesExcelModal: React.FC<CopyGradesExcelModalProps> = ({
       }));
       const hasAnyValue = draftEntries.some((e) => e.rawScore !== null || e.finalScore !== null);
       if (hasAnyValue) {
+        const draftLabel =
+          draftKind === 'sas'
+            ? `ASAS (${activeDraft.subject || 'Aktif'})`
+            : draftKind === 'praktik'
+              ? `Praktik${activeDraft.topicLabel ? ` - ${activeDraft.topicLabel}` : ''} (${activeDraft.subject || 'Aktif'})`
+              : `Harian${activeDraft.topicLabel ? ` - ${activeDraft.topicLabel}` : ''} (${activeDraft.subject || 'Aktif'})`;
         const draftSource = buildFromEntries(
           '__active_draft__',
           draftKind,
-          draftKind === 'sas'
-            ? `ASAS (${activeDraft.subject || 'Aktif'})`
-            : `Harian${activeDraft.topicLabel ? ` - ${activeDraft.topicLabel}` : ''} (${activeDraft.subject || 'Aktif'})`,
+          draftLabel,
           'Lembar Aktif di Layar',
           draftEntries
         );
         if (draftKind === 'sas') {
           sasList.push(draftSource);
+        } else if (draftKind === 'praktik') {
+          praktikList.push(draftSource);
         } else {
           harianList.push(draftSource);
         }
@@ -153,17 +173,21 @@ export const CopyGradesExcelModal: React.FC<CopyGradesExcelModalProps> = ({
         const label =
           kind === 'sas'
             ? `ASAS - ${sheet.subject}`
-            : `Harian${sheet.topicLabel ? ` (${sheet.topicLabel})` : ''} - ${sheet.subject}`;
+            : kind === 'praktik'
+              ? `Praktik${sheet.topicLabel ? ` (${sheet.topicLabel})` : ''} - ${sheet.subject}`
+              : `Harian${sheet.topicLabel ? ` (${sheet.topicLabel})` : ''} - ${sheet.subject}`;
         const subLabel = `${sheet.semester} ${sheet.academicYear}`;
         const src = buildFromEntries(sheet.id, kind, label, subLabel, sheet.entries || []);
         if (kind === 'sas') {
           sasList.push(src);
+        } else if (kind === 'praktik') {
+          praktikList.push(src);
         } else {
           harianList.push(src);
         }
       });
 
-    return { sasSources: sasList, harianSources: harianList };
+    return { sasSources: sasList, harianSources: harianList, praktikSources: praktikList };
   }, [targetClass, savedSheets, activeDraft]);
 
   // Auto-select sensible defaults whenever targetClass or initialSubject changes
@@ -187,7 +211,18 @@ export const CopyGradesExcelModal: React.FC<CopyGradesExcelModalProps> = ({
     } else {
       setSelectedHarianIds([]);
     }
-  }, [isOpen, targetClass, initialSubject, sasSources, harianSources]);
+
+    const matchingPraktik = praktikSources.filter(
+      (p) => p.id === '__active_draft__' || p.label.toLowerCase().includes(subjLower)
+    );
+    if (matchingPraktik.length > 0) {
+      setSelectedPraktikIds(matchingPraktik.map((p) => p.id));
+    } else if (praktikSources[0]) {
+      setSelectedPraktikIds([praktikSources[0].id]);
+    } else {
+      setSelectedPraktikIds([]);
+    }
+  }, [isOpen, targetClass, initialSubject, sasSources, harianSources, praktikSources]);
 
   const classStudents = useMemo(() => {
     const filtered = allStudents.filter(
@@ -211,8 +246,12 @@ export const CopyGradesExcelModal: React.FC<CopyGradesExcelModalProps> = ({
       const foundSas = sasSources.find((s) => s.id === selectedSasId);
       if (foundSas) list.push(foundSas);
     }
+    selectedPraktikIds.forEach((id) => {
+      const found = praktikSources.find((p) => p.id === id);
+      if (found) list.push(found);
+    });
     return list;
-  }, [selectedHarianIds, selectedSasId, harianSources, sasSources]);
+  }, [selectedHarianIds, selectedSasId, selectedPraktikIds, harianSources, sasSources, praktikSources]);
 
   const formatNum = (val: number | null | undefined): string => {
     if (val === null || val === undefined || Number.isNaN(val)) return '';
@@ -314,9 +353,15 @@ export const CopyGradesExcelModal: React.FC<CopyGradesExcelModalProps> = ({
     );
   };
 
+  const togglePraktik = (id: string) => {
+    setSelectedPraktikIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
   const handleCopyTsv = async () => {
     if (selectedSources.length === 0) {
-      showWarningToast('Pilih minimal 1 sumber nilai (Harian atau ASAS) untuk disalin.');
+      showWarningToast('Pilih minimal 1 sumber nilai (Harian, ASAS, atau Praktik) untuk disalin.');
       return;
     }
     if (matrixRows.length === 0) {
@@ -363,9 +408,9 @@ export const CopyGradesExcelModal: React.FC<CopyGradesExcelModalProps> = ({
     ];
     const ws = XLSX.utils.aoa_to_sheet(aoa);
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Nilai ASAS & Harian');
+    XLSX.utils.book_append_sheet(wb, ws, 'Nilai Gabungan');
     const safeCls = targetClass.replace(/[^a-zA-Z0-9_-]+/g, '-');
-    XLSX.writeFile(wb, `Nilai-ASAS-Harian-${safeCls}.xlsx`);
+    XLSX.writeFile(wb, `Nilai-ASAS-Harian-Praktik-${safeCls}.xlsx`);
     showSuccessToast(`File Excel gabungan ${targetClass} berhasil diunduh.`);
   };
 
@@ -387,10 +432,10 @@ export const CopyGradesExcelModal: React.FC<CopyGradesExcelModalProps> = ({
             </div>
             <div>
               <h3 className="font-black text-sm sm:text-base uppercase tracking-wider">
-                Salin Nilai ASAS &amp; Nilai Harian ke Excel
+                Salin Nilai ASAS, Harian &amp; Praktik ke Excel
               </h3>
               <p className="text-xs text-slate-300 font-medium mt-0.5">
-                Gabungkan kolom Nilai Harian dan Nilai ASAS/SAS lalu salin sekali klik — langsung Ctrl+V di Excel atau RDM.
+                Gabungkan kolom Nilai Harian, ASAS/SAS, dan Praktik lalu salin sekali klik — langsung Ctrl+V di Excel atau RDM.
               </p>
             </div>
           </div>
@@ -477,7 +522,7 @@ export const CopyGradesExcelModal: React.FC<CopyGradesExcelModalProps> = ({
 
               {harianSources.length === 0 ? (
                 <div className="p-4 rounded-xl bg-white border border-dashed border-slate-300 text-slate-500 font-medium text-center">
-                  Belum ada data Nilai Sumatif (Harian) untuk {targetClass}. Anda tetap dapat menyalin Nilai ASAS atau isi Nilai Sumatif (Harian) terlebih dahulu.
+                  Belum ada data Nilai Sumatif (Harian) untuk {targetClass}. Anda tetap dapat menyalin Nilai ASAS atau Praktik.
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-36 overflow-y-auto pr-1">
@@ -508,6 +553,68 @@ export const CopyGradesExcelModal: React.FC<CopyGradesExcelModalProps> = ({
                   })}
                 </div>
               )}
+
+              {/* Praktik Selector */}
+              <div className="pt-2 border-t border-slate-200 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-[11px] font-black uppercase tracking-wider text-slate-600">
+                    4. Pilih Nilai Praktik — Bisa Pilih Lebih dari 1
+                  </label>
+                  {praktikSources.length > 0 && (
+                    <div className="flex items-center gap-2 text-[11px] font-bold">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedPraktikIds(praktikSources.map((p) => p.id))}
+                        className="text-emerald-700 hover:underline cursor-pointer"
+                      >
+                        Pilih Semua
+                      </button>
+                      <span className="text-slate-300">|</span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedPraktikIds([])}
+                        className="text-slate-500 hover:underline cursor-pointer"
+                      >
+                        Kosongkan
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {praktikSources.length === 0 ? (
+                  <div className="p-3 rounded-xl bg-white border border-dashed border-slate-300 text-slate-500 font-medium text-center">
+                    Belum ada data Nilai Praktik tersimpan untuk {targetClass}.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-32 overflow-y-auto pr-1">
+                    {praktikSources.map((p) => {
+                      const checked = selectedPraktikIds.includes(p.id);
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => togglePraktik(p.id)}
+                          className={`p-2.5 rounded-xl border text-left flex items-start space-x-2.5 transition-colors cursor-pointer ${
+                            checked
+                              ? 'bg-emerald-50 border-emerald-400 text-emerald-950'
+                              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          {checked ? (
+                            <CheckSquare className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                          ) : (
+                            <Square className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                          )}
+                          <div className="min-w-0">
+                            <div className="font-bold truncate">{p.label}</div>
+                            <div className="text-[10px] text-slate-500 truncate">{p.subLabel}</div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
