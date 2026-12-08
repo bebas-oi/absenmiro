@@ -139,5 +139,56 @@ service cloud.firestore {
       allow create, update: if isValidBerkasId(folderId) && isValidMadrasahFolder(request.resource.data, folderId);
       allow delete: if isValidBerkasId(folderId);
     }
+
+    // Tahfidz Report Records & Config
+    match /tahfidz_records/{recordId} {
+      allow read: if true;
+      allow create, update: if recordId is string
+        && recordId.size() > 0 && recordId.size() <= 160
+        && recordId.matches('^[a-zA-Z0-9_\\-]+$')
+        && request.resource.data.keys().hasAll([
+          'id', 'studentId', 'className', 'academicYear', 'semesterKey', 'items', 'updatedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'id', 'studentId', 'className', 'academicYear', 'semesterKey', 'absentNumber', 'items', 'updatedAt'
+        ])
+        && request.resource.data.id == recordId
+        && request.resource.data.studentId is string && request.resource.data.studentId.size() <= 128
+        && request.resource.data.className is string && request.resource.data.className.size() <= 64
+        && request.resource.data.academicYear is string && request.resource.data.academicYear.size() <= 32
+        && request.resource.data.semesterKey in ['GANJIL', 'GENAP']
+        && (!('absentNumber' in request.resource.data) || (request.resource.data.absentNumber is string && request.resource.data.absentNumber.size() <= 16))
+        && request.resource.data.items is list && request.resource.data.items.size() <= 80
+        && request.resource.data.updatedAt is number;
+      allow delete: if recordId is string && recordId.size() > 0 && recordId.size() <= 160;
+    }
+
+    match /tahfidz_configs/{configId} {
+      allow read: if true;
+      allow create, update: if configId is string
+        && configId.size() > 0 && configId.size() <= 64
+        && configId.matches('^[a-zA-Z0-9_\\-]+$')
+        && request.resource.data.keys().hasAll([
+          'id', 'academicYear', 'semesterKey', 'defaultTeacherName', 'surahList', 'updatedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'id', 'academicYear', 'semesterKey', 'defaultTeacherName', 'classTeachers',
+          'printCity', 'printDate', 'paperSize', 'classFormat',
+          'showStampAndSign', 'showStamp', 'showSignature',
+          'customStampUrl', 'customSignatureUrl',
+          'stampOffsetX', 'stampOffsetY', 'stampSize',
+          'signatureOffsetX', 'signatureOffsetY', 'signatureScale',
+          'showWatermark', 'surahList', 'updatedAt'
+        ])
+        && request.resource.data.id == configId
+        && request.resource.data.academicYear is string && request.resource.data.academicYear.size() <= 32
+        && request.resource.data.semesterKey in ['GANJIL', 'GENAP']
+        && request.resource.data.defaultTeacherName is string && request.resource.data.defaultTeacherName.size() <= 120
+        && (!('customStampUrl' in request.resource.data) || (request.resource.data.customStampUrl is string && request.resource.data.customStampUrl.size() <= 350000))
+        && (!('customSignatureUrl' in request.resource.data) || (request.resource.data.customSignatureUrl is string && request.resource.data.customSignatureUrl.size() <= 350000))
+        && request.resource.data.surahList is list && request.resource.data.surahList.size() <= 80
+        && request.resource.data.updatedAt is number;
+      allow delete: if configId is string && configId.size() > 0 && configId.size() <= 64;
+    }
   }
 }

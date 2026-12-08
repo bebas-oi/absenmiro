@@ -252,6 +252,53 @@
         "updatedAt": { "type": "number" }
       },
       "required": ["id", "name", "color", "createdBy", "createdAt", "updatedAt"]
+    },
+    "tahfidz_records": {
+      "title": "TahfidzStudentRecord",
+      "description": "Student Tahfidz Al-Qur'an memorization progress and grades per semester",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "className": { "type": "string", "maxLength": 64 },
+        "academicYear": { "type": "string", "maxLength": 32 },
+        "semesterKey": { "type": "string", "enum": ["GANJIL", "GENAP"] },
+        "absentNumber": { "type": "string", "maxLength": 16 },
+        "items": { "type": "array" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "studentId", "className", "academicYear", "semesterKey", "items", "updatedAt"]
+    },
+    "tahfidz_configs": {
+      "title": "TahfidzConfig",
+      "description": "Global and per-class Tahfidz report configuration and surah template",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academicYear": { "type": "string", "maxLength": 32 },
+        "semesterKey": { "type": "string", "enum": ["GANJIL", "GENAP"] },
+        "defaultTeacherName": { "type": "string", "maxLength": 120 },
+        "classTeachers": { "type": "object" },
+        "printCity": { "type": "string", "maxLength": 64 },
+        "printDate": { "type": "string", "maxLength": 64 },
+        "paperSize": { "type": "string", "enum": ["F4", "A4"] },
+        "classFormat": { "type": "string", "enum": ["roman", "rombel"] },
+        "showStampAndSign": { "type": "boolean" },
+        "showStamp": { "type": "boolean" },
+        "showSignature": { "type": "boolean" },
+        "customStampUrl": { "type": "string", "maxLength": 350000 },
+        "customSignatureUrl": { "type": "string", "maxLength": 350000 },
+        "stampOffsetX": { "type": "number" },
+        "stampOffsetY": { "type": "number" },
+        "stampSize": { "type": "number" },
+        "signatureOffsetX": { "type": "number" },
+        "signatureOffsetY": { "type": "number" },
+        "signatureScale": { "type": "number" },
+        "showWatermark": { "type": "boolean" },
+        "surahList": { "type": "array" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "academicYear", "semesterKey", "defaultTeacherName", "surahList", "updatedAt"]
     }
   },
   "firestore": {
@@ -307,6 +354,14 @@
       "madrasah_folders": {
         "entity": "madrasah_folders",
         "description": "Folders used to group madrasah archive files"
+      },
+      "tahfidz_records": {
+        "entity": "tahfidz_records",
+        "description": "Student Tahfidz Al-Qur'an memorization reports"
+      },
+      "tahfidz_configs": {
+        "entity": "tahfidz_configs",
+        "description": "Tahfidz report template and teacher configuration"
       }
     }
   }

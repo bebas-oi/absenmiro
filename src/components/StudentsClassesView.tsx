@@ -30,7 +30,14 @@ import {
 import { useApp } from '../context/AppContext';
 import { ClassRoom, ImportPreviewResult, LessonScheduleEntry, Student } from '../types';
 import { showConfirmDialog, showSuccessToast, showWarningToast } from '../utils/alerts';
-import { downloadStudentExcelTemplate, parseAndValidateStudentExcel } from '../utils/excelUtils';
+import {
+  downloadStudentExcelTemplate,
+  exportStudentsToExcel,
+  matchesAlphabetFilter,
+  parseAndValidateStudentExcel,
+  StudentExcelSheetMode,
+  StudentExcelSortMode,
+} from '../utils/excelUtils';
 import { convertGoogleDriveUrl, getAvatarFallback, getStudentPhotoSrc, isGoogleDriveUrl } from '../utils/googleDriveUtils';
 import { buildOfficialKopHtml, printHtmlDocument } from '../utils/printUtils';
 import {
@@ -97,6 +104,13 @@ export const StudentsClassesView: React.FC = () => {
   const [importResult, setImportResult] = useState<ImportPreviewResult | null>(null);
   const [importFileName, setImportFileName] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Excel Export Modal State (Berdasarkan Kelas & Abjad)
+  const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+  const [exportClassTarget, setExportClassTarget] = useState<string>('all');
+  const [exportAlphabetFilter, setExportAlphabetFilter] = useState<string>('all');
+  const [exportSortMode, setExportSortMode] = useState<StudentExcelSortMode>('class_az');
+  const [exportSheetMode, setExportSheetMode] = useState<StudentExcelSheetMode>('combined');
 
   // Bulk Photo Upload Modal State
   type PhotoMatchReason = 'NIS' | 'NAMA_EKSAK' | 'NAMA_MIRIP' | 'MANUAL' | 'TIDAK_COCOK';
@@ -446,6 +460,115 @@ export const StudentsClassesView: React.FC = () => {
       return;
     }
     setActiveTab('cards');
+  };
+
+  // Export Student Data to Excel (.xlsx) - Quick handler & Modal handler
+  const handleOpenExportModal = (defaultClass?: string, defaultSheetMode: StudentExcelSheetMode = 'combined') => {
+    setExportClassTarget(defaultClass ?? selectedClassFilter);
+    setExportAlphabetFilter('all');
+    setExportSortMode('class_az');
+    setExportSheetMode(defaultSheetMode);
+    setIsExportModalOpen(true);
+  };
+
+  const getExportBaseStudents = (target: string): Student[] => {
+    if (target === 'selected') {
+      return filteredStudents.filter((s) => selectedStudentIds.includes(s.id));
+    }
+    if (target === 'all') {
+      return accessibleStudents;
+    }
+    return accessibleStudents.filter((s) => s.className === target);
+  };
+
+  const exportModalBaseStudents = getExportBaseStudents(exportClassTarget);
+  const exportModalPreviewStudents = exportModalBaseStudents.filter((s) =>
+    matchesAlphabetFilter(s.name, exportAlphabetFilter)
+  );
+
+  const handleConfirmModalExport = () => {
+    if (exportModalPreviewStudents.length === 0) {
+      showWarningToast('Tidak ada data siswa yang sesuai dengan filter kelas dan abjad.');
+      return;
+    }
+
+    const filterLabel =
+      exportClassTarget === 'selected'
+        ? `Siswa Terpilih (${exportModalBaseStudents.length})`
+        : exportClassTarget === 'all'
+        ? 'Semua Kelas'
+        : exportClassTarget;
+
+    exportStudentsToExcel({
+      students: exportModalBaseStudents,
+      classes: accessibleClasses,
+      teachers,
+      settings,
+      filterLabel,
+      classFilter: exportClassTarget === 'selected' ? selectedClassFilter : exportClassTarget,
+      sortMode: exportSortMode,
+      alphabetFilter: exportAlphabetFilter,
+      sheetMode: exportSheetMode,
+    });
+
+    setIsExportModalOpen(false);
+    showSuccessToast(
+      `Berhasil mengekspor ${exportModalPreviewStudents.length} data siswa ke file Excel (.xlsx).`
+    );
+  };
+
+  const handleExportStudentsExcel = (mode: 'filtered' | 'selected' | 'all' | string = 'filtered') => {
+    let targetStudents: Student[] = [];
+    let filterLabel = 'Semua Kelas';
+    let classFilter = 'all';
+
+    if (mode === 'selected') {
+      targetStudents = filteredStudents.filter((s) => selectedStudentIds.includes(s.id));
+      filterLabel = `Siswa Terpilih (${targetStudents.length})`;
+      classFilter = selectedClassFilter;
+    } else if (mode === 'all') {
+      targetStudents = accessibleStudents;
+      filterLabel = 'Semua Rombel';
+      classFilter = 'all';
+    } else if (mode === 'filtered') {
+      targetStudents = filteredStudents;
+      classFilter = selectedClassFilter;
+      if (selectedClassFilter === 'all') {
+        filterLabel = studentSearch.trim()
+          ? `Semua Kelas (Pencarian: ${studentSearch.trim()})`
+          : 'Semua Kelas';
+      } else {
+        filterLabel = studentSearch.trim()
+          ? `${selectedClassFilter} (Pencarian: ${studentSearch.trim()})`
+          : selectedClassFilter;
+      }
+    } else {
+      // Specific class name passed directly (e.g., from Rombel card)
+      targetStudents = accessibleStudents.filter((s) => s.className === mode);
+      filterLabel = mode;
+      classFilter = mode;
+    }
+
+    if (targetStudents.length === 0) {
+      showWarningToast('Tidak ada data siswa yang dapat diekspor ke Excel.');
+      return;
+    }
+
+    exportStudentsToExcel({
+      students: targetStudents,
+      classes: accessibleClasses,
+      teachers,
+      settings,
+      filterLabel,
+      classFilter,
+      sortMode: 'class_az',
+      alphabetFilter: 'all',
+      sheetMode: 'combined',
+    });
+
+    showSuccessToast(
+      `Berhasil mengekspor ${targetStudents.length} data siswa ke file Excel (.xlsx).`
+    );
   };
 
   // Print Student Roster per Class (including Homeroom Teacher / Wali Kelas)
@@ -1253,6 +1376,20 @@ export const StudentsClassesView: React.FC = () => {
 
               <button
                 type="button"
+                onClick={() => handleOpenExportModal(selectedClassFilter, 'combined')}
+                className="px-3.5 py-2.5 bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-300 rounded-2xl font-black text-xs uppercase tracking-wider flex items-center space-x-1.5 cursor-pointer transition-colors"
+                title="Export tabel data siswa ke Excel berdasarkan Kelas dan Abjad"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-teal-700" />
+                <span>
+                  {selectedClassFilter === 'all'
+                    ? 'EXPORT EXCEL'
+                    : `EXPORT ${selectedClassFilter.toUpperCase()}`}
+                </span>
+              </button>
+
+              <button
+                type="button"
                 onClick={handleOpenBulkPhotoModal}
                 className="px-3.5 py-2.5 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-300 rounded-2xl font-black text-xs uppercase tracking-wider flex items-center space-x-1.5 cursor-pointer transition-colors"
                 title="Upload banyak foto sekaligus & cocokkan otomatis berdasarkan NIS/Nama"
@@ -1333,6 +1470,15 @@ export const StudentsClassesView: React.FC = () => {
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>HAPUS TERPILIH ({selectedStudentIds.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleExportStudentsExcel('selected')}
+                disabled={selectedStudentIds.length === 0}
+                className="px-4 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-black uppercase tracking-wider shadow-xs disabled:opacity-40 disabled:cursor-not-allowed flex items-center space-x-1.5 cursor-pointer transition-colors"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>EXPORT EXCEL ({selectedStudentIds.length})</span>
               </button>
               <button
                 onClick={handlePrintSelectedCards}
@@ -1543,6 +1689,15 @@ export const StudentsClassesView: React.FC = () => {
               </button>
               <button
                 type="button"
+                onClick={() => handleOpenExportModal('all', 'per_class')}
+                className="px-4 py-2.5 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white font-black text-xs uppercase tracking-wider shadow-md flex items-center space-x-1.5 cursor-pointer"
+                title="Export data siswa berdasarkan Kelas dan Abjad ke file Excel (.xlsx)"
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                <span>Export Excel Siswa</span>
+              </button>
+              <button
+                type="button"
                 onClick={handleOpenAddClass}
                 className="px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs uppercase tracking-wider shadow-md shadow-emerald-700/20 flex items-center space-x-1.5 cursor-pointer"
               >
@@ -1685,6 +1840,15 @@ export const StudentsClassesView: React.FC = () => {
                       >
                         <Printer className="w-3.5 h-3.5 text-emerald-400" />
                         <span>Cetak</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleExportStudentsExcel(cls.name)}
+                        className="py-2 px-2.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-[11px] font-black uppercase flex items-center space-x-1 cursor-pointer transition-colors"
+                        title={`Export Data Siswa ${cls.name} ke Excel`}
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5" />
+                        <span>Excel</span>
                       </button>
                       <button
                         type="button"
@@ -2535,6 +2699,254 @@ export const StudentsClassesView: React.FC = () => {
           onUpdateClassSchedule={handleUpdateClassSchedule}
           onClose={() => setScheduleTargetClass(null)}
         />
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL 6: EXPORT EXCEL BERDASARKAN KELAS & ABJAD                       */}
+      {/* ===================================================================== */}
+      {isExportModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsExportModalOpen(false);
+          }}
+        >
+          <div className="bg-white rounded-3xl shadow-2xl max-w-2xl w-full max-h-[92vh] overflow-hidden border border-slate-200 flex flex-col">
+            {/* Header */}
+            <div className="bg-gradient-to-br from-teal-700 to-slate-900 p-5 text-white flex items-center justify-between shrink-0">
+              <div>
+                <span className="text-[10px] font-black text-teal-300 uppercase tracking-widest">
+                  Export Data Siswa (.xlsx)
+                </span>
+                <h3 className="text-lg font-black uppercase tracking-tight">
+                  Export Excel Berdasarkan Kelas &amp; Abjad
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsExportModalOpen(false)}
+                className="p-1.5 rounded-xl hover:bg-white/10 text-teal-200 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="p-5 sm:p-6 space-y-5 overflow-y-auto text-xs">
+              {/* 1. Pilih Kelas / Sumber */}
+              <div className="space-y-2">
+                <label className="block font-black uppercase tracking-wider text-slate-700">
+                  1. Pilih Kelas / Sumber Data Siswa
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <select
+                    value={exportClassTarget}
+                    onChange={(e) => setExportClassTarget(e.target.value)}
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm font-bold text-slate-900 focus:bg-white focus:outline-hidden focus:border-teal-600 cursor-pointer"
+                  >
+                    {(!isGuru || accessibleClasses.length > 1) && (
+                      <option value="all">
+                        Semua Kelas ({accessibleStudents.length} Siswa)
+                      </option>
+                    )}
+                    {selectedStudentIds.length > 0 && (
+                      <option value="selected">
+                        Siswa Tercentang Saja ({selectedStudentIds.length} Siswa)
+                      </option>
+                    )}
+                    {accessibleClasses.map((cls) => {
+                      const count = accessibleStudents.filter(
+                        (s) => s.className === cls.name
+                      ).length;
+                      return (
+                        <option key={cls.id} value={cls.name}>
+                          {cls.name} ({count} Siswa)
+                        </option>
+                      );
+                    })}
+                  </select>
+
+                  <select
+                    value={exportSortMode}
+                    onChange={(e) => setExportSortMode(e.target.value as StudentExcelSortMode)}
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm font-bold text-slate-900 focus:bg-white focus:outline-hidden focus:border-teal-600 cursor-pointer"
+                  >
+                    <option value="class_az">Urut Kelas lalu Nama (A → Z)</option>
+                    <option value="name_az">Urut Abjad Nama (A → Z)</option>
+                    <option value="name_za">Urut Abjad Nama (Z → A)</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* 2. Filter Abjad (Huruf Awal Nama) */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="font-black uppercase tracking-wider text-slate-700">
+                    2. Filter Abjad (Huruf Awal Nama Siswa)
+                  </label>
+                  {exportAlphabetFilter !== 'all' && (
+                    <button
+                      type="button"
+                      onClick={() => setExportAlphabetFilter('all')}
+                      className="text-[11px] font-bold text-teal-700 hover:underline cursor-pointer"
+                    >
+                      Reset ke Semua Abjad
+                    </button>
+                  )}
+                </div>
+
+                {/* Preset Rentang Abjad */}
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { value: 'all', label: 'Semua Abjad (A–Z)' },
+                    { value: 'A-F', label: 'Rentang A–F' },
+                    { value: 'G-L', label: 'Rentang G–L' },
+                    { value: 'M-R', label: 'Rentang M–R' },
+                    { value: 'S-Z', label: 'Rentang S–Z' },
+                  ].map((preset) => {
+                    const count = exportModalBaseStudents.filter((s) =>
+                      matchesAlphabetFilter(s.name, preset.value)
+                    ).length;
+                    const active = exportAlphabetFilter === preset.value;
+                    return (
+                      <button
+                        key={preset.value}
+                        type="button"
+                        onClick={() => setExportAlphabetFilter(preset.value)}
+                        className={`px-3 py-1.5 rounded-xl font-black text-[11px] border cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-teal-600 text-white border-teal-600 shadow-xs'
+                            : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        {preset.label} ({count})
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Grid Huruf A - Z */}
+                <div className="grid grid-cols-7 sm:grid-cols-9 gap-1.5 pt-1">
+                  {'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map((letter) => {
+                    const count = exportModalBaseStudents.filter((s) =>
+                      matchesAlphabetFilter(s.name, letter)
+                    ).length;
+                    const active = exportAlphabetFilter === letter;
+                    return (
+                      <button
+                        key={letter}
+                        type="button"
+                        disabled={count === 0}
+                        onClick={() => setExportAlphabetFilter(letter)}
+                        title={`Huruf ${letter}: ${count} siswa`}
+                        className={`py-1.5 px-1 rounded-lg font-black text-[11px] border transition-colors flex flex-col items-center justify-center ${
+                          active
+                            ? 'bg-teal-600 text-white border-teal-600 shadow-xs cursor-pointer'
+                            : count > 0
+                            ? 'bg-white hover:bg-teal-50 text-slate-800 border-slate-200 cursor-pointer'
+                            : 'bg-slate-50 text-slate-300 border-slate-100 cursor-not-allowed'
+                        }`}
+                      >
+                        <span>{letter}</span>
+                        <span
+                          className={`text-[9px] font-bold ${
+                            active ? 'text-teal-100' : count > 0 ? 'text-slate-400' : 'text-slate-300'
+                          }`}
+                        >
+                          {count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 3. Pengelompokan Sheet Excel */}
+              <div className="space-y-2">
+                <label className="block font-black uppercase tracking-wider text-slate-700">
+                  3. Pengelompokan Sheet di File Excel
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {[
+                    {
+                      id: 'combined' as StudentExcelSheetMode,
+                      title: '1 Sheet Gabungan',
+                      desc: 'Semua tabel siswa dalam 1 sheet + Rekap Kelas',
+                    },
+                    {
+                      id: 'per_class' as StudentExcelSheetMode,
+                      title: 'Pisah Sheet per Kelas',
+                      desc: 'Tiap rombel dibuatkan tab sheet sendiri urut abjad',
+                    },
+                    {
+                      id: 'per_alphabet' as StudentExcelSheetMode,
+                      title: 'Pisah Sheet per Abjad',
+                      desc: 'Tiap huruf awal nama (A–Z) punya sheet + Rekap Abjad',
+                    },
+                  ].map((opt) => {
+                    const active = exportSheetMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setExportSheetMode(opt.id)}
+                        className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
+                          active
+                            ? 'bg-teal-50 border-teal-500 ring-2 ring-teal-500/20'
+                            : 'bg-slate-50 hover:bg-slate-100 border-slate-200'
+                        }`}
+                      >
+                        <div className="font-black text-slate-900 text-xs">{opt.title}</div>
+                        <div className="text-[10px] text-slate-500 font-medium mt-0.5">
+                          {opt.desc}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Live Preview Summary */}
+              <div className="p-3.5 rounded-2xl bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="text-[10px] font-black uppercase tracking-wider text-teal-300">
+                    Pratinjau Data Siap Ekspor
+                  </div>
+                  <div className="text-xs font-bold">
+                    {exportModalPreviewStudents.length} Siswa &bull; L:{' '}
+                    {exportModalPreviewStudents.filter((s) => s.gender === 'L').length} &bull; P:{' '}
+                    {exportModalPreviewStudents.filter((s) => s.gender === 'P').length}
+                  </div>
+                </div>
+                <span className="px-2.5 py-1 rounded-xl bg-white/10 text-[10px] font-black uppercase tracking-wider text-teal-200">
+                  {exportAlphabetFilter === 'all'
+                    ? 'Semua Abjad'
+                    : `Abjad ${exportAlphabetFilter}`}
+                </span>
+              </div>
+            </div>
+
+            {/* Footer */}
+            <div className="p-4 border-t border-slate-200 bg-slate-50 flex items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsExportModalOpen(false)}
+                className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 font-bold uppercase tracking-wider text-xs hover:bg-slate-100 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={exportModalPreviewStudents.length === 0}
+                onClick={handleConfirmModalExport}
+                className="px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-black uppercase tracking-wider text-xs shadow-md shadow-teal-700/20 flex items-center space-x-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <Download className="w-4 h-4" />
+                <span>Download Excel ({exportModalPreviewStudents.length} Siswa)</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

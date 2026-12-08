@@ -26,6 +26,8 @@ import {
   MadrasahBerkas,
   SchoolSettings,
   Student,
+  TahfidzConfig,
+  TahfidzStudentRecord,
   Teacher,
 } from '../types';
 import { UserAccount } from '../data/initialData';
@@ -43,6 +45,8 @@ const EXAM_INSTRUMENTS_COLLECTION = 'exam_instruments';
 const GRADE_KATROL_COLLECTION = 'grade_katrol';
 const MADRASAH_FILES_COLLECTION = 'madrasah_files';
 const MADRASAH_FOLDERS_COLLECTION = 'madrasah_folders';
+const TAHFIDZ_RECORDS_COLLECTION = 'tahfidz_records';
+const TAHFIDZ_CONFIGS_COLLECTION = 'tahfidz_configs';
 
 export enum OperationType {
   CREATE = 'create',
@@ -788,6 +792,98 @@ export async function deleteCloudBerkasFolder(folderId: string): Promise<void> {
     await deleteDoc(doc(db, MADRASAH_FOLDERS_COLLECTION, folderId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+// ==========================================
+// RAPORT TAHFIDZ AL-QUR'AN
+// ==========================================
+export function subscribeCloudTahfidzRecords(
+  callback: (records: TahfidzStudentRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const q = query(collection(db, TAHFIDZ_RECORDS_COLLECTION), limit(500));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: TahfidzStudentRecord[] = [];
+      snapshot.forEach((d) => {
+        items.push({ ...(d.data() as TahfidzStudentRecord), id: d.id });
+      });
+      callback(items);
+    },
+    (err) => {
+      console.warn('[Firestore] TahfidzRecords subscription notice:', err.message);
+      onError?.(err);
+    }
+  );
+}
+
+export async function saveCloudTahfidzRecord(record: TahfidzStudentRecord): Promise<void> {
+  const path = `${TAHFIDZ_RECORDS_COLLECTION}/${record.id}`;
+  try {
+    await setDoc(doc(db, TAHFIDZ_RECORDS_COLLECTION, record.id), stripUndefined(record));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function batchSaveCloudTahfidzRecords(
+  records: TahfidzStudentRecord[]
+): Promise<void> {
+  if (records.length === 0) return;
+  const path = TAHFIDZ_RECORDS_COLLECTION;
+  try {
+    const chunkSize = 400;
+    for (let i = 0; i < records.length; i += chunkSize) {
+      const slice = records.slice(i, i + chunkSize);
+      const batch = writeBatch(db);
+      slice.forEach((rec) => {
+        batch.set(doc(db, TAHFIDZ_RECORDS_COLLECTION, rec.id), stripUndefined(rec));
+      });
+      await batch.commit();
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteCloudTahfidzRecord(recordId: string): Promise<void> {
+  const path = `${TAHFIDZ_RECORDS_COLLECTION}/${recordId}`;
+  try {
+    await deleteDoc(doc(db, TAHFIDZ_RECORDS_COLLECTION, recordId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeCloudTahfidzConfig(
+  callback: (config: TahfidzConfig | null) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const docRef = doc(db, TAHFIDZ_CONFIGS_COLLECTION, 'default');
+  return onSnapshot(
+    docRef,
+    (snap) => {
+      if (snap.exists()) {
+        callback({ ...(snap.data() as TahfidzConfig), id: snap.id });
+      } else {
+        callback(null);
+      }
+    },
+    (err) => {
+      console.warn('[Firestore] TahfidzConfig subscription notice:', err.message);
+      onError?.(err);
+    }
+  );
+}
+
+export async function saveCloudTahfidzConfig(config: TahfidzConfig): Promise<void> {
+  const path = `${TAHFIDZ_CONFIGS_COLLECTION}/${config.id}`;
+  try {
+    await setDoc(doc(db, TAHFIDZ_CONFIGS_COLLECTION, config.id), stripUndefined(config));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
 

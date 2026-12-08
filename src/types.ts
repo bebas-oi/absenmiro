@@ -676,6 +676,53 @@ export interface MadrasahBerkas {
   cloudChunkCount?: number;
 }
 
+export type TahfidzGrade = '' | 'SB' | 'B' | 'C' | 'K';
+
+export interface TahfidzSurahEntry {
+  no: number;
+  surahName: string;
+  keterangan: string;
+  grade: TahfidzGrade;
+  isCustom?: boolean;
+}
+
+export interface TahfidzStudentRecord {
+  id: string; // `${academicYearSlug}_${semesterKey}_${studentId}`
+  studentId: string;
+  className: string;
+  academicYear: string;
+  semesterKey: 'GANJIL' | 'GENAP';
+  absentNumber?: string;
+  items: TahfidzSurahEntry[];
+  updatedAt: number;
+}
+
+export interface TahfidzConfig {
+  id: string; // 'default'
+  academicYear: string;
+  semesterKey: 'GANJIL' | 'GENAP';
+  defaultTeacherName: string;
+  classTeachers: Record<string, string>;
+  printCity: string;
+  printDate: string;
+  paperSize: 'F4' | 'A4';
+  classFormat: 'roman' | 'rombel';
+  showStampAndSign: boolean;
+  showStamp?: boolean;
+  showSignature?: boolean;
+  customStampUrl?: string;
+  customSignatureUrl?: string;
+  stampOffsetX?: number;
+  stampOffsetY?: number;
+  stampSize?: number;
+  signatureOffsetX?: number;
+  signatureOffsetY?: number;
+  signatureScale?: number;
+  showWatermark: boolean;
+  surahList: string[];
+  updatedAt: number;
+}
+
 export type ActiveTab =
   | 'kiosk'
   | 'dashboard'
@@ -687,6 +734,7 @@ export type ActiveTab =
   | 'cards'
   | 'exam'
   | 'katrol'
+  | 'tahfidz'
   | 'achievements'
   | 'edm'
   | 'pkkm'

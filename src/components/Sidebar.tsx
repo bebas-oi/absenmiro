@@ -24,6 +24,7 @@ import {
   Mail,
   Landmark,
   FolderOpen,
+  BookOpen,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { ActiveTab } from '../types';
@@ -138,6 +139,12 @@ export const Sidebar: React.FC = () => {
           icon: TrendingUp,
         },
         {
+          id: 'tahfidz',
+          label: 'Raport Tahfidz',
+          subLabel: 'Cetak Satuan, Perkelas & Semua',
+          icon: BookOpen,
+        },
+        {
           id: 'achievements',
           label: 'Prestasi Sekolah',
           subLabel: 'Penghargaan & Kejuaraan',
@@ -228,6 +235,12 @@ export const Sidebar: React.FC = () => {
           label: 'Katrol Nilai',
           subLabel: 'Olah & Konversi Nilai',
           icon: TrendingUp,
+        },
+        {
+          id: 'tahfidz',
+          label: 'Raport Tahfidz',
+          subLabel: 'Cetak Satuan, Perkelas & Semua',
+          icon: BookOpen,
         },
         {
           id: 'achievements',
