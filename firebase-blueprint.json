@@ -304,6 +304,115 @@
         "updatedAt": { "type": "number" }
       },
       "required": ["id", "academicYear", "semesterKey", "defaultTeacherName", "surahList", "updatedAt"]
+    },
+    "school_letters": {
+      "title": "SchoolLetter",
+      "description": "Official madrasah letters with Kop, details, stamp, and signature",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "academicYear": { "type": "string", "maxLength": 32 },
+        "category": { "type": "string", "enum": ["pemberitahuan", "undangan", "surat_tugas", "keterangan", "edaran", "lainnya"] },
+        "letterNumber": { "type": "string", "maxLength": 120 },
+        "subject": { "type": "string", "maxLength": 300 },
+        "customStampUrl": { "type": "string", "maxLength": 250000 },
+        "customSignatureUrl": { "type": "string", "maxLength": 250000 },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "academicYear", "category", "letterNumber", "subject", "updatedAt"]
+    },
+    "struk_receipts": {
+      "title": "StrukReceipt",
+      "description": "Transaction receipts (pulsa, internet, listrik, custom)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "academicYear": { "type": "string", "maxLength": 32 },
+        "type": { "type": "string", "enum": ["pulsa", "internet", "listrik", "custom"] },
+        "receiptNumber": { "type": "string", "maxLength": 120 },
+        "transactionTitle": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "academicYear", "type", "receiptNumber", "transactionTitle", "updatedAt"]
+    },
+    "nota_documents": {
+      "title": "NotaDocument",
+      "description": "Purchase invoices and store notes",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "academicYear": { "type": "string", "maxLength": 32 },
+        "notaNumber": { "type": "string", "maxLength": 120 },
+        "storeName": { "type": "string", "maxLength": 200 },
+        "items": { "type": "array" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "academicYear", "notaNumber", "storeName", "items", "updatedAt"]
+    },
+    "achievements": {
+      "title": "SchoolAchievement",
+      "description": "Student and school achievement records",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "title": { "type": "string", "maxLength": 300 },
+        "category": { "type": "string", "enum": ["Akademik", "Non-Akademik", "Keagamaan", "Seni & Olahraga", "Lainnya"] },
+        "level": { "type": "string", "enum": ["Madrasah", "Kecamatan", "Kabupaten", "Provinsi", "Nasional", "Internasional"] },
+        "year": { "type": "string", "maxLength": 16 },
+        "studentName": { "type": "string", "maxLength": 200 },
+        "rank": { "type": "string", "maxLength": 120 }
+      },
+      "required": ["id", "title", "category", "level", "year", "studentName", "rank"]
+    },
+    "edm_documents": {
+      "title": "EdmDocument",
+      "description": "Evaluasi Diri Madrasah (EDM) instruments per academic year",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "academicYear": { "type": "string", "maxLength": 32 },
+        "items": { "type": "array" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "academicYear", "items", "updatedAt"]
+    },
+    "pkkm_documents": {
+      "title": "PkkmDocument",
+      "description": "Penilaian Kinerja Kepala Madrasah (PKKM) instruments per academic year",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "academicYear": { "type": "string", "maxLength": 32 },
+        "items": { "type": "array" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "academicYear", "items", "updatedAt"]
+    },
+    "rombel_schedules": {
+      "title": "RombelSchedule",
+      "description": "Weekly lesson schedules per classroom",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "className": { "type": "string", "maxLength": 64 },
+        "entries": { "type": "array" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "classId", "className", "entries", "updatedAt"]
+    },
+    "school_assets": {
+      "title": "SharedSchoolAssets",
+      "description": "Shared official madrasah stamp and signature images synced across all devices",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "customStampUrl": { "type": "string", "maxLength": 250000 },
+        "customSignatureUrl": { "type": "string", "maxLength": 250000 },
+        "customGuruSignatureUrl": { "type": "string", "maxLength": 250000 },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "updatedAt"]
     }
   },
   "firestore": {
@@ -367,6 +476,38 @@
       "tahfidz_configs": {
         "entity": "tahfidz_configs",
         "description": "Tahfidz report template and teacher configuration"
+      },
+      "school_letters": {
+        "entity": "school_letters",
+        "description": "Official madrasah letters"
+      },
+      "struk_receipts": {
+        "entity": "struk_receipts",
+        "description": "Digital transaction receipts (Struk)"
+      },
+      "nota_documents": {
+        "entity": "nota_documents",
+        "description": "Store purchase invoices (Nota)"
+      },
+      "achievements": {
+        "entity": "achievements",
+        "description": "School and student achievements"
+      },
+      "edm_documents": {
+        "entity": "edm_documents",
+        "description": "Evaluasi Diri Madrasah documents"
+      },
+      "pkkm_documents": {
+        "entity": "pkkm_documents",
+        "description": "Penilaian Kinerja Kepala Madrasah documents"
+      },
+      "rombel_schedules": {
+        "entity": "rombel_schedules",
+        "description": "Lesson schedules per classroom"
+      },
+      "school_assets": {
+        "entity": "school_assets",
+        "description": "Shared madrasah stamp and signature images"
       }
     }
   }

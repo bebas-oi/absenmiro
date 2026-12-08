@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Settings,
   Clock,
@@ -37,6 +37,10 @@ export const SettingsScheduleView: React.FC = () => {
     updateSupabaseConfig,
   } = useApp();
   const [form, setForm] = useState<SchoolSettings>({ ...settings });
+
+  useEffect(() => {
+    setForm({ ...settings });
+  }, [settings]);
   
   // Supabase Configuration State
   const [sbUrl, setSbUrl] = useState(SUPABASE_URL || '');

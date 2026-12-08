@@ -160,6 +160,7 @@ export const KatrolNilaiView: React.FC = () => {
     currentUser,
     isGuru,
     addClass,
+    updateSettings,
     saveGradeKatrolSheet,
     deleteGradeKatrolSheet,
   } = useApp();
@@ -230,6 +231,15 @@ export const KatrolNilaiView: React.FC = () => {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const rawInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  useEffect(() => {
+    if (Array.isArray(settings.customKatrolSubjects) && settings.customKatrolSubjects.length > 0) {
+      setCustomSubjects((prev) => {
+        const merged = Array.from(new Set([...settings.customKatrolSubjects!, ...prev]));
+        return merged.length !== prev.length ? merged : prev;
+      });
+    }
+  }, [settings.customKatrolSubjects]);
 
   useEffect(() => {
     try {
@@ -362,9 +372,18 @@ export const KatrolNilaiView: React.FC = () => {
       showWarningToast('Nama mata pelajaran wajib diisi!');
       return;
     }
-    setCustomSubjects((prev) =>
-      prev.some((s) => s.toLowerCase() === cleanSubj.toLowerCase()) ? prev : [cleanSubj, ...prev]
-    );
+    const nextCustomSubjects = customSubjects.some(
+      (s) => s.toLowerCase() === cleanSubj.toLowerCase()
+    )
+      ? customSubjects
+      : [cleanSubj, ...customSubjects];
+    setCustomSubjects(nextCustomSubjects);
+    if (!isGuru) {
+      updateSettings({
+        ...settings,
+        customKatrolSubjects: nextCustomSubjects,
+      });
+    }
     setCustomSubjectMode(false);
     setActiveSheetId('');
     setSubject(cleanSubj);

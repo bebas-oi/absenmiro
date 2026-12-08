@@ -24,7 +24,19 @@ import {
 import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
 import { useApp } from '../context/AppContext';
-import { LetterCategory, SchoolLetter } from '../types';
+import { LetterCategory, SchoolLetter, SharedSchoolAssets } from '../types';
+import {
+  batchSaveCloudLetters,
+  deleteCloudLetter,
+  saveCloudLetter,
+  saveCloudSchoolAssets,
+  subscribeCloudLetters,
+  subscribeCloudSchoolAssets,
+} from '../services/firestoreService';
+import {
+  compressDataUrlForCloud,
+  compressStampOrSignatureFile,
+} from '../utils/imageCompression';
 import { showConfirmDialog, showSuccessToast, showWarningToast } from '../utils/alerts';
 import { buildOfficialKopHtml, printHtmlDocument } from '../utils/printUtils';
 
@@ -593,12 +605,16 @@ function createLetterFromTemplate(
 export const LettersView: React.FC = () => {
   const { activeAcademicYear, settings } = useApp();
 
+  const hadLocalSavedLettersRef = useRef(false);
   const [letters, setLetters] = useState<SchoolLetter[]>(() => {
     try {
       const raw = localStorage.getItem(LETTERS_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          hadLocalSavedLettersRef.current = true;
+          return parsed;
+        }
       }
     } catch {
       // ignore
@@ -611,6 +627,12 @@ export const LettersView: React.FC = () => {
       ),
     ];
   });
+  const [sharedAssets, setSharedAssets] = useState<SharedSchoolAssets | null>(null);
+
+  const lettersRef = useRef<SchoolLetter[]>(letters);
+  lettersRef.current = letters;
+  const letterSaveTimersRef = useRef<Record<string, number>>({});
+  const hasHandledInitialCloudLettersRef = useRef(false);
 
   const [selectedLetterId, setSelectedLetterId] = useState<string>(() => letters[0]?.id || '');
   const [viewModeTab, setViewModeTab] = useState<'editor' | 'archive'>('editor');
@@ -637,6 +659,92 @@ export const LettersView: React.FC = () => {
     origY: number;
     dragScale: number;
   } | null>(null);
+
+  const scheduleCloudSaveLetter = (letter: SchoolLetter, delayMs = 450) => {
+    const prevTimer = letterSaveTimersRef.current[letter.id];
+    if (prevTimer) window.clearTimeout(prevTimer);
+    letterSaveTimersRef.current[letter.id] = window.setTimeout(() => {
+      delete letterSaveTimersRef.current[letter.id];
+      saveCloudLetter(letter).catch((err) => {
+        console.warn('[Letters] Cloud save deferred/failed:', err);
+      });
+    }, delayMs);
+  };
+
+  // Sync letters & shared school Stamp/TTD from Cloud Firestore in real time
+  useEffect(() => {
+    const shrinkLetterImages = async (ltr: SchoolLetter): Promise<SchoolLetter> => {
+      const next = { ...ltr };
+      if (next.customStampUrl && next.customStampUrl.length > 165000) {
+        next.customStampUrl = await compressDataUrlForCloud(next.customStampUrl, {
+          maxDim: 300,
+          maxChars: 155000,
+        });
+      }
+      if (next.customSignatureUrl && next.customSignatureUrl.length > 165000) {
+        next.customSignatureUrl = await compressDataUrlForCloud(next.customSignatureUrl, {
+          maxDim: 300,
+          maxChars: 155000,
+        });
+      }
+      return next;
+    };
+
+    const unsubLetters = subscribeCloudLetters((cloudLetters) => {
+      const isInitial = !hasHandledInitialCloudLettersRef.current;
+      hasHandledInitialCloudLettersRef.current = true;
+
+      if (cloudLetters.length === 0) {
+        if (isInitial) {
+          const initialList = lettersRef.current;
+          if (initialList.length > 0) {
+            Promise.all(initialList.map(shrinkLetterImages))
+              .then((safeList) => batchSaveCloudLetters(safeList))
+              .catch((err) => console.warn('[Letters] Initial cloud seed warning:', err));
+          }
+        }
+        return;
+      }
+
+      if (isInitial && hadLocalSavedLettersRef.current) {
+        const cloudMap = new Map(cloudLetters.map((l) => [l.id, l]));
+        const unsyncedNewer = lettersRef.current.filter((ll) => {
+          const cl = cloudMap.get(ll.id);
+          return !cl || (ll.updatedAt || 0) > (cl.updatedAt || 0);
+        });
+        if (unsyncedNewer.length > 0) {
+          Promise.all(unsyncedNewer.map(shrinkLetterImages))
+            .then((safeList) => batchSaveCloudLetters(safeList))
+            .catch((err) => console.warn('[Letters] Push unsynced local letters warning:', err));
+        }
+      }
+
+      setLetters((prev) => {
+        const prevMap = new Map<string, SchoolLetter>(prev.map((p) => [p.id, p]));
+        const merged = cloudLetters.map((cl) => {
+          const local = prevMap.get(cl.id);
+          // Preserve a slightly newer in-flight local edit while debounce hasn't flushed
+          if (local && letterSaveTimersRef.current[cl.id] && (local.updatedAt || 0) > (cl.updatedAt || 0)) {
+            return local;
+          }
+          return cl;
+        });
+        return merged;
+      });
+    });
+
+    const unsubAssets = subscribeCloudSchoolAssets((assets) => {
+      setSharedAssets(assets);
+    });
+
+    return () => {
+      unsubLetters();
+      unsubAssets();
+      Object.keys(letterSaveTimersRef.current).forEach((id) => {
+        window.clearTimeout(letterSaveTimersRef.current[id]);
+      });
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -669,8 +777,13 @@ export const LettersView: React.FC = () => {
 
     const handlePointerUp = () => {
       if (dragStateRef.current) {
+        const dragLetterId = dragStateRef.current.letterId;
         dragStateRef.current = null;
         setDraggingTarget(null);
+        const latestLetter = lettersRef.current.find((l) => l.id === dragLetterId);
+        if (latestLetter) {
+          scheduleCloudSaveLetter(latestLetter, 250);
+        }
       }
     };
 
@@ -804,22 +917,32 @@ export const LettersView: React.FC = () => {
     return buildNextLetterNumber(letters, todayStr);
   }, [letters]);
 
-  const handleSaveLetterExplicit = (letter: SchoolLetter) => {
+  const handleSaveLetterExplicit = async (letter: SchoolLetter) => {
     const now = Date.now();
-    const updatedList = letters.map((l) => (l.id === letter.id ? { ...l, updatedAt: now } : l));
+    const updatedLetter = { ...letter, updatedAt: now };
+    const updatedList = letters.map((l) => (l.id === letter.id ? updatedLetter : l));
     setLetters(updatedList);
     try {
       localStorage.setItem(LETTERS_STORAGE_KEY, JSON.stringify(updatedList));
     } catch {
       // ignore
     }
-    showSuccessToast(`Surat "${letter.letterNumber}" berhasil disimpan ke Kumpulan Surat Tersimpan!`);
+    if (letterSaveTimersRef.current[letter.id]) {
+      window.clearTimeout(letterSaveTimersRef.current[letter.id]);
+      delete letterSaveTimersRef.current[letter.id];
+    }
+    try {
+      await saveCloudLetter(updatedLetter);
+      showSuccessToast(`Surat "${letter.letterNumber}" berhasil disimpan ke Cloud & tersinkron di semua perangkat!`);
+    } catch {
+      showWarningToast('Tersimpan lokal; sinkronisasi ke Cloud Firestore gagal. Periksa koneksi internet.');
+    }
   };
 
   const handleCreateLetter = (category: LetterCategory) => {
     const todayStr = new Date().toISOString().split('T')[0];
     const nextNumber = buildNextLetterNumber(letters, todayStr);
-    const created = createLetterFromTemplate(
+    const createdBase = createLetterFromTemplate(
       category,
       activeAcademicYear,
       nextNumber,
@@ -827,10 +950,16 @@ export const LettersView: React.FC = () => {
       settings.headmaster || 'Muhamad Mansyur, S.Pd',
       settings.headmasterNip || '19810617 200710 1 001'
     );
+    const created: SchoolLetter = {
+      ...createdBase,
+      ...(sharedAssets?.customStampUrl ? { customStampUrl: sharedAssets.customStampUrl } : {}),
+      ...(sharedAssets?.customSignatureUrl ? { customSignatureUrl: sharedAssets.customSignatureUrl } : {}),
+    };
     setLetters((prev) => [created, ...prev]);
     setSelectedLetterId(created.id);
     setViewModeTab('editor');
     setEditorSection('isi');
+    saveCloudLetter(created).catch((err) => console.warn('[Letters] Cloud create warning:', err));
     showSuccessToast(`Surat baru dibuat dengan nomor otomatis: ${nextNumber}`);
   };
 
@@ -850,6 +979,7 @@ export const LettersView: React.FC = () => {
     };
     setLetters((prev) => [copy, ...prev]);
     setSelectedLetterId(copy.id);
+    saveCloudLetter(copy).catch((err) => console.warn('[Letters] Cloud duplicate warning:', err));
     showSuccessToast(`Surat diduplikasi dengan nomor baru: ${nextNumber}`);
   };
 
@@ -860,6 +990,7 @@ export const LettersView: React.FC = () => {
     );
     if (!ok) return;
     setLetters((prev) => prev.filter((l) => l.id !== id));
+    deleteCloudLetter(id).catch((err) => console.warn('[Letters] Cloud delete warning:', err));
     showSuccessToast('Surat berhasil dihapus.');
   };
 
@@ -868,9 +999,18 @@ export const LettersView: React.FC = () => {
     field: K,
     value: SchoolLetter[K]
   ) => {
+    const now = Date.now();
+    let updatedTarget: SchoolLetter | null = null;
     setLetters((prev) =>
-      prev.map((l) => (l.id === id ? { ...l, [field]: value, updatedAt: Date.now() } : l))
+      prev.map((l) => {
+        if (l.id !== id) return l;
+        updatedTarget = { ...l, [field]: value, updatedAt: now };
+        return updatedTarget;
+      })
     );
+    if (updatedTarget) {
+      scheduleCloudSaveLetter(updatedTarget);
+    }
   };
 
   const handleApplyNextNumberToCurrent = (letter: SchoolLetter) => {
@@ -901,10 +1041,11 @@ export const LettersView: React.FC = () => {
   };
 
   const handleAddDetailRow = (letterId: string) => {
+    let updatedTarget: SchoolLetter | null = null;
     setLetters((prev) =>
       prev.map((l) => {
         if (l.id !== letterId) return l;
-        return {
+        updatedTarget = {
           ...l,
           detailRows: [
             ...l.detailRows,
@@ -916,8 +1057,10 @@ export const LettersView: React.FC = () => {
           ],
           updatedAt: Date.now(),
         };
+        return updatedTarget;
       })
     );
+    if (updatedTarget) scheduleCloudSaveLetter(updatedTarget);
   };
 
   const handleUpdateDetailRow = (
@@ -926,51 +1069,88 @@ export const LettersView: React.FC = () => {
     field: 'label' | 'value',
     value: string
   ) => {
+    let updatedTarget: SchoolLetter | null = null;
     setLetters((prev) =>
       prev.map((l) => {
         if (l.id !== letterId) return l;
-        return {
+        updatedTarget = {
           ...l,
           detailRows: l.detailRows.map((r) => (r.id === rowId ? { ...r, [field]: value } : r)),
           updatedAt: Date.now(),
         };
+        return updatedTarget;
       })
     );
+    if (updatedTarget) scheduleCloudSaveLetter(updatedTarget);
   };
 
   const handleRemoveDetailRow = (letterId: string, rowId: string) => {
+    let updatedTarget: SchoolLetter | null = null;
     setLetters((prev) =>
       prev.map((l) => {
         if (l.id !== letterId) return l;
-        return {
+        updatedTarget = {
           ...l,
           detailRows: l.detailRows.filter((r) => r.id !== rowId),
           updatedAt: Date.now(),
         };
+        return updatedTarget;
       })
     );
+    if (updatedTarget) scheduleCloudSaveLetter(updatedTarget);
   };
 
-  const handleImageUpload = (
+  const handleImageUpload = async (
     letterId: string,
     field: 'customStampUrl' | 'customSignatureUrl',
     file: File | undefined
   ) => {
     if (!file) return;
-    if (file.size > 1024 * 1024) {
-      showWarningToast('Ukuran gambar maksimal 1 MB.');
+    if (!file.type.startsWith('image/')) {
+      showWarningToast('Pilih file gambar (PNG, JPG, atau WEBP).');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        updateLetterField(letterId, field, reader.result);
-        showSuccessToast(
-          field === 'customStampUrl' ? 'Gambar stempel diunggah.' : 'Gambar tanda tangan diunggah.'
-        );
+    if (file.size > 8 * 1024 * 1024) {
+      showWarningToast('Ukuran gambar maksimal 8 MB.');
+      return;
+    }
+
+    try {
+      const compressedUrl = await compressStampOrSignatureFile(file, {
+        maxDim: 300,
+        maxChars: 155000,
+      });
+      const now = Date.now();
+      const target = lettersRef.current.find((l) => l.id === letterId);
+      if (!target) return;
+      const updatedLetter: SchoolLetter = {
+        ...target,
+        [field]: compressedUrl,
+        ...(field === 'customStampUrl' ? { showStamp: true } : { showSignature: true }),
+        updatedAt: now,
+      };
+      setLetters((prev) => prev.map((l) => (l.id === letterId ? updatedLetter : l)));
+      if (letterSaveTimersRef.current[letterId]) {
+        window.clearTimeout(letterSaveTimersRef.current[letterId]);
+        delete letterSaveTimersRef.current[letterId];
       }
-    };
-    reader.readAsDataURL(file);
+      await Promise.all([
+        saveCloudLetter(updatedLetter),
+        saveCloudSchoolAssets({ [field]: compressedUrl, updatedAt: now }),
+      ]);
+      showSuccessToast(
+        field === 'customStampUrl'
+          ? 'Gambar stempel diunggah & tersinkron di semua perangkat.'
+          : 'Gambar tanda tangan diunggah & tersinkron di semua perangkat.'
+      );
+    } catch (err) {
+      console.error('[Letters] Upload/cloud save error:', err);
+      showWarningToast(
+        err instanceof Error && err.message.includes('Ukuran')
+          ? err.message
+          : 'Gagal menyimpan gambar ke Cloud Firestore. Periksa koneksi internet Anda.'
+      );
+    }
   };
 
   const renderEmailHtml = (emailLine: string) => {
@@ -2437,7 +2617,7 @@ export const LettersView: React.FC = () => {
                         <Stamp className="w-3.5 h-3.5 text-blue-700" />
                         <span>Tampilkan Stempel</span>
                       </label>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => stampInputRef.current?.click()}
@@ -2446,6 +2626,23 @@ export const LettersView: React.FC = () => {
                           <Upload className="w-3 h-3" />
                           <span>Ganti PNG Stempel</span>
                         </button>
+                        {sharedAssets?.customStampUrl &&
+                          selectedLetter.customStampUrl !== sharedAssets.customStampUrl && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                updateLetterField(
+                                  selectedLetter.id,
+                                  'customStampUrl',
+                                  sharedAssets.customStampUrl
+                                );
+                                showSuccessToast('Stempel Madrasah dari Cloud diterapkan.');
+                              }}
+                              className="px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold cursor-pointer"
+                            >
+                              Pakai Stempel Cloud
+                            </button>
+                          )}
                         {selectedLetter.customStampUrl && (
                           <button
                             type="button"
@@ -2463,13 +2660,14 @@ export const LettersView: React.FC = () => {
                         type="file"
                         accept="image/*"
                         className="hidden"
-                        onChange={(e) =>
+                        onChange={(e) => {
                           handleImageUpload(
                             selectedLetter.id,
                             'customStampUrl',
                             e.target.files?.[0]
-                          )
-                        }
+                          );
+                          e.target.value = '';
+                        }}
                       />
                     </div>
 
@@ -2486,7 +2684,7 @@ export const LettersView: React.FC = () => {
                         <PenTool className="w-3.5 h-3.5 text-slate-800" />
                         <span>Tampilkan Tanda Tangan</span>
                       </label>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => signInputRef.current?.click()}
@@ -2495,6 +2693,23 @@ export const LettersView: React.FC = () => {
                           <Upload className="w-3 h-3" />
                           <span>Ganti PNG TTD</span>
                         </button>
+                        {sharedAssets?.customSignatureUrl &&
+                          selectedLetter.customSignatureUrl !== sharedAssets.customSignatureUrl && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                updateLetterField(
+                                  selectedLetter.id,
+                                  'customSignatureUrl',
+                                  sharedAssets.customSignatureUrl
+                                );
+                                showSuccessToast('TTD Kepala Sekolah dari Cloud diterapkan.');
+                              }}
+                              className="px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold cursor-pointer"
+                            >
+                              Pakai TTD Cloud
+                            </button>
+                          )}
                         {selectedLetter.customSignatureUrl && (
                           <button
                             type="button"
@@ -2516,13 +2731,14 @@ export const LettersView: React.FC = () => {
                         type="file"
                         accept="image/*"
                         className="hidden"
-                        onChange={(e) =>
+                        onChange={(e) => {
                           handleImageUpload(
                             selectedLetter.id,
                             'customSignatureUrl',
                             e.target.files?.[0]
-                          )
-                        }
+                          );
+                          e.target.value = '';
+                        }}
                       />
                     </div>
                   </div>
@@ -2537,22 +2753,21 @@ export const LettersView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => {
+                          const now = Date.now();
+                          const updatedTarget: SchoolLetter = {
+                            ...selectedLetter,
+                            stampOffsetX: DEFAULT_STAMP_X,
+                            stampOffsetY: DEFAULT_STAMP_Y,
+                            stampSize: DEFAULT_STAMP_SIZE,
+                            signatureOffsetX: DEFAULT_SIGN_X,
+                            signatureOffsetY: DEFAULT_SIGN_Y,
+                            signatureScale: DEFAULT_SIGN_SCALE,
+                            updatedAt: now,
+                          };
                           setLetters((prev) =>
-                            prev.map((l) =>
-                              l.id === selectedLetter.id
-                                ? {
-                                    ...l,
-                                    stampOffsetX: DEFAULT_STAMP_X,
-                                    stampOffsetY: DEFAULT_STAMP_Y,
-                                    stampSize: DEFAULT_STAMP_SIZE,
-                                    signatureOffsetX: DEFAULT_SIGN_X,
-                                    signatureOffsetY: DEFAULT_SIGN_Y,
-                                    signatureScale: DEFAULT_SIGN_SCALE,
-                                    updatedAt: Date.now(),
-                                  }
-                                : l
-                            )
+                            prev.map((l) => (l.id === selectedLetter.id ? updatedTarget : l))
                           );
+                          scheduleCloudSaveLetter(updatedTarget);
                           showSuccessToast(
                             'Posisi & ukuran stempel dan tanda tangan dikembalikan ke awal.'
                           );

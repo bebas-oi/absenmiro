@@ -18,13 +18,21 @@ import {
   AttendanceRecord,
   BerkasFolder,
   ClassRoom,
+  EdmDocument,
   ExamInstrumentConfig,
   ExamMetaConfig,
   ExamScheduleItem,
   ExamType,
   GradeKatrolSheet,
   MadrasahBerkas,
+  NotaDocument,
+  PkkmDocument,
+  RombelScheduleRecord,
+  SchoolAchievement,
+  SchoolLetter,
   SchoolSettings,
+  SharedSchoolAssets,
+  StrukReceipt,
   Student,
   TahfidzConfig,
   TahfidzStudentRecord,
@@ -47,6 +55,19 @@ const MADRASAH_FILES_COLLECTION = 'madrasah_files';
 const MADRASAH_FOLDERS_COLLECTION = 'madrasah_folders';
 const TAHFIDZ_RECORDS_COLLECTION = 'tahfidz_records';
 const TAHFIDZ_CONFIGS_COLLECTION = 'tahfidz_configs';
+const SCHOOL_ASSETS_COLLECTION = 'school_assets';
+const SCHOOL_LETTERS_COLLECTION = 'school_letters';
+const STRUK_RECEIPTS_COLLECTION = 'struk_receipts';
+const NOTA_DOCUMENTS_COLLECTION = 'nota_documents';
+const ACHIEVEMENTS_COLLECTION = 'achievements';
+const EDM_DOCUMENTS_COLLECTION = 'edm_documents';
+const PKKM_DOCUMENTS_COLLECTION = 'pkkm_documents';
+const ROMBEL_SCHEDULES_COLLECTION = 'rombel_schedules';
+
+function sanitizeFirestoreDocId(rawId: string, fallback = 'doc'): string {
+  const cleaned = (rawId || fallback).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  return cleaned || fallback;
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -157,6 +178,25 @@ export async function fetchCloudSettings(): Promise<SchoolSettings | null> {
     console.warn('[Firestore] Failed to fetch settings:', err);
     return null;
   }
+}
+
+export function subscribeCloudSettings(
+  callback: (settings: SchoolSettings) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const docRef = doc(db, SETTINGS_COLLECTION, 'general');
+  return onSnapshot(
+    docRef,
+    (snap) => {
+      if (snap.exists()) {
+        callback(snap.data() as SchoolSettings);
+      }
+    },
+    (err) => {
+      console.warn('[Firestore] Settings subscription notice:', err);
+      onError?.(err);
+    }
+  );
 }
 
 export async function saveCloudSettings(settings: SchoolSettings): Promise<void> {
@@ -488,6 +528,52 @@ export async function fetchCloudExamInstruments(): Promise<Partial<Record<ExamTy
     console.warn('[Firestore] Failed to fetch exam instruments:', err);
     return null;
   }
+}
+
+export function subscribeCloudExamConfigs(
+  callback: (configs: Partial<Record<ExamType, ExamMetaConfig>>) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  return onSnapshot(
+    collection(db, EXAM_CONFIGS_COLLECTION),
+    (snap) => {
+      const result: Partial<Record<ExamType, ExamMetaConfig>> = {};
+      snap.forEach((d) => {
+        const data = d.data() as ExamMetaConfig;
+        if (data.examType) {
+          result[data.examType] = data;
+        }
+      });
+      callback(result);
+    },
+    (err) => {
+      console.warn('[Firestore] Exam configs subscription notice:', err);
+      onError?.(err);
+    }
+  );
+}
+
+export function subscribeCloudExamInstruments(
+  callback: (instruments: Partial<Record<ExamType, ExamInstrumentConfig>>) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  return onSnapshot(
+    collection(db, EXAM_INSTRUMENTS_COLLECTION),
+    (snap) => {
+      const result: Partial<Record<ExamType, ExamInstrumentConfig>> = {};
+      snap.forEach((d) => {
+        const data = d.data() as ExamInstrumentConfig;
+        if (data.examType) {
+          result[data.examType] = data;
+        }
+      });
+      callback(result);
+    },
+    (err) => {
+      console.warn('[Firestore] Exam instruments subscription notice:', err);
+      onError?.(err);
+    }
+  );
 }
 
 export async function saveCloudExamInstrument(
@@ -879,11 +965,455 @@ export function subscribeCloudTahfidzConfig(
 }
 
 export async function saveCloudTahfidzConfig(config: TahfidzConfig): Promise<void> {
-  const path = `${TAHFIDZ_CONFIGS_COLLECTION}/${config.id}`;
+  const safeId = sanitizeFirestoreDocId(config.id || 'default', 'default');
+  const path = `${TAHFIDZ_CONFIGS_COLLECTION}/${safeId}`;
   try {
-    await setDoc(doc(db, TAHFIDZ_CONFIGS_COLLECTION, config.id), stripUndefined(config));
+    await setDoc(
+      doc(db, TAHFIDZ_CONFIGS_COLLECTION, safeId),
+      stripUndefined({ ...config, id: safeId })
+    );
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+// ==========================================
+// SHARED SCHOOL ASSETS (TTD & STEMPEL)
+// ==========================================
+export function subscribeCloudSchoolAssets(
+  callback: (assets: SharedSchoolAssets | null) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const docRef = doc(db, SCHOOL_ASSETS_COLLECTION, 'default');
+  return onSnapshot(
+    docRef,
+    (snap) => {
+      if (snap.exists()) {
+        callback({ ...(snap.data() as SharedSchoolAssets), id: snap.id });
+      } else {
+        callback(null);
+      }
+    },
+    (err) => {
+      console.warn('[Firestore] SchoolAssets subscription notice:', err.message);
+      onError?.(err);
+    }
+  );
+}
+
+export async function saveCloudSchoolAssets(
+  patch: Partial<Omit<SharedSchoolAssets, 'id'>>
+): Promise<void> {
+  const path = `${SCHOOL_ASSETS_COLLECTION}/default`;
+  try {
+    const docRef = doc(db, SCHOOL_ASSETS_COLLECTION, 'default');
+    const existing = await getDoc(docRef);
+    const prev = existing.exists() ? (existing.data() as SharedSchoolAssets) : { id: 'default', updatedAt: 0 };
+    const next: SharedSchoolAssets = {
+      ...prev,
+      ...patch,
+      id: 'default',
+      updatedAt: patch.updatedAt || Date.now(),
+    };
+    if (patch.customStampUrl === undefined && 'customStampUrl' in patch) {
+      delete next.customStampUrl;
+    }
+    if (patch.customSignatureUrl === undefined && 'customSignatureUrl' in patch) {
+      delete next.customSignatureUrl;
+    }
+    if (patch.customGuruSignatureUrl === undefined && 'customGuruSignatureUrl' in patch) {
+      delete next.customGuruSignatureUrl;
+    }
+    await setDoc(docRef, stripUndefined(next));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+// ==========================================
+// OFFICIAL LETTERS (PERSURATAN)
+// ==========================================
+export function subscribeCloudLetters(
+  callback: (letters: SchoolLetter[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const q = query(collection(db, SCHOOL_LETTERS_COLLECTION), limit(250));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: SchoolLetter[] = [];
+      snap.forEach((d) => {
+        items.push({ ...(d.data() as SchoolLetter), id: d.id });
+      });
+      items.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      callback(items);
+    },
+    (err) => {
+      console.warn('[Firestore] Letters subscription notice:', err.message);
+      onError?.(err);
+    }
+  );
+}
+
+export async function saveCloudLetter(letter: SchoolLetter): Promise<void> {
+  const safeId = sanitizeFirestoreDocId(letter.id, `letter-${Date.now()}`);
+  const path = `${SCHOOL_LETTERS_COLLECTION}/${safeId}`;
+  try {
+    await setDoc(
+      doc(db, SCHOOL_LETTERS_COLLECTION, safeId),
+      stripUndefined({ ...letter, id: safeId })
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function batchSaveCloudLetters(letters: SchoolLetter[]): Promise<void> {
+  if (letters.length === 0) return;
+  try {
+    const batch = writeBatch(db);
+    letters.forEach((letter) => {
+      const safeId = sanitizeFirestoreDocId(letter.id, `letter-${Date.now()}`);
+      batch.set(
+        doc(db, SCHOOL_LETTERS_COLLECTION, safeId),
+        stripUndefined({ ...letter, id: safeId })
+      );
+    });
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, SCHOOL_LETTERS_COLLECTION);
+  }
+}
+
+export async function deleteCloudLetter(letterId: string): Promise<void> {
+  const safeId = sanitizeFirestoreDocId(letterId);
+  const path = `${SCHOOL_LETTERS_COLLECTION}/${safeId}`;
+  try {
+    await deleteDoc(doc(db, SCHOOL_LETTERS_COLLECTION, safeId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+// ==========================================
+// DIGITAL RECEIPTS & INVOICES (STRUK & NOTA)
+// ==========================================
+export function subscribeCloudStruks(
+  callback: (items: StrukReceipt[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const q = query(collection(db, STRUK_RECEIPTS_COLLECTION), limit(300));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: StrukReceipt[] = [];
+      snap.forEach((d) => items.push({ ...(d.data() as StrukReceipt), id: d.id }));
+      items.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      callback(items);
+    },
+    (err) => {
+      console.warn('[Firestore] Struks subscription notice:', err.message);
+      onError?.(err);
+    }
+  );
+}
+
+export async function saveCloudStruk(struk: StrukReceipt): Promise<void> {
+  const safeId = sanitizeFirestoreDocId(struk.id, `struk-${Date.now()}`);
+  const path = `${STRUK_RECEIPTS_COLLECTION}/${safeId}`;
+  try {
+    await setDoc(
+      doc(db, STRUK_RECEIPTS_COLLECTION, safeId),
+      stripUndefined({ ...struk, id: safeId })
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function batchSaveCloudStruks(items: StrukReceipt[]): Promise<void> {
+  if (items.length === 0) return;
+  try {
+    const batch = writeBatch(db);
+    items.forEach((item) => {
+      const safeId = sanitizeFirestoreDocId(item.id, `struk-${Date.now()}`);
+      batch.set(
+        doc(db, STRUK_RECEIPTS_COLLECTION, safeId),
+        stripUndefined({ ...item, id: safeId })
+      );
+    });
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, STRUK_RECEIPTS_COLLECTION);
+  }
+}
+
+export async function deleteCloudStruk(id: string): Promise<void> {
+  const safeId = sanitizeFirestoreDocId(id);
+  const path = `${STRUK_RECEIPTS_COLLECTION}/${safeId}`;
+  try {
+    await deleteDoc(doc(db, STRUK_RECEIPTS_COLLECTION, safeId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeCloudNotas(
+  callback: (items: NotaDocument[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const q = query(collection(db, NOTA_DOCUMENTS_COLLECTION), limit(300));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: NotaDocument[] = [];
+      snap.forEach((d) => items.push({ ...(d.data() as NotaDocument), id: d.id }));
+      items.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      callback(items);
+    },
+    (err) => {
+      console.warn('[Firestore] Notas subscription notice:', err.message);
+      onError?.(err);
+    }
+  );
+}
+
+export async function saveCloudNota(nota: NotaDocument): Promise<void> {
+  const safeId = sanitizeFirestoreDocId(nota.id, `nota-${Date.now()}`);
+  const path = `${NOTA_DOCUMENTS_COLLECTION}/${safeId}`;
+  try {
+    await setDoc(
+      doc(db, NOTA_DOCUMENTS_COLLECTION, safeId),
+      stripUndefined({ ...nota, id: safeId })
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function batchSaveCloudNotas(items: NotaDocument[]): Promise<void> {
+  if (items.length === 0) return;
+  try {
+    const batch = writeBatch(db);
+    items.forEach((item) => {
+      const safeId = sanitizeFirestoreDocId(item.id, `nota-${Date.now()}`);
+      batch.set(
+        doc(db, NOTA_DOCUMENTS_COLLECTION, safeId),
+        stripUndefined({ ...item, id: safeId })
+      );
+    });
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, NOTA_DOCUMENTS_COLLECTION);
+  }
+}
+
+export async function deleteCloudNota(id: string): Promise<void> {
+  const safeId = sanitizeFirestoreDocId(id);
+  const path = `${NOTA_DOCUMENTS_COLLECTION}/${safeId}`;
+  try {
+    await deleteDoc(doc(db, NOTA_DOCUMENTS_COLLECTION, safeId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+// ==========================================
+// ACHIEVEMENTS (PRESTASI MADRASAH)
+// ==========================================
+export function subscribeCloudAchievements(
+  callback: (items: SchoolAchievement[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const q = query(collection(db, ACHIEVEMENTS_COLLECTION), limit(300));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: SchoolAchievement[] = [];
+      snap.forEach((d) => items.push({ ...(d.data() as SchoolAchievement), id: d.id }));
+      callback(items);
+    },
+    (err) => {
+      console.warn('[Firestore] Achievements subscription notice:', err.message);
+      onError?.(err);
+    }
+  );
+}
+
+export async function saveCloudAchievement(item: SchoolAchievement): Promise<void> {
+  const safeId = sanitizeFirestoreDocId(item.id, `ach-${Date.now()}`);
+  const path = `${ACHIEVEMENTS_COLLECTION}/${safeId}`;
+  try {
+    await setDoc(
+      doc(db, ACHIEVEMENTS_COLLECTION, safeId),
+      stripUndefined({ ...item, id: safeId })
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function batchSaveCloudAchievements(items: SchoolAchievement[]): Promise<void> {
+  if (items.length === 0) return;
+  try {
+    const batch = writeBatch(db);
+    items.forEach((item) => {
+      const safeId = sanitizeFirestoreDocId(item.id, `ach-${Date.now()}`);
+      batch.set(
+        doc(db, ACHIEVEMENTS_COLLECTION, safeId),
+        stripUndefined({ ...item, id: safeId })
+      );
+    });
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, ACHIEVEMENTS_COLLECTION);
+  }
+}
+
+export async function deleteCloudAchievement(id: string): Promise<void> {
+  const safeId = sanitizeFirestoreDocId(id);
+  const path = `${ACHIEVEMENTS_COLLECTION}/${safeId}`;
+  try {
+    await deleteDoc(doc(db, ACHIEVEMENTS_COLLECTION, safeId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+// ==========================================
+// EDM & PKKM DOCUMENTS
+// ==========================================
+export function subscribeCloudEdmDocuments(
+  callback: (docsMap: Record<string, EdmDocument>) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const q = query(collection(db, EDM_DOCUMENTS_COLLECTION), limit(50));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const map: Record<string, EdmDocument> = {};
+      snap.forEach((d) => {
+        const data = { ...(d.data() as EdmDocument), id: d.id };
+        if (data.academicYear) {
+          map[data.academicYear] = data;
+        }
+      });
+      callback(map);
+    },
+    (err) => {
+      console.warn('[Firestore] EDM subscription notice:', err.message);
+      onError?.(err);
+    }
+  );
+}
+
+export async function saveCloudEdmDocument(edmDoc: EdmDocument): Promise<void> {
+  const safeId = sanitizeFirestoreDocId(
+    edmDoc.id || `edm-${edmDoc.academicYear}`,
+    `edm-${Date.now()}`
+  );
+  const path = `${EDM_DOCUMENTS_COLLECTION}/${safeId}`;
+  try {
+    await setDoc(
+      doc(db, EDM_DOCUMENTS_COLLECTION, safeId),
+      stripUndefined({ ...edmDoc, id: safeId })
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeCloudPkkmDocuments(
+  callback: (docsMap: Record<string, PkkmDocument>) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const q = query(collection(db, PKKM_DOCUMENTS_COLLECTION), limit(50));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const map: Record<string, PkkmDocument> = {};
+      snap.forEach((d) => {
+        const data = { ...(d.data() as PkkmDocument), id: d.id };
+        if (data.academicYear) {
+          map[data.academicYear] = data;
+        }
+      });
+      callback(map);
+    },
+    (err) => {
+      console.warn('[Firestore] PKKM subscription notice:', err.message);
+      onError?.(err);
+    }
+  );
+}
+
+export async function saveCloudPkkmDocument(pkkmDoc: PkkmDocument): Promise<void> {
+  const safeId = sanitizeFirestoreDocId(
+    pkkmDoc.id || `pkkm-${pkkmDoc.academicYear}`,
+    `pkkm-${Date.now()}`
+  );
+  const path = `${PKKM_DOCUMENTS_COLLECTION}/${safeId}`;
+  try {
+    await setDoc(
+      doc(db, PKKM_DOCUMENTS_COLLECTION, safeId),
+      stripUndefined({ ...pkkmDoc, id: safeId })
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+// ==========================================
+// ROMBEL LESSON SCHEDULES
+// ==========================================
+export function subscribeCloudRombelSchedules(
+  callback: (records: RombelScheduleRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const q = query(collection(db, ROMBEL_SCHEDULES_COLLECTION), limit(100));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: RombelScheduleRecord[] = [];
+      snap.forEach((d) => items.push({ ...(d.data() as RombelScheduleRecord), id: d.id }));
+      callback(items);
+    },
+    (err) => {
+      console.warn('[Firestore] RombelSchedules subscription notice:', err.message);
+      onError?.(err);
+    }
+  );
+}
+
+export async function saveCloudRombelSchedule(record: RombelScheduleRecord): Promise<void> {
+  const safeId = sanitizeFirestoreDocId(record.classId || record.id, `sch-${Date.now()}`);
+  const path = `${ROMBEL_SCHEDULES_COLLECTION}/${safeId}`;
+  try {
+    await setDoc(
+      doc(db, ROMBEL_SCHEDULES_COLLECTION, safeId),
+      stripUndefined({ ...record, id: safeId })
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function batchSaveCloudRombelSchedules(
+  records: RombelScheduleRecord[]
+): Promise<void> {
+  if (records.length === 0) return;
+  try {
+    const batch = writeBatch(db);
+    records.forEach((record) => {
+      const safeId = sanitizeFirestoreDocId(record.classId || record.id, `sch-${Date.now()}`);
+      batch.set(
+        doc(db, ROMBEL_SCHEDULES_COLLECTION, safeId),
+        stripUndefined({ ...record, id: safeId })
+      );
+    });
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, ROMBEL_SCHEDULES_COLLECTION);
   }
 }
 

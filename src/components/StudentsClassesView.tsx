@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import {
   Users,
   Plus,
@@ -40,6 +40,11 @@ import {
 } from '../utils/excelUtils';
 import { convertGoogleDriveUrl, getAvatarFallback, getStudentPhotoSrc, isGoogleDriveUrl } from '../utils/googleDriveUtils';
 import { buildOfficialKopHtml, printHtmlDocument } from '../utils/printUtils';
+import {
+  batchSaveCloudRombelSchedules,
+  saveCloudRombelSchedule,
+  subscribeCloudRombelSchedules,
+} from '../services/firestoreService';
 import {
   ClassScheduleModal,
   getScheduleForClass,
@@ -141,11 +146,57 @@ export const StudentsClassesView: React.FC = () => {
     homeroomTeacherId: '',
   });
 
-  // Rombel Lesson Schedules State
+  // Rombel Lesson Schedules State (Cloud + LocalStorage)
   const [schedulesMap, setSchedulesMap] = useState<Record<string, LessonScheduleEntry[]>>(() =>
     loadRombelSchedules()
   );
   const [scheduleTargetClass, setScheduleTargetClass] = useState<ClassRoom | null>(null);
+  const schedulesMapRef = useRef<Record<string, LessonScheduleEntry[]>>(schedulesMap);
+  schedulesMapRef.current = schedulesMap;
+  const hasSyncedInitialSchedulesRef = useRef(false);
+
+  useEffect(() => {
+    const unsub = subscribeCloudRombelSchedules((cloudRecords) => {
+      if (!hasSyncedInitialSchedulesRef.current) {
+        hasSyncedInitialSchedulesRef.current = true;
+        if (cloudRecords.length === 0) {
+          const localKeys = Object.keys(schedulesMapRef.current);
+          if (localKeys.length > 0) {
+            const batchPayload = localKeys.map((key) => {
+              const entries = schedulesMapRef.current[key] || [];
+              const matchedCls = classes.find((c) => c.id === key || c.name === key);
+              return {
+                id: matchedCls?.id || key,
+                classId: matchedCls?.id || key,
+                className: matchedCls?.name || key,
+                entries,
+                updatedAt: Date.now(),
+              };
+            });
+            batchSaveCloudRombelSchedules(batchPayload).catch(() => {});
+          }
+          return;
+        }
+      }
+
+      if (cloudRecords.length > 0) {
+        setSchedulesMap((prev) => {
+          const next = { ...prev };
+          cloudRecords.forEach((rec) => {
+            if (Array.isArray(rec.entries)) {
+              next[rec.classId] = rec.entries;
+              if (rec.className) {
+                next[rec.className] = rec.entries;
+              }
+            }
+          });
+          saveRombelSchedules(next);
+          return next;
+        });
+      }
+    });
+    return () => unsub();
+  }, [classes]);
 
   const handleUpdateClassSchedule = (
     classRoom: ClassRoom,
@@ -159,6 +210,13 @@ export const StudentsClassesView: React.FC = () => {
       saveRombelSchedules(updated);
       return updated;
     });
+    saveCloudRombelSchedule({
+      id: classRoom.id,
+      classId: classRoom.id,
+      className: classRoom.name,
+      entries: nextEntries,
+      updatedAt: Date.now(),
+    }).catch((err) => console.warn('[Schedules] Cloud save warning:', err));
   };
 
   const handleOpenScheduleForFilter = () => {

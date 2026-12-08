@@ -43,8 +43,10 @@ import {
   showWarningAlert,
 } from '../utils/alerts';
 import {
+  batchSaveCloudAchievements,
   batchSaveCloudExamSchedules,
   batchSaveCloudStudents,
+  deleteCloudAchievement,
   deleteCloudAttendance,
   deleteCloudClass,
   deleteCloudExamSchedule,
@@ -55,21 +57,30 @@ import {
   fetchCloudExamConfigs,
   fetchCloudExamInstruments,
   fetchCloudSettings,
+  saveCloudAchievement,
   saveCloudAttendance,
   saveCloudClass,
+  saveCloudEdmDocument,
   saveCloudExamConfig,
   saveCloudExamInstrument,
   saveCloudExamSchedule,
   saveCloudGradeKatrol,
+  saveCloudPkkmDocument,
   saveCloudSettings,
   saveCloudStudent,
   saveCloudTeacher,
   saveCloudUser,
   seedInitialFirestoreData,
+  subscribeCloudAchievements,
   subscribeCloudAttendance,
   subscribeCloudClasses,
+  subscribeCloudEdmDocuments,
+  subscribeCloudExamConfigs,
+  subscribeCloudExamInstruments,
   subscribeCloudExamSchedules,
   subscribeCloudGradeKatrol,
+  subscribeCloudPkkmDocuments,
+  subscribeCloudSettings,
   subscribeCloudStudents,
   subscribeCloudTeachers,
   subscribeCloudUsers,
@@ -534,14 +545,24 @@ const normalizeSchoolName = (name?: string): string => {
   });
 
   // 6.5 Achievements state
+  const hadLocalAchievementsRef = useRef(false);
   const [achievements, setAchievements] = useState<SchoolAchievement[]>(() => {
     try {
       const saved = localStorage.getItem('mi_rowosari_achievements_v1');
-      return saved ? JSON.parse(saved) : initialAchievements;
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          hadLocalAchievementsRef.current = true;
+          return parsed;
+        }
+      }
+      return initialAchievements;
     } catch {
       return initialAchievements;
     }
   });
+  const achievementsRef = useRef<SchoolAchievement[]>(achievements);
+  achievementsRef.current = achievements;
 
   useEffect(() => {
     try {
@@ -552,14 +573,24 @@ const normalizeSchoolName = (name?: string): string => {
   }, [achievements]);
 
   // 6.6 EDM & PKKM state (keyed by academicYear)
+  const hadLocalEdmRef = useRef(false);
   const [edmDocuments, setEdmDocuments] = useState<Record<string, EdmDocument>>(() => {
     try {
       const saved = localStorage.getItem('mi_rowosari_edm_v1');
-      return saved ? JSON.parse(saved) : {};
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object') {
+          hadLocalEdmRef.current = Object.keys(parsed).length > 0;
+          return parsed;
+        }
+      }
+      return {};
     } catch {
       return {};
     }
   });
+  const edmDocumentsRef = useRef<Record<string, EdmDocument>>(edmDocuments);
+  edmDocumentsRef.current = edmDocuments;
 
   useEffect(() => {
     try {
@@ -569,14 +600,24 @@ const normalizeSchoolName = (name?: string): string => {
     }
   }, [edmDocuments]);
 
+  const hadLocalPkkmRef = useRef(false);
   const [pkkmDocuments, setPkkmDocuments] = useState<Record<string, PkkmDocument>>(() => {
     try {
       const saved = localStorage.getItem('mi_rowosari_pkkm_v1');
-      return saved ? JSON.parse(saved) : {};
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object') {
+          hadLocalPkkmRef.current = Object.keys(parsed).length > 0;
+          return parsed;
+        }
+      }
+      return {};
     } catch {
       return {};
     }
   });
+  const pkkmDocumentsRef = useRef<Record<string, PkkmDocument>>(pkkmDocuments);
+  pkkmDocumentsRef.current = pkkmDocuments;
 
   useEffect(() => {
     try {
@@ -868,17 +909,134 @@ const normalizeSchoolName = (name?: string): string => {
           });
           unsubs.push(unsubExamSchedules);
 
+          const unsubSettings = subscribeCloudSettings((cloudSettings) => {
+            setSettings({
+              ...cloudSettings,
+              schoolName: normalizeSchoolName(cloudSettings.schoolName),
+            });
+          });
+          unsubs.push(unsubSettings);
+
+          const unsubExamConfigs = subscribeCloudExamConfigs((cloudConfigs) => {
+            if (cloudConfigs && Object.keys(cloudConfigs).length > 0) {
+              setExamConfigs((prev) => ({ ...prev, ...cloudConfigs }));
+            }
+          });
+          unsubs.push(unsubExamConfigs);
+
+          const unsubExamInstruments = subscribeCloudExamInstruments((cloudInstruments) => {
+            if (cloudInstruments && Object.keys(cloudInstruments).length > 0) {
+              setExamInstruments((prev) => ({
+                ASAS: {
+                  ...prev.ASAS,
+                  ...(cloudInstruments.ASAS || {}),
+                  madrasahName: normalizeSchoolName(
+                    cloudInstruments.ASAS?.madrasahName || prev.ASAS.madrasahName
+                  ),
+                },
+                ASAT: {
+                  ...prev.ASAT,
+                  ...(cloudInstruments.ASAT || {}),
+                  madrasahName: normalizeSchoolName(
+                    cloudInstruments.ASAT?.madrasahName || prev.ASAT.madrasahName
+                  ),
+                },
+              }));
+            }
+          });
+          unsubs.push(unsubExamInstruments);
+
           const unsubGradeKatrol = subscribeCloudGradeKatrol(
             (cloudSheets) => {
-              if (cloudSheets && cloudSheets.length > 0) {
-                setGradeKatrolSheets(cloudSheets);
-              }
+              setGradeKatrolSheets(cloudSheets || []);
             },
             (err) => {
               console.warn('[Firestore] Katrol subscription notice:', err.message);
             }
           );
           unsubs.push(unsubGradeKatrol);
+
+          let seededAchievementsOnce = false;
+          const unsubAchievements = subscribeCloudAchievements((cloudItems) => {
+            if (cloudItems.length === 0 && !seededAchievementsOnce) {
+              seededAchievementsOnce = true;
+              const toSeed =
+                hadLocalAchievementsRef.current && achievementsRef.current.length > 0
+                  ? achievementsRef.current
+                  : initialAchievements;
+              if (toSeed.length > 0) {
+                batchSaveCloudAchievements(toSeed).catch((err) => {
+                  console.warn('[Firestore] Achievements initial seed warning:', err);
+                });
+              }
+              return;
+            }
+            seededAchievementsOnce = true;
+            setAchievements(cloudItems);
+          });
+          unsubs.push(unsubAchievements);
+
+          let syncedEdmOnce = false;
+          const unsubEdm = subscribeCloudEdmDocuments((cloudMap) => {
+            if (!syncedEdmOnce && hadLocalEdmRef.current) {
+              syncedEdmOnce = true;
+              Object.keys(edmDocumentsRef.current).forEach((yr) => {
+                const localDoc = edmDocumentsRef.current[yr];
+                const cloudDoc = cloudMap[yr];
+                if (localDoc && (!cloudDoc || (localDoc.updatedAt || 0) > (cloudDoc.updatedAt || 0))) {
+                  saveCloudEdmDocument(localDoc).catch((err) => {
+                    console.warn('[Firestore] EDM initial push warning:', err);
+                  });
+                }
+              });
+            }
+            syncedEdmOnce = true;
+            if (Object.keys(cloudMap).length > 0) {
+              setEdmDocuments((prev) => {
+                const merged = { ...prev };
+                Object.keys(cloudMap).forEach((yr) => {
+                  const cloudDoc = cloudMap[yr];
+                  const existing = merged[yr];
+                  if (cloudDoc && (!existing || (cloudDoc.updatedAt || 0) >= (existing.updatedAt || 0))) {
+                    merged[yr] = cloudDoc;
+                  }
+                });
+                return merged;
+              });
+            }
+          });
+          unsubs.push(unsubEdm);
+
+          let syncedPkkmOnce = false;
+          const unsubPkkm = subscribeCloudPkkmDocuments((cloudMap) => {
+            if (!syncedPkkmOnce && hadLocalPkkmRef.current) {
+              syncedPkkmOnce = true;
+              Object.keys(pkkmDocumentsRef.current).forEach((yr) => {
+                const localDoc = pkkmDocumentsRef.current[yr];
+                const cloudDoc = cloudMap[yr];
+                if (localDoc && (!cloudDoc || (localDoc.updatedAt || 0) > (cloudDoc.updatedAt || 0))) {
+                  saveCloudPkkmDocument(localDoc).catch((err) => {
+                    console.warn('[Firestore] PKKM initial push warning:', err);
+                  });
+                }
+              });
+            }
+            syncedPkkmOnce = true;
+            if (Object.keys(cloudMap).length > 0) {
+              setPkkmDocuments((prev) => {
+                const merged = { ...prev };
+                Object.keys(cloudMap).forEach((yr) => {
+                  const cloudDoc = cloudMap[yr];
+                  const existing = merged[yr];
+                  if (cloudDoc && (!existing || (cloudDoc.updatedAt || 0) >= (existing.updatedAt || 0))) {
+                    merged[yr] = cloudDoc;
+                  }
+                });
+                return merged;
+              });
+            }
+          });
+          unsubs.push(unsubPkkm);
         }
       } catch (err) {
         console.warn('[Cloud Sync] Real-time subscription error:', err);
@@ -2276,18 +2434,36 @@ const normalizeSchoolName = (name?: string): string => {
       id: `ach-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
     };
     setAchievements((prev) => [newItem, ...prev]);
-    showSuccessToast(`Prestasi "${newItem.title}" berhasil ditambahkan.`);
+    saveCloudAchievement(newItem)
+      .then(() => {
+        showSuccessToast(`Prestasi "${newItem.title}" berhasil ditambahkan & disinkronkan.`);
+      })
+      .catch(() => {
+        showWarningToast('Prestasi tersimpan lokal; sinkronisasi cloud tertunda.');
+      });
     return newItem;
   }, []);
 
   const updateAchievement = useCallback((updated: SchoolAchievement) => {
     setAchievements((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
-    showSuccessToast(`Data prestasi berhasil diperbarui.`);
+    saveCloudAchievement(updated)
+      .then(() => {
+        showSuccessToast(`Data prestasi berhasil diperbarui & disinkronkan.`);
+      })
+      .catch(() => {
+        showWarningToast('Prestasi tersimpan lokal; sinkronisasi cloud tertunda.');
+      });
   }, []);
 
   const deleteAchievement = useCallback((id: string) => {
     setAchievements((prev) => prev.filter((item) => item.id !== id));
-    showSuccessToast(`Data prestasi berhasil dihapus.`);
+    deleteCloudAchievement(id)
+      .then(() => {
+        showSuccessToast(`Data prestasi berhasil dihapus.`);
+      })
+      .catch(() => {
+        showWarningToast('Data lokal dihapus; penghapusan cloud tertunda.');
+      });
   }, []);
 
   const deleteGradeKatrolSheet = useCallback(async (id: string) => {
@@ -2301,15 +2477,23 @@ const normalizeSchoolName = (name?: string): string => {
   }, []);
 
   // EDM & PKKM Actions
-  const saveEdmDocument = useCallback((doc: EdmDocument, silent = false) => {
-    const updatedDoc: EdmDocument = { ...doc, updatedAt: Date.now() };
+  const saveEdmDocument = useCallback((docItem: EdmDocument, silent = false) => {
+    const updatedDoc: EdmDocument = { ...docItem, updatedAt: Date.now() };
     setEdmDocuments((prev) => ({
       ...prev,
-      [doc.academicYear]: updatedDoc,
+      [docItem.academicYear]: updatedDoc,
     }));
-    if (!silent) {
-      showSuccessToast(`Data EDM Tahun Ajaran ${doc.academicYear} berhasil disimpan.`);
-    }
+    saveCloudEdmDocument(updatedDoc)
+      .then(() => {
+        if (!silent) {
+          showSuccessToast(`Data EDM Tahun Ajaran ${docItem.academicYear} berhasil disimpan ke Cloud.`);
+        }
+      })
+      .catch(() => {
+        if (!silent) {
+          showWarningToast('Data EDM tersimpan lokal; sinkronisasi cloud tertunda.');
+        }
+      });
   }, []);
 
   const resetEdmDocument = useCallback(
@@ -2323,6 +2507,9 @@ const normalizeSchoolName = (name?: string): string => {
         ...prev,
         [academicYear]: fresh,
       }));
+      saveCloudEdmDocument(fresh).catch((err) => {
+        console.warn('[Firestore] EDM reset push warning:', err);
+      });
       showSuccessToast(`Instrumen EDM Tahun Ajaran ${academicYear} dikembalikan ke standar awal.`);
       return fresh;
     },
@@ -2354,21 +2541,32 @@ const normalizeSchoolName = (name?: string): string => {
         ...prev,
         [targetYear]: cloned,
       }));
+      saveCloudEdmDocument(cloned).catch((err) => {
+        console.warn('[Firestore] EDM copy push warning:', err);
+      });
       showSuccessToast(`Data EDM berhasil disalin dari TA ${sourceYear} ke TA ${targetYear}.`);
       return true;
     },
     [edmDocuments]
   );
 
-  const savePkkmDocument = useCallback((doc: PkkmDocument, silent = false) => {
-    const updatedDoc: PkkmDocument = { ...doc, updatedAt: Date.now() };
+  const savePkkmDocument = useCallback((docItem: PkkmDocument, silent = false) => {
+    const updatedDoc: PkkmDocument = { ...docItem, updatedAt: Date.now() };
     setPkkmDocuments((prev) => ({
       ...prev,
-      [doc.academicYear]: updatedDoc,
+      [docItem.academicYear]: updatedDoc,
     }));
-    if (!silent) {
-      showSuccessToast(`Data PKKM Tahun Ajaran ${doc.academicYear} berhasil disimpan.`);
-    }
+    saveCloudPkkmDocument(updatedDoc)
+      .then(() => {
+        if (!silent) {
+          showSuccessToast(`Data PKKM Tahun Ajaran ${docItem.academicYear} berhasil disimpan ke Cloud.`);
+        }
+      })
+      .catch(() => {
+        if (!silent) {
+          showWarningToast('Data PKKM tersimpan lokal; sinkronisasi cloud tertunda.');
+        }
+      });
   }, []);
 
   const resetPkkmDocument = useCallback(
@@ -2382,6 +2580,9 @@ const normalizeSchoolName = (name?: string): string => {
         ...prev,
         [academicYear]: fresh,
       }));
+      saveCloudPkkmDocument(fresh).catch((err) => {
+        console.warn('[Firestore] PKKM reset push warning:', err);
+      });
       showSuccessToast(`Instrumen PKKM Tahun Ajaran ${academicYear} dikembalikan ke standar awal.`);
       return fresh;
     },
@@ -2413,6 +2614,9 @@ const normalizeSchoolName = (name?: string): string => {
         ...prev,
         [targetYear]: cloned,
       }));
+      saveCloudPkkmDocument(cloned).catch((err) => {
+        console.warn('[Firestore] PKKM copy push warning:', err);
+      });
       showSuccessToast(`Data PKKM berhasil disalin dari TA ${sourceYear} ke TA ${targetYear}.`);
       return true;
     },

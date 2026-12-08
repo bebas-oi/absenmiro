@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Receipt,
   FileText,
@@ -22,6 +22,16 @@ import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
 import { useApp } from '../context/AppContext';
 import { NotaDocument, NotaLineItem, StrukReceipt, StrukType } from '../types';
+import {
+  batchSaveCloudNotas,
+  batchSaveCloudStruks,
+  deleteCloudNota,
+  deleteCloudStruk,
+  saveCloudNota,
+  saveCloudStruk,
+  subscribeCloudNotas,
+  subscribeCloudStruks,
+} from '../services/firestoreService';
 import { showConfirmDialog, showSuccessToast } from '../utils/alerts';
 import { printHtmlDocument } from '../utils/printUtils';
 
@@ -387,13 +397,19 @@ export const ReceiptsView: React.FC = () => {
   const [activeSubTab, setActiveSubTab] = useState<'struk' | 'nota'>('struk');
   const [searchQuery, setSearchQuery] = useState('');
 
+  const hadLocalStrukRef = useRef(false);
+  const hadLocalNotaRef = useRef(false);
+
   // Load Struk list
   const [strukList, setStrukList] = useState<StrukReceipt[]>(() => {
     try {
       const saved = localStorage.getItem(STRUK_STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          hadLocalStrukRef.current = true;
+          return parsed;
+        }
       }
     } catch {
       // ignore
@@ -411,7 +427,10 @@ export const ReceiptsView: React.FC = () => {
       const saved = localStorage.getItem(NOTA_STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          hadLocalNotaRef.current = true;
+          return parsed;
+        }
       }
     } catch {
       // ignore
@@ -421,6 +440,122 @@ export const ReceiptsView: React.FC = () => {
       createNotaFromTemplate('konsumsi', activeAcademicYear, schoolName),
     ];
   });
+
+  const strukListRef = useRef<StrukReceipt[]>(strukList);
+  strukListRef.current = strukList;
+  const notaListRef = useRef<NotaDocument[]>(notaList);
+  notaListRef.current = notaList;
+  const strukSaveTimersRef = useRef<Record<string, number>>({});
+  const notaSaveTimersRef = useRef<Record<string, number>>({});
+  const hasHandledInitialCloudStruksRef = useRef(false);
+  const hasHandledInitialCloudNotasRef = useRef(false);
+
+  const scheduleSaveStruk = (struk: StrukReceipt) => {
+    const prevTimer = strukSaveTimersRef.current[struk.id];
+    if (prevTimer) window.clearTimeout(prevTimer);
+    strukSaveTimersRef.current[struk.id] = window.setTimeout(() => {
+      delete strukSaveTimersRef.current[struk.id];
+      saveCloudStruk(struk).catch((err) => console.warn('[Receipts] Struk cloud save warning:', err));
+    }, 450);
+  };
+
+  const scheduleSaveNota = (nota: NotaDocument) => {
+    const prevTimer = notaSaveTimersRef.current[nota.id];
+    if (prevTimer) window.clearTimeout(prevTimer);
+    notaSaveTimersRef.current[nota.id] = window.setTimeout(() => {
+      delete notaSaveTimersRef.current[nota.id];
+      saveCloudNota(nota).catch((err) => console.warn('[Receipts] Nota cloud save warning:', err));
+    }, 450);
+  };
+
+  useEffect(() => {
+    const unsubStruks = subscribeCloudStruks((cloudStruks) => {
+      const isInitial = !hasHandledInitialCloudStruksRef.current;
+      hasHandledInitialCloudStruksRef.current = true;
+
+      if (cloudStruks.length === 0) {
+        if (isInitial && hadLocalStrukRef.current && strukListRef.current.length > 0) {
+          batchSaveCloudStruks(strukListRef.current).catch((err) =>
+            console.warn('[Receipts] Initial struk seed warning:', err)
+          );
+        }
+        return;
+      }
+
+      if (isInitial && hadLocalStrukRef.current) {
+        const cloudMap = new Map(cloudStruks.map((c) => [c.id, c]));
+        const unsynced = strukListRef.current.filter((ls) => {
+          const cs = cloudMap.get(ls.id);
+          return !cs || (ls.updatedAt || 0) > (cs.updatedAt || 0);
+        });
+        if (unsynced.length > 0) {
+          batchSaveCloudStruks(unsynced).catch((err) =>
+            console.warn('[Receipts] Push unsynced struk warning:', err)
+          );
+        }
+      }
+
+      setStrukList((prev) => {
+        const prevMap = new Map<string, StrukReceipt>(prev.map((p) => [p.id, p]));
+        return cloudStruks.map((cs) => {
+          const local = prevMap.get(cs.id);
+          if (local && strukSaveTimersRef.current[cs.id] && (local.updatedAt || 0) > (cs.updatedAt || 0)) {
+            return local;
+          }
+          return cs;
+        });
+      });
+    });
+
+    const unsubNotas = subscribeCloudNotas((cloudNotas) => {
+      const isInitial = !hasHandledInitialCloudNotasRef.current;
+      hasHandledInitialCloudNotasRef.current = true;
+
+      if (cloudNotas.length === 0) {
+        if (isInitial && hadLocalNotaRef.current && notaListRef.current.length > 0) {
+          batchSaveCloudNotas(notaListRef.current).catch((err) =>
+            console.warn('[Receipts] Initial nota seed warning:', err)
+          );
+        }
+        return;
+      }
+
+      if (isInitial && hadLocalNotaRef.current) {
+        const cloudMap = new Map<string, NotaDocument>(cloudNotas.map((c) => [c.id, c]));
+        const unsynced = notaListRef.current.filter((ln) => {
+          const cn = cloudMap.get(ln.id);
+          return !cn || (ln.updatedAt || 0) > (cn.updatedAt || 0);
+        });
+        if (unsynced.length > 0) {
+          batchSaveCloudNotas(unsynced).catch((err) =>
+            console.warn('[Receipts] Push unsynced nota warning:', err)
+          );
+        }
+      }
+
+      setNotaList((prev) => {
+        const prevMap = new Map<string, NotaDocument>(prev.map((p) => [p.id, p]));
+        return cloudNotas.map((cn) => {
+          const local = prevMap.get(cn.id);
+          if (local && notaSaveTimersRef.current[cn.id] && (local.updatedAt || 0) > (cn.updatedAt || 0)) {
+            return local;
+          }
+          return cn;
+        });
+      });
+    });
+
+    return () => {
+      unsubStruks();
+      unsubNotas();
+      Object.keys(strukSaveTimersRef.current).forEach((id) => {
+        window.clearTimeout(strukSaveTimersRef.current[id]);
+      });
+      Object.keys(notaSaveTimersRef.current).forEach((id) => {
+        window.clearTimeout(notaSaveTimersRef.current[id]);
+      });
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -438,22 +573,24 @@ export const ReceiptsView: React.FC = () => {
     }
   }, [notaList]);
 
-  // Seed active academic year automatically if user switches to a year with zero items
+  // Seed active academic year automatically if user switches to a year with zero items (only after initial cloud check)
   useEffect(() => {
+    if (!hasHandledInitialCloudStruksRef.current) return;
     const hasYearStruk = strukList.some((s) => s.academicYear === activeAcademicYear);
     if (!hasYearStruk) {
-      setStrukList((prev) => [
+      const defaults = [
         createStrukFromTemplate('pulsa', activeAcademicYear, schoolName),
         createStrukFromTemplate('internet', activeAcademicYear, schoolName),
-        ...prev,
-      ]);
+      ];
+      setStrukList((prev) => [...defaults, ...prev]);
+      batchSaveCloudStruks(defaults).catch(() => {});
     }
+    if (!hasHandledInitialCloudNotasRef.current) return;
     const hasYearNota = notaList.some((n) => n.academicYear === activeAcademicYear);
     if (!hasYearNota) {
-      setNotaList((prev) => [
-        createNotaFromTemplate('atk', activeAcademicYear, schoolName),
-        ...prev,
-      ]);
+      const defNota = createNotaFromTemplate('atk', activeAcademicYear, schoolName);
+      setNotaList((prev) => [defNota, ...prev]);
+      saveCloudNota(defNota).catch(() => {});
     }
   }, [activeAcademicYear, schoolName]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -519,6 +656,7 @@ export const ReceiptsView: React.FC = () => {
     const created = createStrukFromTemplate(type, activeAcademicYear, schoolName);
     setStrukList((prev) => [created, ...prev]);
     setSelectedStrukId(created.id);
+    saveCloudStruk(created).catch(() => {});
     showSuccessToast(`Template ${created.transactionTitle} ditambahkan.`);
   };
 
@@ -531,6 +669,7 @@ export const ReceiptsView: React.FC = () => {
     };
     setStrukList((prev) => [copy, ...prev]);
     setSelectedStrukId(copy.id);
+    saveCloudStruk(copy).catch(() => {});
     showSuccessToast('Struk berhasil diduplikasi.');
   };
 
@@ -538,6 +677,7 @@ export const ReceiptsView: React.FC = () => {
     const ok = await showConfirmDialog('Hapus Struk?', 'Struk yang dipilih akan dihapus permanen.');
     if (!ok) return;
     setStrukList((prev) => prev.filter((s) => s.id !== id));
+    deleteCloudStruk(id).catch(() => {});
     showSuccessToast('Struk berhasil dihapus.');
   };
 
@@ -546,9 +686,15 @@ export const ReceiptsView: React.FC = () => {
     field: K,
     value: StrukReceipt[K]
   ) => {
+    let updatedTarget: StrukReceipt | null = null;
     setStrukList((prev) =>
-      prev.map((s) => (s.id === id ? { ...s, [field]: value, updatedAt: Date.now() } : s))
+      prev.map((s) => {
+        if (s.id !== id) return s;
+        updatedTarget = { ...s, [field]: value, updatedAt: Date.now() };
+        return updatedTarget;
+      })
     );
+    if (updatedTarget) scheduleSaveStruk(updatedTarget);
   };
 
   const buildStrukHtml = (struk: StrukReceipt) => {
@@ -914,6 +1060,7 @@ export const ReceiptsView: React.FC = () => {
     const created = createNotaFromTemplate(preset, activeAcademicYear, schoolName);
     setNotaList((prev) => [created, ...prev]);
     setSelectedNotaId(created.id);
+    saveCloudNota(created).catch(() => {});
     showSuccessToast(`Nota baru (${created.storeName}) ditambahkan.`);
   };
 
@@ -927,6 +1074,7 @@ export const ReceiptsView: React.FC = () => {
     };
     setNotaList((prev) => [copy, ...prev]);
     setSelectedNotaId(copy.id);
+    saveCloudNota(copy).catch(() => {});
     showSuccessToast('Nota berhasil diduplikasi.');
   };
 
@@ -934,6 +1082,7 @@ export const ReceiptsView: React.FC = () => {
     const ok = await showConfirmDialog('Hapus Nota?', 'Nota pembelian yang dipilih akan dihapus permanen.');
     if (!ok) return;
     setNotaList((prev) => prev.filter((n) => n.id !== id));
+    deleteCloudNota(id).catch(() => {});
     showSuccessToast('Nota berhasil dihapus.');
   };
 
@@ -942,9 +1091,15 @@ export const ReceiptsView: React.FC = () => {
     field: K,
     value: NotaDocument[K]
   ) => {
+    let updatedTarget: NotaDocument | null = null;
     setNotaList((prev) =>
-      prev.map((n) => (n.id === id ? { ...n, [field]: value, updatedAt: Date.now() } : n))
+      prev.map((n) => {
+        if (n.id !== id) return n;
+        updatedTarget = { ...n, [field]: value, updatedAt: Date.now() };
+        return updatedTarget;
+      })
     );
+    if (updatedTarget) scheduleSaveNota(updatedTarget);
   };
 
   const updateNotaItem = (
@@ -953,23 +1108,27 @@ export const ReceiptsView: React.FC = () => {
     field: keyof NotaLineItem,
     value: string | number
   ) => {
+    let updatedTarget: NotaDocument | null = null;
     setNotaList((prev) =>
       prev.map((n) => {
         if (n.id !== notaId) return n;
-        return {
+        updatedTarget = {
           ...n,
           items: n.items.map((it) => (it.id === itemId ? { ...it, [field]: value } : it)),
           updatedAt: Date.now(),
         };
+        return updatedTarget;
       })
     );
+    if (updatedTarget) scheduleSaveNota(updatedTarget);
   };
 
   const addNotaItemRow = (notaId: string) => {
+    let updatedTarget: NotaDocument | null = null;
     setNotaList((prev) =>
       prev.map((n) => {
         if (n.id !== notaId) return n;
-        return {
+        updatedTarget = {
           ...n,
           items: [
             ...n.items,
@@ -983,22 +1142,27 @@ export const ReceiptsView: React.FC = () => {
           ],
           updatedAt: Date.now(),
         };
+        return updatedTarget;
       })
     );
+    if (updatedTarget) scheduleSaveNota(updatedTarget);
   };
 
   const removeNotaItemRow = (notaId: string, itemId: string) => {
+    let updatedTarget: NotaDocument | null = null;
     setNotaList((prev) =>
       prev.map((n) => {
         if (n.id !== notaId) return n;
         if (n.items.length <= 1) return n;
-        return {
+        updatedTarget = {
           ...n,
           items: n.items.filter((it) => it.id !== itemId),
           updatedAt: Date.now(),
         };
+        return updatedTarget;
       })
     );
+    if (updatedTarget) scheduleSaveNota(updatedTarget);
   };
 
   const computeNotaTotals = (nota: NotaDocument) => {

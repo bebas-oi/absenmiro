@@ -35,11 +35,17 @@ import {
 } from '../types';
 import {
   batchSaveCloudTahfidzRecords,
+  saveCloudSchoolAssets,
   saveCloudTahfidzConfig,
   saveCloudTahfidzRecord,
+  subscribeCloudSchoolAssets,
   subscribeCloudTahfidzConfig,
   subscribeCloudTahfidzRecords,
 } from '../services/firestoreService';
+import {
+  compressDataUrlForCloud,
+  compressStampOrSignatureFile,
+} from '../utils/imageCompression';
 import { buildOfficialKopHtml, printHtmlDocument } from '../utils/printUtils';
 import { showConfirmDialog, showSuccessToast, showWarningToast } from '../utils/alerts';
 
@@ -256,7 +262,7 @@ function createDefaultConfig(activeAcademicYear: string): TahfidzConfig {
     guruSignatureScale: DEFAULT_GURU_SIGN_SCALE,
     showWatermark: true,
     surahList: [...DEFAULT_TAHFIDZ_SURAH_LIST],
-    updatedAt: Date.now(),
+    updatedAt: 0,
   };
 }
 
@@ -269,7 +275,9 @@ export const TahfidzReportView: React.FC = () => {
     isGuru,
   } = useApp();
 
-  // Config State (Cloud + LocalStorage) - enforce A4 once if migrating from legacy F4 default
+  const hadLocalSavedConfigRef = useRef(false);
+
+  // Config State (Cloud + LocalStorage) - fresh devices start at updatedAt: 0 so Cloud always wins
   const [config, setConfig] = useState<TahfidzConfig>(() => {
     let migratedA4 = false;
     try {
@@ -282,6 +290,7 @@ export const TahfidzReportView: React.FC = () => {
       if (raw) {
         const parsed = JSON.parse(raw) as TahfidzConfig;
         if (parsed && Array.isArray(parsed.surahList) && parsed.surahList.length > 0) {
+          hadLocalSavedConfigRef.current = (parsed.updatedAt || 0) > 0;
           if (!migratedA4) {
             try {
               localStorage.setItem(TAHFIDZ_A4_MIGRATED_KEY, '1');
@@ -289,7 +298,7 @@ export const TahfidzReportView: React.FC = () => {
               // ignore
             }
             if (parsed.paperSize !== 'A4') {
-              return { ...parsed, paperSize: 'A4', updatedAt: Date.now() };
+              return { ...parsed, paperSize: 'A4', updatedAt: parsed.updatedAt || 0 };
             }
           }
           return parsed;
@@ -320,20 +329,154 @@ export const TahfidzReportView: React.FC = () => {
     return {};
   });
 
-  // Sync Firestore in real time
+  const configRef = useRef<TahfidzConfig>(config);
+  configRef.current = config;
+  const recordsMapRef = useRef<Record<string, TahfidzStudentRecord>>(recordsMap);
+  recordsMapRef.current = recordsMap;
+  const hasHandledInitialCloudConfigRef = useRef(false);
+  const hasPushedInitialLocalRecordsRef = useRef(false);
+
+  // Sync Firestore in real time across all devices
   useEffect(() => {
-    const unsubConfig = subscribeCloudTahfidzConfig((cloudConfig) => {
-      if (cloudConfig) {
-        setConfig((prev) => {
-          if ((cloudConfig.updatedAt || 0) >= (prev.updatedAt || 0)) {
-            return cloudConfig;
-          }
-          return prev;
+    const normalizeConfigAssets = async (cfg: TahfidzConfig): Promise<TahfidzConfig> => {
+      const next = { ...cfg };
+      if (next.customStampUrl && next.customStampUrl.length > 160000) {
+        next.customStampUrl = await compressDataUrlForCloud(next.customStampUrl, {
+          maxDim: 300,
+          maxChars: 155000,
         });
       }
+      if (next.customSignatureUrl && next.customSignatureUrl.length > 160000) {
+        next.customSignatureUrl = await compressDataUrlForCloud(next.customSignatureUrl, {
+          maxDim: 300,
+          maxChars: 155000,
+        });
+      }
+      if (next.customGuruSignatureUrl && next.customGuruSignatureUrl.length > 160000) {
+        next.customGuruSignatureUrl = await compressDataUrlForCloud(next.customGuruSignatureUrl, {
+          maxDim: 300,
+          maxChars: 155000,
+        });
+      }
+      return next;
+    };
+
+    const unsubConfig = subscribeCloudTahfidzConfig((cloudConfig) => {
+      const localCurrent = configRef.current;
+      const isInitial = !hasHandledInitialCloudConfigRef.current;
+      hasHandledInitialCloudConfigRef.current = true;
+
+      if (!cloudConfig) {
+        // First time cloud doc is empty: if this device already had saved uploads/settings locally, push to cloud
+        const hasLocalData =
+          hadLocalSavedConfigRef.current &&
+          (localCurrent.updatedAt > 0 ||
+            Boolean(
+              localCurrent.customStampUrl ||
+                localCurrent.customSignatureUrl ||
+                localCurrent.customGuruSignatureUrl
+            ));
+        if (isInitial && hasLocalData) {
+          const pushStamped = { ...localCurrent, updatedAt: localCurrent.updatedAt || Date.now() };
+          normalizeConfigAssets(pushStamped)
+            .then((safeCfg) => {
+              setConfig(safeCfg);
+              configRef.current = safeCfg;
+              return Promise.all([
+                saveCloudTahfidzConfig(safeCfg),
+                saveCloudSchoolAssets({
+                  customStampUrl: safeCfg.customStampUrl,
+                  customSignatureUrl: safeCfg.customSignatureUrl,
+                  customGuruSignatureUrl: safeCfg.customGuruSignatureUrl,
+                  updatedAt: safeCfg.updatedAt,
+                }),
+              ]);
+            })
+            .catch((err) => {
+              console.warn('[Tahfidz] Initial cloud config push failed:', err);
+            });
+        }
+        return;
+      }
+
+      const localHasCustomImages = Boolean(
+        localCurrent.customStampUrl ||
+          localCurrent.customSignatureUrl ||
+          localCurrent.customGuruSignatureUrl
+      );
+      const localIsNewerUnpushed =
+        isInitial &&
+        hadLocalSavedConfigRef.current &&
+        localHasCustomImages &&
+        (localCurrent.updatedAt || 0) > (cloudConfig.updatedAt || 0);
+
+      if (localIsNewerUnpushed) {
+        normalizeConfigAssets(localCurrent)
+          .then((safeCfg) => {
+            setConfig(safeCfg);
+            configRef.current = safeCfg;
+            return Promise.all([
+              saveCloudTahfidzConfig(safeCfg),
+              saveCloudSchoolAssets({
+                customStampUrl: safeCfg.customStampUrl,
+                customSignatureUrl: safeCfg.customSignatureUrl,
+                customGuruSignatureUrl: safeCfg.customGuruSignatureUrl,
+                updatedAt: safeCfg.updatedAt,
+              }),
+            ]);
+          })
+          .catch((err) => {
+            console.warn('[Tahfidz] Sync local uploads to cloud failed:', err);
+          });
+        return;
+      }
+
+      setConfig((prev) => {
+        if ((cloudConfig.updatedAt || 0) >= (prev.updatedAt || 0) || prev.updatedAt === 0) {
+          return cloudConfig;
+        }
+        return prev;
+      });
+    });
+
+    const unsubAssets = subscribeCloudSchoolAssets((assets) => {
+      if (!assets) return;
+      setConfig((prev) => {
+        const assetsUpdated = assets.updatedAt || 0;
+        const prevUpdated = prev.updatedAt || 0;
+        const shouldFillStamp = !prev.customStampUrl && Boolean(assets.customStampUrl);
+        const shouldFillSign = !prev.customSignatureUrl && Boolean(assets.customSignatureUrl);
+        const shouldFillGuru = !prev.customGuruSignatureUrl && Boolean(assets.customGuruSignatureUrl);
+        if (assetsUpdated > prevUpdated || shouldFillStamp || shouldFillSign || shouldFillGuru) {
+          return {
+            ...prev,
+            customStampUrl: assets.customStampUrl ?? prev.customStampUrl,
+            customSignatureUrl: assets.customSignatureUrl ?? prev.customSignatureUrl,
+            customGuruSignatureUrl: assets.customGuruSignatureUrl ?? prev.customGuruSignatureUrl,
+          };
+        }
+        return prev;
+      });
     });
 
     const unsubRecords = subscribeCloudTahfidzRecords((cloudRecords) => {
+      const cloudMap = new Map<string, TahfidzStudentRecord>();
+      cloudRecords.forEach((r) => cloudMap.set(r.id, r));
+
+      if (!hasPushedInitialLocalRecordsRef.current) {
+        hasPushedInitialLocalRecordsRef.current = true;
+        const localRecs = Object.values(recordsMapRef.current) as TahfidzStudentRecord[];
+        const unsyncedNewer = localRecs.filter((lr) => {
+          const cr = cloudMap.get(lr.id);
+          return !cr || (lr.updatedAt || 0) > (cr.updatedAt || 0);
+        });
+        if (unsyncedNewer.length > 0) {
+          batchSaveCloudTahfidzRecords(unsyncedNewer).catch((err) => {
+            console.warn('[Tahfidz] Failed pushing unsynced local records:', err);
+          });
+        }
+      }
+
       if (cloudRecords.length > 0) {
         setRecordsMap((prev) => {
           const next = { ...prev };
@@ -350,6 +493,7 @@ export const TahfidzReportView: React.FC = () => {
 
     return () => {
       unsubConfig();
+      unsubAssets();
       unsubRecords();
     };
   }, []);
@@ -413,20 +557,22 @@ export const TahfidzReportView: React.FC = () => {
 
   const persistConfig = (nextConfig: TahfidzConfig, showToast = false) => {
     setConfig(nextConfig);
+    configRef.current = nextConfig;
     if (configSaveTimerRef.current) {
       window.clearTimeout(configSaveTimerRef.current);
     }
     configSaveTimerRef.current = window.setTimeout(() => {
       saveCloudTahfidzConfig(nextConfig).catch((err) => {
-        console.warn('[Tahfidz] Cloud config save deferred:', err);
+        console.warn('[Tahfidz] Cloud config save failed:', err);
+        showWarningToast('Gagal menyinkronkan pengaturan ke Cloud. Periksa koneksi internet Anda.');
       });
-    }, 500);
+    }, 450);
     if (showToast) {
-      showSuccessToast('Pengaturan Raport Tahfidz disimpan.');
+      showSuccessToast('Pengaturan Raport Tahfidz disimpan & disinkronkan.');
     }
   };
 
-  const handleUploadStampOrSign = (
+  const handleUploadStampOrSign = async (
     field: 'customStampUrl' | 'customSignatureUrl' | 'customGuruSignatureUrl',
     file?: File
   ) => {
@@ -435,115 +581,113 @@ export const TahfidzReportView: React.FC = () => {
       showWarningToast('Pilih file gambar (PNG, JPG, atau WEBP).');
       return;
     }
-    if (file.size > 5 * 1024 * 1024) {
-      showWarningToast('Ukuran file gambar maksimal 5 MB.');
+    if (file.size > 8 * 1024 * 1024) {
+      showWarningToast('Ukuran file gambar maksimal 8 MB.');
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const isGuruField = field === 'customGuruSignatureUrl';
-        const maxDim = isGuruField ? 300 : 340;
-        const maxAllowedChars = isGuruField ? 255000 : 345000;
-        const pngFallbackThreshold = isGuruField ? 225000 : 320000;
+    try {
+      const dataUrl = await compressStampOrSignatureFile(file, {
+        maxDim: 300,
+        maxChars: 155000,
+      });
 
-        let width = img.naturalWidth || maxDim;
-        let height = img.naturalHeight || maxDim;
-        if (width > maxDim || height > maxDim) {
-          const ratio = Math.min(maxDim / width, maxDim / height);
-          width = Math.max(1, Math.round(width * ratio));
-          height = Math.max(1, Math.round(height * ratio));
-        }
+      const current = configRef.current;
+      const nextStampVisible = field === 'customStampUrl' ? true : (current.showStamp ?? current.showStampAndSign);
+      const nextSignVisible = field === 'customSignatureUrl' ? true : (current.showSignature ?? current.showStampAndSign);
+      const nextGuruSignVisible = field === 'customGuruSignatureUrl' ? true : (current.showGuruSignature ?? true);
+      const now = Date.now();
+      const nextConfig: TahfidzConfig = {
+        ...current,
+        [field]: dataUrl,
+        showStamp: nextStampVisible,
+        showSignature: nextSignVisible,
+        showGuruSignature: nextGuruSignVisible,
+        showStampAndSign: nextStampVisible || nextSignVisible,
+        updatedAt: now,
+      };
 
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          showWarningToast('Gagal memproses gambar di browser.');
-          return;
-        }
-        ctx.clearRect(0, 0, width, height);
-        ctx.drawImage(img, 0, 0, width, height);
+      if (configSaveTimerRef.current) {
+        window.clearTimeout(configSaveTimerRef.current);
+        configSaveTimerRef.current = null;
+      }
+      setConfig(nextConfig);
+      configRef.current = nextConfig;
 
-        let dataUrl = canvas.toDataURL('image/png');
-        if (dataUrl.length > pngFallbackThreshold) {
-          const jpgCanvas = document.createElement('canvas');
-          jpgCanvas.width = width;
-          jpgCanvas.height = height;
-          const jCtx = jpgCanvas.getContext('2d');
-          if (jCtx) {
-            jCtx.fillStyle = '#ffffff';
-            jCtx.fillRect(0, 0, width, height);
-            jCtx.drawImage(img, 0, 0, width, height);
-            dataUrl = jpgCanvas.toDataURL('image/jpeg', 0.82);
-          }
-        }
-
-        if (dataUrl.length > maxAllowedChars) {
-          showWarningToast('Gambar masih terlalu besar setelah dikompres. Gunakan file lebih kecil.');
-          return;
-        }
-
-        const nextStampVisible = field === 'customStampUrl' ? true : stampVisible;
-        const nextSignVisible = field === 'customSignatureUrl' ? true : signVisible;
-        const nextGuruSignVisible = field === 'customGuruSignatureUrl' ? true : guruSignVisible;
-        persistConfig({
-          ...config,
+      await Promise.all([
+        saveCloudTahfidzConfig(nextConfig),
+        saveCloudSchoolAssets({
           [field]: dataUrl,
-          showStamp: nextStampVisible,
-          showSignature: nextSignVisible,
-          showGuruSignature: nextGuruSignVisible,
-          showStampAndSign: nextStampVisible || nextSignVisible,
-          updatedAt: Date.now(),
-        });
-        showSuccessToast(
-          field === 'customStampUrl'
-            ? 'Stempel Madrasah berhasil diupload.'
-            : field === 'customGuruSignatureUrl'
-            ? 'TTD Guru Tahfidz berhasil diupload.'
-            : 'TTD Kepala Sekolah berhasil diupload.'
-        );
-      };
-      img.onerror = () => {
-        showWarningToast('Gagal membaca file gambar.');
-      };
-      img.src = String(reader.result || '');
-    };
-    reader.readAsDataURL(file);
+          updatedAt: now,
+        }),
+      ]);
+
+      showSuccessToast(
+        field === 'customStampUrl'
+          ? 'Stempel Madrasah berhasil diupload & tersinkron di semua perangkat.'
+          : field === 'customGuruSignatureUrl'
+          ? 'TTD Guru Tahfidz berhasil diupload & tersinkron di semua perangkat.'
+          : 'TTD Kepala Sekolah berhasil diupload & tersinkron di semua perangkat.'
+      );
+    } catch (err) {
+      console.error('[Tahfidz] Upload/cloud save error:', err);
+      showWarningToast(
+        err instanceof Error && err.message.includes('Ukuran')
+          ? err.message
+          : 'Gagal menyimpan gambar ke Cloud Firestore. Pastikan koneksi internet aktif lalu coba lagi.'
+      );
+    }
   };
 
-  const handleResetStampOrSignImage = (
+  const handleResetStampOrSignImage = async (
     field: 'customStampUrl' | 'customSignatureUrl' | 'customGuruSignatureUrl'
   ) => {
-    const updated = { ...config, updatedAt: Date.now() };
+    const now = Date.now();
+    const updated: TahfidzConfig = { ...configRef.current, updatedAt: now };
     delete updated[field];
-    persistConfig(updated);
-    showSuccessToast(
-      field === 'customStampUrl'
-        ? 'Stempel dikembalikan ke desain default.'
-        : field === 'customGuruSignatureUrl'
-        ? 'TTD Guru Tahfidz dihapus (area TTD dikosongkan).'
-        : 'TTD Kepala dikembalikan ke desain default.'
-    );
+    if (configSaveTimerRef.current) {
+      window.clearTimeout(configSaveTimerRef.current);
+      configSaveTimerRef.current = null;
+    }
+    setConfig(updated);
+    configRef.current = updated;
+    try {
+      await Promise.all([
+        saveCloudTahfidzConfig(updated),
+        saveCloudSchoolAssets({
+          [field]: undefined,
+          updatedAt: now,
+        }),
+      ]);
+      showSuccessToast(
+        field === 'customStampUrl'
+          ? 'Stempel dikembalikan ke desain default & disinkronkan ke semua perangkat.'
+          : field === 'customGuruSignatureUrl'
+          ? 'TTD Guru Tahfidz dihapus di semua perangkat.'
+          : 'TTD Kepala dikembalikan ke desain default & disinkronkan ke semua perangkat.'
+      );
+    } catch {
+      showWarningToast('Gagal menghapus gambar di Cloud Firestore. Periksa koneksi internet Anda.');
+    }
   };
 
   const handleResetStampSignLayout = () => {
-    persistConfig({
-      ...config,
-      stampOffsetX: DEFAULT_STAMP_X,
-      stampOffsetY: DEFAULT_STAMP_Y,
-      stampSize: DEFAULT_STAMP_SIZE,
-      signatureOffsetX: DEFAULT_SIGN_X,
-      signatureOffsetY: DEFAULT_SIGN_Y,
-      signatureScale: DEFAULT_SIGN_SCALE,
-      guruSignatureOffsetX: DEFAULT_GURU_SIGN_X,
-      guruSignatureOffsetY: DEFAULT_GURU_SIGN_Y,
-      guruSignatureScale: DEFAULT_GURU_SIGN_SCALE,
-      updatedAt: Date.now(),
-    });
+    persistConfig(
+      {
+        ...configRef.current,
+        stampOffsetX: DEFAULT_STAMP_X,
+        stampOffsetY: DEFAULT_STAMP_Y,
+        stampSize: DEFAULT_STAMP_SIZE,
+        signatureOffsetX: DEFAULT_SIGN_X,
+        signatureOffsetY: DEFAULT_SIGN_Y,
+        signatureScale: DEFAULT_SIGN_SCALE,
+        guruSignatureOffsetX: DEFAULT_GURU_SIGN_X,
+        guruSignatureOffsetY: DEFAULT_GURU_SIGN_Y,
+        guruSignatureScale: DEFAULT_GURU_SIGN_SCALE,
+        updatedAt: Date.now(),
+      },
+      false
+    );
     showSuccessToast('Posisi dan ukuran stempel & TTD dikembalikan ke standar.');
   };
 

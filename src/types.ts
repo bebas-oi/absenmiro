@@ -128,6 +128,7 @@ export interface SchoolSettings {
   kioskCooldownSeconds: number;
   kioskManualPin?: string; // PIN for manual attendance access on Kiosk (default: '123456')
   schoolProfile?: SchoolProfileData;
+  customKatrolSubjects?: string[];
 }
 
 export interface CardPrintSettings {
@@ -725,6 +726,22 @@ export interface TahfidzConfig {
   guruSignatureScale?: number;
   showWatermark: boolean;
   surahList: string[];
+  updatedAt: number;
+}
+
+export interface SharedSchoolAssets {
+  id: string; // 'default'
+  customStampUrl?: string;
+  customSignatureUrl?: string;
+  customGuruSignatureUrl?: string;
+  updatedAt: number;
+}
+
+export interface RombelScheduleRecord {
+  id: string; // sanitized classId
+  classId: string;
+  className: string;
+  entries: LessonScheduleEntry[];
   updatedAt: number;
 }
 

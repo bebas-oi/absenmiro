@@ -196,5 +196,148 @@ service cloud.firestore {
         && request.resource.data.updatedAt is number;
       allow delete: if configId is string && configId.size() > 0 && configId.size() <= 64;
     }
+
+    // Shared School Stamp & Signature Assets
+    match /school_assets/{assetId} {
+      allow read: if true;
+      allow create, update: if assetId is string
+        && assetId.size() > 0 && assetId.size() <= 64
+        && assetId.matches('^[a-zA-Z0-9_\\-]+$')
+        && request.resource.data.keys().hasAll(['id', 'updatedAt'])
+        && request.resource.data.keys().hasOnly([
+          'id', 'customStampUrl', 'customSignatureUrl', 'customGuruSignatureUrl', 'updatedAt'
+        ])
+        && request.resource.data.id == assetId
+        && (!('customStampUrl' in request.resource.data) || (request.resource.data.customStampUrl is string && request.resource.data.customStampUrl.size() <= 250000))
+        && (!('customSignatureUrl' in request.resource.data) || (request.resource.data.customSignatureUrl is string && request.resource.data.customSignatureUrl.size() <= 250000))
+        && (!('customGuruSignatureUrl' in request.resource.data) || (request.resource.data.customGuruSignatureUrl is string && request.resource.data.customGuruSignatureUrl.size() <= 250000))
+        && request.resource.data.updatedAt is number;
+      allow delete: if assetId is string && assetId.size() > 0 && assetId.size() <= 64;
+    }
+
+    // Official Madrasah Letters
+    match /school_letters/{letterId} {
+      allow read: if true;
+      allow create, update: if letterId is string
+        && letterId.size() > 0 && letterId.size() <= 160
+        && letterId.matches('^[a-zA-Z0-9_\\-]+$')
+        && request.resource.data.keys().hasAll([
+          'id', 'academicYear', 'category', 'letterNumber', 'subject', 'updatedAt'
+        ])
+        && request.resource.data.id == letterId
+        && request.resource.data.academicYear is string && request.resource.data.academicYear.size() <= 32
+        && request.resource.data.category in ['pemberitahuan', 'undangan', 'surat_tugas', 'keterangan', 'edaran', 'lainnya']
+        && request.resource.data.letterNumber is string && request.resource.data.letterNumber.size() <= 120
+        && request.resource.data.subject is string && request.resource.data.subject.size() <= 300
+        && (!('customStampUrl' in request.resource.data) || (request.resource.data.customStampUrl is string && request.resource.data.customStampUrl.size() <= 250000))
+        && (!('customSignatureUrl' in request.resource.data) || (request.resource.data.customSignatureUrl is string && request.resource.data.customSignatureUrl.size() <= 250000))
+        && (!('detailRows' in request.resource.data) || (request.resource.data.detailRows is list && request.resource.data.detailRows.size() <= 50))
+        && request.resource.data.updatedAt is number;
+      allow delete: if letterId is string && letterId.size() > 0 && letterId.size() <= 160;
+    }
+
+    // Digital Receipts (Struk)
+    match /struk_receipts/{strukId} {
+      allow read: if true;
+      allow create, update: if strukId is string
+        && strukId.size() > 0 && strukId.size() <= 160
+        && strukId.matches('^[a-zA-Z0-9_\\-]+$')
+        && request.resource.data.keys().hasAll([
+          'id', 'academicYear', 'type', 'receiptNumber', 'transactionTitle', 'updatedAt'
+        ])
+        && request.resource.data.id == strukId
+        && request.resource.data.academicYear is string && request.resource.data.academicYear.size() <= 32
+        && request.resource.data.type in ['pulsa', 'internet', 'listrik', 'custom']
+        && request.resource.data.receiptNumber is string && request.resource.data.receiptNumber.size() <= 120
+        && request.resource.data.transactionTitle is string && request.resource.data.transactionTitle.size() <= 200
+        && request.resource.data.updatedAt is number;
+      allow delete: if strukId is string && strukId.size() > 0 && strukId.size() <= 160;
+    }
+
+    // Purchase Invoices (Nota)
+    match /nota_documents/{notaId} {
+      allow read: if true;
+      allow create, update: if notaId is string
+        && notaId.size() > 0 && notaId.size() <= 160
+        && notaId.matches('^[a-zA-Z0-9_\\-]+$')
+        && request.resource.data.keys().hasAll([
+          'id', 'academicYear', 'notaNumber', 'storeName', 'items', 'updatedAt'
+        ])
+        && request.resource.data.id == notaId
+        && request.resource.data.academicYear is string && request.resource.data.academicYear.size() <= 32
+        && request.resource.data.notaNumber is string && request.resource.data.notaNumber.size() <= 120
+        && request.resource.data.storeName is string && request.resource.data.storeName.size() <= 200
+        && request.resource.data.items is list && request.resource.data.items.size() <= 100
+        && request.resource.data.updatedAt is number;
+      allow delete: if notaId is string && notaId.size() > 0 && notaId.size() <= 160;
+    }
+
+    // Achievements
+    match /achievements/{achievementId} {
+      allow read: if true;
+      allow create, update: if achievementId is string
+        && achievementId.size() > 0 && achievementId.size() <= 160
+        && achievementId.matches('^[a-zA-Z0-9_\\-]+$')
+        && request.resource.data.keys().hasAll([
+          'id', 'title', 'category', 'level', 'year', 'studentName', 'rank'
+        ])
+        && request.resource.data.id == achievementId
+        && request.resource.data.title is string && request.resource.data.title.size() <= 300
+        && request.resource.data.category in ['Akademik', 'Non-Akademik', 'Keagamaan', 'Seni & Olahraga', 'Lainnya']
+        && request.resource.data.level in ['Madrasah', 'Kecamatan', 'Kabupaten', 'Provinsi', 'Nasional', 'Internasional']
+        && request.resource.data.year is string && request.resource.data.year.size() <= 16
+        && request.resource.data.studentName is string && request.resource.data.studentName.size() <= 200
+        && request.resource.data.rank is string && request.resource.data.rank.size() <= 120;
+      allow delete: if achievementId is string && achievementId.size() > 0 && achievementId.size() <= 160;
+    }
+
+    // EDM Documents
+    match /edm_documents/{edmId} {
+      allow read: if true;
+      allow create, update: if edmId is string
+        && edmId.size() > 0 && edmId.size() <= 128
+        && edmId.matches('^[a-zA-Z0-9_\\-]+$')
+        && request.resource.data.keys().hasAll([
+          'id', 'academicYear', 'items', 'updatedAt'
+        ])
+        && request.resource.data.id == edmId
+        && request.resource.data.academicYear is string && request.resource.data.academicYear.size() <= 32
+        && request.resource.data.items is list && request.resource.data.items.size() <= 100
+        && request.resource.data.updatedAt is number;
+      allow delete: if edmId is string && edmId.size() > 0 && edmId.size() <= 128;
+    }
+
+    // PKKM Documents
+    match /pkkm_documents/{pkkmId} {
+      allow read: if true;
+      allow create, update: if pkkmId is string
+        && pkkmId.size() > 0 && pkkmId.size() <= 128
+        && pkkmId.matches('^[a-zA-Z0-9_\\-]+$')
+        && request.resource.data.keys().hasAll([
+          'id', 'academicYear', 'items', 'updatedAt'
+        ])
+        && request.resource.data.id == pkkmId
+        && request.resource.data.academicYear is string && request.resource.data.academicYear.size() <= 32
+        && request.resource.data.items is list && request.resource.data.items.size() <= 120
+        && request.resource.data.updatedAt is number;
+      allow delete: if pkkmId is string && pkkmId.size() > 0 && pkkmId.size() <= 128;
+    }
+
+    // Rombel Lesson Schedules
+    match /rombel_schedules/{scheduleId} {
+      allow read: if true;
+      allow create, update: if scheduleId is string
+        && scheduleId.size() > 0 && scheduleId.size() <= 128
+        && scheduleId.matches('^[a-zA-Z0-9_\\-]+$')
+        && request.resource.data.keys().hasAll([
+          'id', 'classId', 'className', 'entries', 'updatedAt'
+        ])
+        && request.resource.data.id == scheduleId
+        && request.resource.data.classId is string && request.resource.data.classId.size() <= 128
+        && request.resource.data.className is string && request.resource.data.className.size() <= 64
+        && request.resource.data.entries is list && request.resource.data.entries.size() <= 150
+        && request.resource.data.updatedAt is number;
+      allow delete: if scheduleId is string && scheduleId.size() > 0 && scheduleId.size() <= 128;
+    }
   }
 }
