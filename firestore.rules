@@ -174,18 +174,24 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly([
           'id', 'academicYear', 'semesterKey', 'defaultTeacherName', 'classTeachers',
           'printCity', 'printDate', 'paperSize', 'classFormat',
-          'showStampAndSign', 'showStamp', 'showSignature',
-          'customStampUrl', 'customSignatureUrl',
+          'showStampAndSign', 'showStamp', 'showSignature', 'showGuruSignature',
+          'customStampUrl', 'customSignatureUrl', 'customGuruSignatureUrl',
           'stampOffsetX', 'stampOffsetY', 'stampSize',
           'signatureOffsetX', 'signatureOffsetY', 'signatureScale',
+          'guruSignatureOffsetX', 'guruSignatureOffsetY', 'guruSignatureScale',
           'showWatermark', 'surahList', 'updatedAt'
         ])
         && request.resource.data.id == configId
         && request.resource.data.academicYear is string && request.resource.data.academicYear.size() <= 32
         && request.resource.data.semesterKey in ['GANJIL', 'GENAP']
         && request.resource.data.defaultTeacherName is string && request.resource.data.defaultTeacherName.size() <= 120
+        && (!('showGuruSignature' in request.resource.data) || request.resource.data.showGuruSignature is bool)
         && (!('customStampUrl' in request.resource.data) || (request.resource.data.customStampUrl is string && request.resource.data.customStampUrl.size() <= 350000))
         && (!('customSignatureUrl' in request.resource.data) || (request.resource.data.customSignatureUrl is string && request.resource.data.customSignatureUrl.size() <= 350000))
+        && (!('customGuruSignatureUrl' in request.resource.data) || (request.resource.data.customGuruSignatureUrl is string && request.resource.data.customGuruSignatureUrl.size() <= 260000))
+        && (!('guruSignatureOffsetX' in request.resource.data) || request.resource.data.guruSignatureOffsetX is number)
+        && (!('guruSignatureOffsetY' in request.resource.data) || request.resource.data.guruSignatureOffsetY is number)
+        && (!('guruSignatureScale' in request.resource.data) || request.resource.data.guruSignatureScale is number)
         && request.resource.data.surahList is list && request.resource.data.surahList.size() <= 80
         && request.resource.data.updatedAt is number;
       allow delete: if configId is string && configId.size() > 0 && configId.size() <= 64;

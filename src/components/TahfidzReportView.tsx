@@ -54,6 +54,9 @@ const DEFAULT_STAMP_SIZE = 92;
 const DEFAULT_SIGN_X = 18;
 const DEFAULT_SIGN_Y = 2;
 const DEFAULT_SIGN_SCALE = 100;
+const DEFAULT_GURU_SIGN_X = 4;
+const DEFAULT_GURU_SIGN_Y = 2;
+const DEFAULT_GURU_SIGN_SCALE = 100;
 
 export const DEFAULT_TAHFIDZ_SURAH_LIST: string[] = [
   'AL - FATIHAH',
@@ -241,12 +244,16 @@ function createDefaultConfig(activeAcademicYear: string): TahfidzConfig {
     showStampAndSign: true,
     showStamp: true,
     showSignature: true,
+    showGuruSignature: true,
     stampOffsetX: DEFAULT_STAMP_X,
     stampOffsetY: DEFAULT_STAMP_Y,
     stampSize: DEFAULT_STAMP_SIZE,
     signatureOffsetX: DEFAULT_SIGN_X,
     signatureOffsetY: DEFAULT_SIGN_Y,
     signatureScale: DEFAULT_SIGN_SCALE,
+    guruSignatureOffsetX: DEFAULT_GURU_SIGN_X,
+    guruSignatureOffsetY: DEFAULT_GURU_SIGN_Y,
+    guruSignatureScale: DEFAULT_GURU_SIGN_SCALE,
     showWatermark: true,
     surahList: [...DEFAULT_TAHFIDZ_SURAH_LIST],
     updatedAt: Date.now(),
@@ -389,15 +396,20 @@ export const TahfidzReportView: React.FC = () => {
   const configSaveTimerRef = useRef<number | null>(null);
   const stampInputRef = useRef<HTMLInputElement>(null);
   const signInputRef = useRef<HTMLInputElement>(null);
+  const guruSignInputRef = useRef<HTMLInputElement>(null);
 
   const stampVisible = config.showStamp ?? config.showStampAndSign;
   const signVisible = config.showSignature ?? config.showStampAndSign;
+  const guruSignVisible = config.showGuruSignature ?? true;
   const stampX = config.stampOffsetX ?? DEFAULT_STAMP_X;
   const stampY = config.stampOffsetY ?? DEFAULT_STAMP_Y;
   const stampSize = config.stampSize ?? DEFAULT_STAMP_SIZE;
   const signX = config.signatureOffsetX ?? DEFAULT_SIGN_X;
   const signY = config.signatureOffsetY ?? DEFAULT_SIGN_Y;
   const signScale = config.signatureScale ?? DEFAULT_SIGN_SCALE;
+  const guruSignX = config.guruSignatureOffsetX ?? DEFAULT_GURU_SIGN_X;
+  const guruSignY = config.guruSignatureOffsetY ?? DEFAULT_GURU_SIGN_Y;
+  const guruSignScale = config.guruSignatureScale ?? DEFAULT_GURU_SIGN_SCALE;
 
   const persistConfig = (nextConfig: TahfidzConfig, showToast = false) => {
     setConfig(nextConfig);
@@ -415,7 +427,7 @@ export const TahfidzReportView: React.FC = () => {
   };
 
   const handleUploadStampOrSign = (
-    field: 'customStampUrl' | 'customSignatureUrl',
+    field: 'customStampUrl' | 'customSignatureUrl' | 'customGuruSignatureUrl',
     file?: File
   ) => {
     if (!file) return;
@@ -432,7 +444,11 @@ export const TahfidzReportView: React.FC = () => {
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
-        const maxDim = 340;
+        const isGuruField = field === 'customGuruSignatureUrl';
+        const maxDim = isGuruField ? 300 : 340;
+        const maxAllowedChars = isGuruField ? 255000 : 345000;
+        const pngFallbackThreshold = isGuruField ? 225000 : 320000;
+
         let width = img.naturalWidth || maxDim;
         let height = img.naturalHeight || maxDim;
         if (width > maxDim || height > maxDim) {
@@ -453,7 +469,7 @@ export const TahfidzReportView: React.FC = () => {
         ctx.drawImage(img, 0, 0, width, height);
 
         let dataUrl = canvas.toDataURL('image/png');
-        if (dataUrl.length > 320000) {
+        if (dataUrl.length > pngFallbackThreshold) {
           const jpgCanvas = document.createElement('canvas');
           jpgCanvas.width = width;
           jpgCanvas.height = height;
@@ -462,28 +478,32 @@ export const TahfidzReportView: React.FC = () => {
             jCtx.fillStyle = '#ffffff';
             jCtx.fillRect(0, 0, width, height);
             jCtx.drawImage(img, 0, 0, width, height);
-            dataUrl = jpgCanvas.toDataURL('image/jpeg', 0.85);
+            dataUrl = jpgCanvas.toDataURL('image/jpeg', 0.82);
           }
         }
 
-        if (dataUrl.length > 345000) {
+        if (dataUrl.length > maxAllowedChars) {
           showWarningToast('Gambar masih terlalu besar setelah dikompres. Gunakan file lebih kecil.');
           return;
         }
 
         const nextStampVisible = field === 'customStampUrl' ? true : stampVisible;
         const nextSignVisible = field === 'customSignatureUrl' ? true : signVisible;
+        const nextGuruSignVisible = field === 'customGuruSignatureUrl' ? true : guruSignVisible;
         persistConfig({
           ...config,
           [field]: dataUrl,
           showStamp: nextStampVisible,
           showSignature: nextSignVisible,
+          showGuruSignature: nextGuruSignVisible,
           showStampAndSign: nextStampVisible || nextSignVisible,
           updatedAt: Date.now(),
         });
         showSuccessToast(
           field === 'customStampUrl'
             ? 'Stempel Madrasah berhasil diupload.'
+            : field === 'customGuruSignatureUrl'
+            ? 'TTD Guru Tahfidz berhasil diupload.'
             : 'TTD Kepala Sekolah berhasil diupload.'
         );
       };
@@ -495,13 +515,17 @@ export const TahfidzReportView: React.FC = () => {
     reader.readAsDataURL(file);
   };
 
-  const handleResetStampOrSignImage = (field: 'customStampUrl' | 'customSignatureUrl') => {
+  const handleResetStampOrSignImage = (
+    field: 'customStampUrl' | 'customSignatureUrl' | 'customGuruSignatureUrl'
+  ) => {
     const updated = { ...config, updatedAt: Date.now() };
     delete updated[field];
     persistConfig(updated);
     showSuccessToast(
       field === 'customStampUrl'
         ? 'Stempel dikembalikan ke desain default.'
+        : field === 'customGuruSignatureUrl'
+        ? 'TTD Guru Tahfidz dihapus (area TTD dikosongkan).'
         : 'TTD Kepala dikembalikan ke desain default.'
     );
   };
@@ -515,6 +539,9 @@ export const TahfidzReportView: React.FC = () => {
       signatureOffsetX: DEFAULT_SIGN_X,
       signatureOffsetY: DEFAULT_SIGN_Y,
       signatureScale: DEFAULT_SIGN_SCALE,
+      guruSignatureOffsetX: DEFAULT_GURU_SIGN_X,
+      guruSignatureOffsetY: DEFAULT_GURU_SIGN_Y,
+      guruSignatureScale: DEFAULT_GURU_SIGN_SCALE,
       updatedAt: Date.now(),
     });
     showSuccessToast('Posisi dan ukuran stempel & TTD dikembalikan ke standar.');
@@ -970,7 +997,15 @@ export const TahfidzReportView: React.FC = () => {
           config.printDate || '20 Juni 2026'
         )}</div>
                 <div>Guru Tahfidz</div>
-                <div class="sign-box-guru"></div>
+                <div class="sign-box-guru">
+                  ${
+                    guruSignVisible && config.customGuruSignatureUrl
+                      ? `<img class="guru-sign-layer custom-guru-sign-img" src="${escapeHtml(
+                          config.customGuruSignatureUrl
+                        )}" alt="TTD Guru Tahfidz" />`
+                      : ''
+                  }
+                </div>
                 <div class="signer-name">${escapeHtml(guruTahfidz)}</div>
               </div>
             </div>
@@ -1162,7 +1197,21 @@ export const TahfidzReportView: React.FC = () => {
             object-fit: contain;
           }
           .sign-box-guru {
+            position: relative;
             height: 52px;
+          }
+          .guru-sign-layer {
+            position: absolute;
+            left: ${guruSignX}px;
+            top: ${guruSignY}px;
+            mix-blend-mode: multiply;
+            pointer-events: none;
+            z-index: 2;
+          }
+          .custom-guru-sign-img {
+            height: ${Math.round((48 * guruSignScale) / 100)}px;
+            max-width: ${Math.round((130 * guruSignScale) / 100)}px;
+            object-fit: contain;
           }
           .signer-name {
             font-weight: 800;
@@ -1476,11 +1525,11 @@ export const TahfidzReportView: React.FC = () => {
             type="button"
             onClick={() => setIsTtdModalOpen(true)}
             className={`px-3.5 py-2.5 rounded-2xl border font-black text-xs uppercase tracking-wider flex items-center space-x-1.5 cursor-pointer transition-colors ${
-              config.customSignatureUrl || config.customStampUrl
+              config.customSignatureUrl || config.customStampUrl || config.customGuruSignatureUrl
                 ? 'bg-teal-50 hover:bg-teal-100 text-teal-800 border-teal-300'
                 : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
             }`}
-            title="Upload Tanda Tangan Kepala Sekolah dan Stempel Madrasah"
+            title="Upload TTD Kepala Sekolah, Stempel Madrasah & TTD Guru Tahfidz"
           >
             <Stamp className="w-4 h-4" />
             <span>TTD &amp; Stempel</span>
@@ -1711,6 +1760,21 @@ export const TahfidzReportView: React.FC = () => {
               <label className="flex items-center space-x-2 cursor-pointer">
                 <input
                   type="checkbox"
+                  checked={guruSignVisible}
+                  onChange={(e) =>
+                    persistConfig({
+                      ...config,
+                      showGuruSignature: e.target.checked,
+                      updatedAt: Date.now(),
+                    })
+                  }
+                  className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                />
+                <span>Tampilkan TTD Guru Tahfidz</span>
+              </label>
+              <label className="flex items-center space-x-2 cursor-pointer">
+                <input
+                  type="checkbox"
                   checked={config.showWatermark}
                   onChange={(e) =>
                     persistConfig({
@@ -1726,7 +1790,7 @@ export const TahfidzReportView: React.FC = () => {
             </div>
           </div>
 
-          {/* Quick Upload Bar for TTD Kepala & Stempel */}
+          {/* Quick Upload Bar for TTD Kepala, Stempel & TTD Guru Tahfidz */}
           <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center space-x-2.5">
               <div className="p-2 rounded-xl bg-teal-50 text-teal-700 border border-teal-200">
@@ -1734,11 +1798,12 @@ export const TahfidzReportView: React.FC = () => {
               </div>
               <div>
                 <div className="text-xs font-black text-slate-900 uppercase">
-                  TTD Kepala Sekolah &amp; Stempel Madrasah Asli
+                  TTD Kepala, Stempel &amp; TTD Guru Tahfidz
                 </div>
                 <div className="text-[11px] text-slate-500 font-medium">
-                  {config.customSignatureUrl ? 'TTD Custom Terpasang' : 'TTD Default'} •{' '}
-                  {config.customStampUrl ? 'Stempel Custom Terpasang' : 'Stempel Default'}
+                  {config.customSignatureUrl ? 'TTD Kepala Custom' : 'TTD Kepala Default'} •{' '}
+                  {config.customStampUrl ? 'Stempel Custom' : 'Stempel Default'} •{' '}
+                  {config.customGuruSignatureUrl ? 'TTD Guru Tahfidz Terpasang' : 'TTD Guru Kosong'}
                 </div>
               </div>
             </div>
@@ -1748,7 +1813,7 @@ export const TahfidzReportView: React.FC = () => {
               className="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-black text-xs uppercase tracking-wider flex items-center space-x-1.5 cursor-pointer"
             >
               <Upload className="w-3.5 h-3.5" />
-              <span>Upload &amp; Atur Posisi TTD / Stempel</span>
+              <span>Upload &amp; Atur TTD / Stempel</span>
             </button>
           </div>
         </div>
@@ -2232,8 +2297,23 @@ export const TahfidzReportView: React.FC = () => {
                       {config.printCity || 'Rowosari'}, {config.printDate || '20 Juni 2026'}
                     </div>
                     <div>Guru Tahfidz</div>
-                    <div className="h-[52px]" />
-                    <div className="font-extrabold underline uppercase">
+                    <div className="relative h-[52px]">
+                      {guruSignVisible && config.customGuruSignatureUrl && (
+                        <img
+                          src={config.customGuruSignatureUrl}
+                          alt="TTD Guru Tahfidz"
+                          style={{
+                            left: `${guruSignX}px`,
+                            top: `${guruSignY}px`,
+                            height: `${Math.round((48 * guruSignScale) / 100)}px`,
+                            maxWidth: `${Math.round((130 * guruSignScale) / 100)}px`,
+                            mixBlendMode: 'multiply',
+                          }}
+                          className="pointer-events-none absolute object-contain z-[2]"
+                        />
+                      )}
+                    </div>
+                    <div className="font-extrabold underline uppercase relative z-[3]">
                       {getTahfidzTeacherForClass(activeStudent.className).toUpperCase()}
                     </div>
                   </div>
@@ -2537,7 +2617,7 @@ export const TahfidzReportView: React.FC = () => {
         </div>
       </div>
 
-      {/* Modal Upload & Atur Posisi TTD Kepala Sekolah dan Stempel Madrasah */}
+      {/* Modal Upload & Atur Posisi TTD Kepala Sekolah, Stempel & TTD Guru Tahfidz */}
       {isTtdModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs"
@@ -2545,14 +2625,14 @@ export const TahfidzReportView: React.FC = () => {
             if (e.target === e.currentTarget) setIsTtdModalOpen(false);
           }}
         >
-          <div className="bg-white rounded-3xl shadow-2xl max-w-3xl w-full max-h-[90vh] overflow-y-auto border border-slate-200">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-5xl w-full max-h-[90vh] overflow-y-auto border border-slate-200">
             <div className="bg-gradient-to-br from-emerald-800 to-slate-900 p-5 text-white flex items-center justify-between sticky top-0 z-10">
               <div>
                 <span className="text-[10px] font-black text-emerald-300 uppercase tracking-widest">
                   Otentikasi Raport Tahfidz
                 </span>
                 <h3 className="text-lg font-black uppercase tracking-tight">
-                  Upload TTD Kepala Sekolah &amp; Stempel Madrasah
+                  Upload TTD Kepala, Stempel Madrasah &amp; TTD Guru Tahfidz
                 </h3>
               </div>
               <button
@@ -2566,8 +2646,9 @@ export const TahfidzReportView: React.FC = () => {
 
             <div className="p-5 space-y-5 text-xs">
               <p className="text-slate-600 font-medium bg-emerald-50 border border-emerald-200 rounded-2xl p-3">
-                Upload foto/scan <strong>Tanda Tangan Kepala Sekolah</strong> dan{' '}
-                <strong>Stempel Madrasah</strong> (PNG transparan atau JPG kertas putih). Latar putih otomatis menyatu transparan (multiply) agar persis seperti cap dan tanda tangan asli di raport.
+                Upload foto/scan <strong>Tanda Tangan Kepala Sekolah</strong>,{' '}
+                <strong>Stempel Madrasah</strong>, dan{' '}
+                <strong>Tanda Tangan Guru Tahfidz</strong> (PNG transparan atau JPG kertas putih). Latar putih otomatis menyatu transparan (multiply) agar persis seperti cap dan tanda tangan asli di raport.
               </p>
 
               {/* Hidden file inputs */}
@@ -2593,17 +2674,28 @@ export const TahfidzReportView: React.FC = () => {
                   e.target.value = '';
                 }}
               />
+              <input
+                ref={guruSignInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  handleUploadStampOrSign('customGuruSignatureUrl', f);
+                  e.target.value = '';
+                }}
+              />
 
-              {/* Live Mini Footer Preview */}
+              {/* Live Mini Footer Preview (Kepala & Guru Tahfidz) */}
               <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 flex flex-col items-center">
                 <div className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-3">
-                  Pratinjau Langsung Area TTD Kepala Sekolah
+                  Pratinjau Langsung Area TTD Kepala &amp; Guru Tahfidz
                 </div>
                 <div
-                  className="bg-white border border-slate-300 rounded-xl px-8 py-5 text-black shadow-xs min-w-[260px]"
+                  className="bg-white border border-slate-300 rounded-xl px-6 sm:px-8 py-5 text-black shadow-xs w-full max-w-[600px] flex flex-wrap sm:flex-nowrap justify-between items-start gap-6"
                   style={{ fontFamily: "'Times New Roman', Times, serif" }}
                 >
-                  <div className="text-[11px] leading-snug">
+                  <div className="text-[11px] leading-snug min-w-[200px]">
                     <div>Mengetahui,</div>
                     <div>Kepala {settings.schoolName || 'MI Islamiyah Rowosari'}</div>
                     <div className="relative h-[54px]">
@@ -2638,7 +2730,7 @@ export const TahfidzReportView: React.FC = () => {
                         (config.customSignatureUrl ? (
                           <img
                             src={config.customSignatureUrl}
-                            alt="TTD Preview"
+                            alt="TTD Kepala Preview"
                             style={{
                               left: `${signX}px`,
                               top: `${signY}px`,
@@ -2669,17 +2761,47 @@ export const TahfidzReportView: React.FC = () => {
                       NIP : {settings.headmasterNip || '198106172007101001'}
                     </div>
                   </div>
+
+                  <div className="text-[11px] leading-snug min-w-[180px]">
+                    <div>
+                      {config.printCity || 'Rowosari'}, {config.printDate || '20 Juni 2026'}
+                    </div>
+                    <div>Guru Tahfidz</div>
+                    <div className="relative h-[54px]">
+                      {guruSignVisible && config.customGuruSignatureUrl && (
+                        <img
+                          src={config.customGuruSignatureUrl}
+                          alt="TTD Guru Tahfidz Preview"
+                          style={{
+                            left: `${guruSignX}px`,
+                            top: `${guruSignY}px`,
+                            height: `${Math.round((48 * guruSignScale) / 100)}px`,
+                            maxWidth: `${Math.round((130 * guruSignScale) / 100)}px`,
+                            mixBlendMode: 'multiply',
+                          }}
+                          className="pointer-events-none absolute object-contain z-[2]"
+                        />
+                      )}
+                    </div>
+                    <div className="font-extrabold underline uppercase relative z-[3]">
+                      {(
+                        (activeStudent
+                          ? getTahfidzTeacherForClass(activeStudent.className)
+                          : config.defaultTeacherName) || 'ANIS MUSTOFIYAH'
+                      ).toUpperCase()}
+                    </div>
+                  </div>
                 </div>
               </div>
 
-              {/* Two Cards: Signature & Stamp */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {/* Three Cards: Headmaster Signature, School Stamp, Guru Tahfidz Signature */}
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                 {/* Headmaster Signature Card */}
                 <div className="rounded-2xl border border-slate-200 p-4 space-y-3 bg-white">
                   <div className="flex items-center justify-between">
                     <div className="font-black text-slate-900 uppercase flex items-center space-x-1.5">
                       <PenTool className="w-4 h-4 text-emerald-600" />
-                      <span>Tanda Tangan Kepala</span>
+                      <span>TTD Kepala Sekolah</span>
                     </div>
                     <label className="flex items-center space-x-1.5 font-bold text-slate-700 cursor-pointer">
                       <input
@@ -2927,6 +3049,131 @@ export const TahfidzReportView: React.FC = () => {
                           })
                         }
                         className="w-full accent-blue-600 cursor-pointer"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Guru Tahfidz Signature Card */}
+                <div className="rounded-2xl border border-slate-200 p-4 space-y-3 bg-white">
+                  <div className="flex items-center justify-between">
+                    <div className="font-black text-slate-900 uppercase flex items-center space-x-1.5">
+                      <PenTool className="w-4 h-4 text-teal-600" />
+                      <span>TTD Guru Tahfidz</span>
+                    </div>
+                    <label className="flex items-center space-x-1.5 font-bold text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={guruSignVisible}
+                        onChange={(e) =>
+                          persistConfig({
+                            ...config,
+                            showGuruSignature: e.target.checked,
+                            updatedAt: Date.now(),
+                          })
+                        }
+                        className="rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                      />
+                      <span>Tampilkan</span>
+                    </label>
+                  </div>
+
+                  <div className="h-24 rounded-xl bg-slate-50 border border-dashed border-slate-300 flex items-center justify-center p-2 overflow-hidden">
+                    {config.customGuruSignatureUrl ? (
+                      <img
+                        src={config.customGuruSignatureUrl}
+                        alt="TTD Guru Tahfidz Tersimpan"
+                        className="max-h-20 max-w-full object-contain"
+                        style={{ mixBlendMode: 'multiply' }}
+                      />
+                    ) : (
+                      <span className="text-[11px] font-semibold text-slate-400 text-center px-3">
+                        Belum ada TTD Guru Tahfidz (area TTD kosong saat dicetak)
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => guruSignInputRef.current?.click()}
+                      className="flex-1 px-3 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-black uppercase text-[11px] flex items-center justify-center space-x-1.5 cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Upload TTD Guru</span>
+                    </button>
+                    {config.customGuruSignatureUrl && (
+                      <button
+                        type="button"
+                        onClick={() => handleResetStampOrSignImage('customGuruSignatureUrl')}
+                        className="px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[11px] cursor-pointer"
+                        title="Hapus TTD Guru Tahfidz"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Position & Scale Sliders */}
+                  <div className="space-y-2 pt-2 border-t border-slate-100 text-[11px]">
+                    <div>
+                      <div className="flex justify-between font-bold text-slate-600 mb-0.5">
+                        <span>Geser Kiri / Kanan (X)</span>
+                        <span>{guruSignX} px</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-40}
+                        max={90}
+                        value={guruSignX}
+                        onChange={(e) =>
+                          persistConfig({
+                            ...config,
+                            guruSignatureOffsetX: Number(e.target.value),
+                            updatedAt: Date.now(),
+                          })
+                        }
+                        className="w-full accent-teal-600 cursor-pointer"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex justify-between font-bold text-slate-600 mb-0.5">
+                        <span>Geser Atas / Bawah (Y)</span>
+                        <span>{guruSignY} px</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-30}
+                        max={30}
+                        value={guruSignY}
+                        onChange={(e) =>
+                          persistConfig({
+                            ...config,
+                            guruSignatureOffsetY: Number(e.target.value),
+                            updatedAt: Date.now(),
+                          })
+                        }
+                        className="w-full accent-teal-600 cursor-pointer"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex justify-between font-bold text-slate-600 mb-0.5">
+                        <span>Ukuran TTD (%)</span>
+                        <span>{guruSignScale}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={50}
+                        max={170}
+                        value={guruSignScale}
+                        onChange={(e) =>
+                          persistConfig({
+                            ...config,
+                            guruSignatureScale: Number(e.target.value),
+                            updatedAt: Date.now(),
+                          })
+                        }
+                        className="w-full accent-teal-600 cursor-pointer"
                       />
                     </div>
                   </div>
