@@ -4,8 +4,17 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
 const envUrl = (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_SUPABASE_URL || '';
 const envKey = (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_SUPABASE_ANON_KEY || '';
 
-const localUrl = typeof window !== 'undefined' ? localStorage.getItem('supabase_custom_url') || '' : '';
-const localKey = typeof window !== 'undefined' ? localStorage.getItem('supabase_custom_key') || '' : '';
+function safeStorageGet(key: string): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return window.localStorage.getItem(key) || '';
+  } catch {
+    return '';
+  }
+}
+
+const localUrl = safeStorageGet('supabase_custom_url');
+const localKey = safeStorageGet('supabase_custom_key');
 
 export const SUPABASE_URL = localUrl || envUrl;
 export const SUPABASE_ANON_KEY = localKey || envKey;
@@ -46,12 +55,16 @@ export function getSupabaseClient(): SupabaseClient | null {
 
 export function saveCustomSupabaseConfig(url: string, key: string) {
   if (typeof window !== 'undefined') {
-    if (url.trim() && key.trim()) {
-      localStorage.setItem('supabase_custom_url', url.trim());
-      localStorage.setItem('supabase_custom_key', key.trim());
-    } else {
-      localStorage.removeItem('supabase_custom_url');
-      localStorage.removeItem('supabase_custom_key');
+    try {
+      if (url.trim() && key.trim()) {
+        window.localStorage.setItem('supabase_custom_url', url.trim());
+        window.localStorage.setItem('supabase_custom_key', key.trim());
+      } else {
+        window.localStorage.removeItem('supabase_custom_url');
+        window.localStorage.removeItem('supabase_custom_key');
+      }
+    } catch {
+      // ignore storage restrictions
     }
     // Reset instance
     client = null;

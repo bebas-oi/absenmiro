@@ -1,27 +1,74 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
 import { LandingPage } from './components/LandingPage';
 import { AdminLoginModal } from './components/AdminLoginModal';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
-import { KioskScanner } from './components/KioskScanner';
-import { DashboardView } from './components/DashboardView';
-import { StudentsClassesView } from './components/StudentsClassesView';
-import { TeachersView } from './components/TeachersView';
-import { UserManagementView } from './components/UserManagementView';
-import { AttendanceReportsView } from './components/AttendanceReportsView';
-import { StudentCardPrintView } from './components/StudentCardPrintView';
-import { AsasAsatView } from './components/AsasAsatView';
-import { KatrolNilaiView } from './components/KatrolNilaiView';
-import { SettingsScheduleView } from './components/SettingsScheduleView';
-import { AchievementsView } from './components/AchievementsView';
-import { EdmView } from './components/EdmView';
-import { PkkmView } from './components/PkkmView';
-import { ReceiptsView } from './components/ReceiptsView';
-import { LettersView } from './components/LettersView';
-import { SchoolProfileView } from './components/SchoolProfileView';
-import { BerkasView } from './components/BerkasView';
-import { TahfidzReportView } from './components/TahfidzReportView';
+import { ErrorBoundary } from './components/ErrorBoundary';
+
+const KioskScanner = lazy(() =>
+  import('./components/KioskScanner').then((m) => ({ default: m.KioskScanner }))
+);
+const DashboardView = lazy(() =>
+  import('./components/DashboardView').then((m) => ({ default: m.DashboardView }))
+);
+const StudentsClassesView = lazy(() =>
+  import('./components/StudentsClassesView').then((m) => ({ default: m.StudentsClassesView }))
+);
+const TeachersView = lazy(() =>
+  import('./components/TeachersView').then((m) => ({ default: m.TeachersView }))
+);
+const UserManagementView = lazy(() =>
+  import('./components/UserManagementView').then((m) => ({ default: m.UserManagementView }))
+);
+const AttendanceReportsView = lazy(() =>
+  import('./components/AttendanceReportsView').then((m) => ({ default: m.AttendanceReportsView }))
+);
+const StudentCardPrintView = lazy(() =>
+  import('./components/StudentCardPrintView').then((m) => ({ default: m.StudentCardPrintView }))
+);
+const AsasAsatView = lazy(() =>
+  import('./components/AsasAsatView').then((m) => ({ default: m.AsasAsatView }))
+);
+const KatrolNilaiView = lazy(() =>
+  import('./components/KatrolNilaiView').then((m) => ({ default: m.KatrolNilaiView }))
+);
+const SettingsScheduleView = lazy(() =>
+  import('./components/SettingsScheduleView').then((m) => ({ default: m.SettingsScheduleView }))
+);
+const AchievementsView = lazy(() =>
+  import('./components/AchievementsView').then((m) => ({ default: m.AchievementsView }))
+);
+const EdmView = lazy(() =>
+  import('./components/EdmView').then((m) => ({ default: m.EdmView }))
+);
+const PkkmView = lazy(() =>
+  import('./components/PkkmView').then((m) => ({ default: m.PkkmView }))
+);
+const ReceiptsView = lazy(() =>
+  import('./components/ReceiptsView').then((m) => ({ default: m.ReceiptsView }))
+);
+const LettersView = lazy(() =>
+  import('./components/LettersView').then((m) => ({ default: m.LettersView }))
+);
+const SchoolProfileView = lazy(() =>
+  import('./components/SchoolProfileView').then((m) => ({ default: m.SchoolProfileView }))
+);
+const BerkasView = lazy(() =>
+  import('./components/BerkasView').then((m) => ({ default: m.BerkasView }))
+);
+const TahfidzReportView = lazy(() =>
+  import('./components/TahfidzReportView').then((m) => ({ default: m.TahfidzReportView }))
+);
+
+const ViewLoadingFallback: React.FC = () => (
+  <div className="flex items-center justify-center h-64 w-full">
+    <div className="flex flex-col items-center space-y-2 text-slate-500">
+      <div className="w-8 h-8 border-3 border-emerald-600/25 border-t-emerald-600 rounded-full animate-spin" />
+      <span className="text-xs font-bold tracking-wide uppercase">Memuat Halaman...</span>
+    </div>
+  </div>
+);
 
 const MainLayout: React.FC = () => {
   const { viewMode, isAdminLoggedIn, isGuru, activeTab } = useApp();
@@ -38,7 +85,7 @@ const MainLayout: React.FC = () => {
 
   // Admin / Guru Dashboard Mode (Authenticated Fullscreen)
   return (
-    <div className="h-[100dvh] w-full bg-slate-100 flex flex-col overflow-hidden font-['Plus_Jakarta_Sans',sans-serif]">
+    <div className="h-screen h-[100dvh] w-full bg-slate-100 flex flex-col overflow-hidden font-['Plus_Jakarta_Sans',sans-serif]">
       {/* Top Minimalist Header */}
       <Header />
 
@@ -49,26 +96,30 @@ const MainLayout: React.FC = () => {
 
         {/* Dynamic Content View with independent internal scroll */}
         <main className="flex-1 p-4 sm:p-6 lg:p-7 min-w-0 min-h-0 overflow-y-auto">
-          {activeTab === 'dashboard' && <DashboardView />}
-          {activeTab === 'profile' && <SchoolProfileView />}
-          {activeTab === 'students' && <StudentsClassesView />}
-          {activeTab === 'teachers' && <TeachersView />}
-          {activeTab === 'users' && !isGuru && <UserManagementView />}
-          {activeTab === 'users' && isGuru && <DashboardView />}
-          {activeTab === 'reports' && <AttendanceReportsView />}
-          {activeTab === 'cards' && <StudentCardPrintView />}
-          {activeTab === 'exam' && <AsasAsatView />}
-          {activeTab === 'katrol' && <KatrolNilaiView />}
-          {activeTab === 'tahfidz' && <TahfidzReportView />}
-          {activeTab === 'achievements' && <AchievementsView />}
-          {activeTab === 'edm' && <EdmView />}
-          {activeTab === 'pkkm' && <PkkmView />}
-          {activeTab === 'receipts' && <ReceiptsView />}
-          {activeTab === 'letters' && <LettersView />}
-          {activeTab === 'files' && <BerkasView />}
-          {activeTab === 'settings' && !isGuru && <SettingsScheduleView />}
-          {activeTab === 'settings' && isGuru && <DashboardView />}
-          {activeTab === 'kiosk' && <KioskScanner />}
+          <ErrorBoundary>
+            <Suspense fallback={<ViewLoadingFallback />}>
+              {activeTab === 'dashboard' && <DashboardView />}
+              {activeTab === 'profile' && <SchoolProfileView />}
+              {activeTab === 'students' && <StudentsClassesView />}
+              {activeTab === 'teachers' && <TeachersView />}
+              {activeTab === 'users' && !isGuru && <UserManagementView />}
+              {activeTab === 'users' && isGuru && <DashboardView />}
+              {activeTab === 'reports' && <AttendanceReportsView />}
+              {activeTab === 'cards' && <StudentCardPrintView />}
+              {activeTab === 'exam' && <AsasAsatView />}
+              {activeTab === 'katrol' && <KatrolNilaiView />}
+              {activeTab === 'tahfidz' && <TahfidzReportView />}
+              {activeTab === 'achievements' && <AchievementsView />}
+              {activeTab === 'edm' && <EdmView />}
+              {activeTab === 'pkkm' && <PkkmView />}
+              {activeTab === 'receipts' && <ReceiptsView />}
+              {activeTab === 'letters' && <LettersView />}
+              {activeTab === 'files' && <BerkasView />}
+              {activeTab === 'settings' && !isGuru && <SettingsScheduleView />}
+              {activeTab === 'settings' && isGuru && <DashboardView />}
+              {activeTab === 'kiosk' && <KioskScanner />}
+            </Suspense>
+          </ErrorBoundary>
         </main>
       </div>
 
@@ -79,8 +130,10 @@ const MainLayout: React.FC = () => {
 
 export default function App() {
   return (
-    <AppProvider>
-      <MainLayout />
-    </AppProvider>
+    <ErrorBoundary>
+      <AppProvider>
+        <MainLayout />
+      </AppProvider>
+    </ErrorBoundary>
   );
 }

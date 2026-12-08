@@ -102,14 +102,16 @@ export const LandingPage: React.FC = () => {
   };
 
   // Today's attendance records (live realtime stream)
-  const todayRecords = attendance.filter((a) => a.date === currentDateString);
+  const todayRecords = (Array.isArray(attendance) ? attendance : []).filter(
+    (a) => a && a.date === currentDateString
+  );
   const totalTerlambatToday = todayRecords.filter((a) => a.status === 'TERLAMBAT').length;
 
   return (
     <div
       ref={containerRef}
       id="landing-page-root"
-      className="h-[100dvh] w-full bg-white text-slate-900 flex flex-col justify-between overflow-hidden select-none font-['Plus_Jakarta_Sans',sans-serif]"
+      className="h-screen h-[100dvh] w-full bg-white text-slate-900 flex flex-col justify-between overflow-hidden select-none font-['Plus_Jakarta_Sans',sans-serif]"
     >
       {/* ========================================================================= */}
       {/* 1. HEADER (MINIMALIS, BERSIH, HANYA IDENTITAS KIRI & FULLSCREEN/LOGIN KANAN) */}

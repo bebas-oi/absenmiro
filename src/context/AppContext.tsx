@@ -340,16 +340,47 @@ interface AppContextType {
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
+function safeSetLocalStorage(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // ignore storage quota or privacy restrictions
+  }
+}
+
+function safeRemoveLocalStorage(key: string): void {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // ignore storage restrictions
+  }
+}
+
+function safeGetLocalStorage(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
 export const formatJakartaTime = (date: Date = new Date()): string => {
-  const formatter = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Jakarta',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  });
-  // 'en-GB' format returns 'HH:MM:SS'. We replace any period with colon just in case
-  return formatter.format(date).replace(/\./g, ':');
+  try {
+    const formatter = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Jakarta',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    });
+    // 'en-GB' format returns 'HH:MM:SS'. We replace any period with colon just in case
+    return formatter.format(date).replace(/\./g, ':');
+  } catch {
+    const hh = String(date.getHours()).padStart(2, '0');
+    const mm = String(date.getMinutes()).padStart(2, '0');
+    const ss = String(date.getSeconds()).padStart(2, '0');
+    return `${hh}:${mm}:${ss}`;
+  }
 };
 
 const STORAGE_KEYS = {
@@ -410,13 +441,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const currentDateString = getTodayDateString();
 
-  const formattedIndonesianDate = new Intl.DateTimeFormat('id-ID', {
-    weekday: 'long',
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-    timeZone: 'Asia/Jakarta',
-  }).format(currentTime);
+  const formattedIndonesianDate = (() => {
+    try {
+      return new Intl.DateTimeFormat('id-ID', {
+        weekday: 'long',
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+        timeZone: 'Asia/Jakarta',
+      }).format(currentTime);
+    } catch {
+      return currentTime.toDateString();
+    }
+  })();
 
   // URL Path sync on mount
   useEffect(() => {
@@ -736,7 +773,12 @@ const normalizeSchoolName = (name?: string): string => {
         ]);
 
         if (cloudSettings) {
-          setSettings({ ...cloudSettings, schoolName: normalizeSchoolName(cloudSettings.schoolName) });
+          setSettings((prev) => ({
+            ...initialSettings,
+            ...prev,
+            ...cloudSettings,
+            schoolName: normalizeSchoolName(cloudSettings.schoolName || prev.schoolName),
+          }));
         }
         if (cloudStudents && cloudStudents.length > 0) setStudents(cloudStudents);
         if (cloudAttendance && cloudAttendance.length > 0) setAttendance(cloudAttendance);
@@ -781,7 +823,12 @@ const normalizeSchoolName = (name?: string): string => {
           fetchCloudExamInstruments(),
         ]);
         if (cloudSettings) {
-          setSettings({ ...cloudSettings, schoolName: normalizeSchoolName(cloudSettings.schoolName) });
+          setSettings((prev) => ({
+            ...initialSettings,
+            ...prev,
+            ...cloudSettings,
+            schoolName: normalizeSchoolName(cloudSettings.schoolName || prev.schoolName),
+          }));
         }
         if (cloudExamConfigs) {
           setExamConfigs((prev) => ({ ...prev, ...cloudExamConfigs }));
@@ -861,12 +908,12 @@ const normalizeSchoolName = (name?: string): string => {
 
           const unsubTeachers = subscribeCloudTeachers((cloudTeachers) => {
             if (cloudTeachers && cloudTeachers.length > 0) {
-              if (!localStorage.getItem(MAPEL_TEACHERS_SEED_KEY)) {
+              if (!safeGetLocalStorage(MAPEL_TEACHERS_SEED_KEY)) {
                 const existingIds = new Set(cloudTeachers.map((t) => t.id));
                 const missingPresets = initialTeachers.filter(
                   (t) => PRESET_SUBJECT_TEACHER_IDS.has(t.id) && !existingIds.has(t.id)
                 );
-                localStorage.setItem(MAPEL_TEACHERS_SEED_KEY, 'true');
+                safeSetLocalStorage(MAPEL_TEACHERS_SEED_KEY, 'true');
                 if (missingPresets.length > 0) {
                   missingPresets.forEach((t) => saveCloudTeacher(t));
                   setTeachers([...cloudTeachers, ...missingPresets]);
@@ -880,12 +927,12 @@ const normalizeSchoolName = (name?: string): string => {
 
           const unsubUsers = subscribeCloudUsers((cloudUsers) => {
             if (cloudUsers && cloudUsers.length > 0) {
-              if (!localStorage.getItem(MAPEL_USERS_SEED_KEY)) {
+              if (!safeGetLocalStorage(MAPEL_USERS_SEED_KEY)) {
                 const existingIds = new Set(cloudUsers.map((u) => u.id));
                 const missingPresets = initialUsers.filter(
                   (u) => PRESET_SUBJECT_USER_IDS.has(u.id) && !existingIds.has(u.id)
                 );
-                localStorage.setItem(MAPEL_USERS_SEED_KEY, 'true');
+                safeSetLocalStorage(MAPEL_USERS_SEED_KEY, 'true');
                 if (missingPresets.length > 0) {
                   missingPresets.forEach((u) => saveCloudUser(u));
                   setUsers([...cloudUsers, ...missingPresets]);
@@ -910,10 +957,12 @@ const normalizeSchoolName = (name?: string): string => {
           unsubs.push(unsubExamSchedules);
 
           const unsubSettings = subscribeCloudSettings((cloudSettings) => {
-            setSettings({
+            setSettings((prev) => ({
+              ...initialSettings,
+              ...prev,
               ...cloudSettings,
-              schoolName: normalizeSchoolName(cloudSettings.schoolName),
-            });
+              schoolName: normalizeSchoolName(cloudSettings.schoolName || prev.schoolName),
+            }));
           });
           unsubs.push(unsubSettings);
 
@@ -1089,8 +1138,8 @@ const normalizeSchoolName = (name?: string): string => {
       };
 
       setCurrentUser(userObj);
-      localStorage.setItem(STORAGE_KEYS.AUTH_USER, JSON.stringify(userObj));
-      localStorage.setItem(STORAGE_KEYS.ADMIN_AUTH, 'true');
+      safeSetLocalStorage(STORAGE_KEYS.AUTH_USER, JSON.stringify(userObj));
+      safeSetLocalStorage(STORAGE_KEYS.ADMIN_AUTH, 'true');
       setViewModeState('admin');
       setActiveTab('dashboard');
       setIsLoginModalOpen(false);
@@ -1115,8 +1164,8 @@ const normalizeSchoolName = (name?: string): string => {
     ) {
       const adminObj = userPool.find((u) => u.role === 'ADMIN') || initialUsers[0];
       setCurrentUser(adminObj);
-      localStorage.setItem(STORAGE_KEYS.AUTH_USER, JSON.stringify(adminObj));
-      localStorage.setItem(STORAGE_KEYS.ADMIN_AUTH, 'true');
+      safeSetLocalStorage(STORAGE_KEYS.AUTH_USER, JSON.stringify(adminObj));
+      safeSetLocalStorage(STORAGE_KEYS.ADMIN_AUTH, 'true');
       setViewModeState('admin');
       setActiveTab('dashboard');
       setIsLoginModalOpen(false);
@@ -1134,8 +1183,8 @@ const normalizeSchoolName = (name?: string): string => {
 
   const logout = () => {
     setCurrentUser(null);
-    localStorage.removeItem(STORAGE_KEYS.AUTH_USER);
-    localStorage.removeItem(STORAGE_KEYS.ADMIN_AUTH);
+    safeRemoveLocalStorage(STORAGE_KEYS.AUTH_USER);
+    safeRemoveLocalStorage(STORAGE_KEYS.ADMIN_AUTH);
     setViewModeState('landing');
     window.history.pushState({}, '', '/');
     showSuccessToast('Berhasil logout dari sistem.');
@@ -1160,41 +1209,41 @@ const normalizeSchoolName = (name?: string): string => {
     }, durationMs);
   }, []);
 
-  // Save to localStorage
+  // Save to localStorage safely
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
+    safeSetLocalStorage(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
   }, [settings]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.CLASSES, JSON.stringify(classes));
+    safeSetLocalStorage(STORAGE_KEYS.CLASSES, JSON.stringify(classes));
   }, [classes]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.TEACHERS, JSON.stringify(teachers));
+    safeSetLocalStorage(STORAGE_KEYS.TEACHERS, JSON.stringify(teachers));
   }, [teachers]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
+    safeSetLocalStorage(STORAGE_KEYS.USERS, JSON.stringify(users));
   }, [users]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.STUDENTS, JSON.stringify(students));
+    safeSetLocalStorage(STORAGE_KEYS.STUDENTS, JSON.stringify(students));
   }, [students]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.ATTENDANCE, JSON.stringify(attendance));
+    safeSetLocalStorage(STORAGE_KEYS.ATTENDANCE, JSON.stringify(attendance));
   }, [attendance]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.EXAM_SCHEDULES, JSON.stringify(examSchedules));
+    safeSetLocalStorage(STORAGE_KEYS.EXAM_SCHEDULES, JSON.stringify(examSchedules));
   }, [examSchedules]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.EXAM_CONFIGS, JSON.stringify(examConfigs));
+    safeSetLocalStorage(STORAGE_KEYS.EXAM_CONFIGS, JSON.stringify(examConfigs));
   }, [examConfigs]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.EXAM_INSTRUMENTS, JSON.stringify(examInstruments));
+    safeSetLocalStorage(STORAGE_KEYS.EXAM_INSTRUMENTS, JSON.stringify(examInstruments));
   }, [examInstruments]);
 
   // =========================================================================
@@ -1269,7 +1318,7 @@ const normalizeSchoolName = (name?: string): string => {
   const accessibleStudents = useMemo(
     () =>
       hasRestrictedGuruScope
-        ? sortedStudents.filter((s) => allowedClassSet.has(s.className.toLowerCase()))
+        ? sortedStudents.filter((s) => allowedClassSet.has((s.className || '').toLowerCase()))
         : sortedStudents,
     [hasRestrictedGuruScope, sortedStudents, allowedClassSet]
   );
@@ -1277,7 +1326,7 @@ const normalizeSchoolName = (name?: string): string => {
   const accessibleAttendance = useMemo(
     () =>
       hasRestrictedGuruScope
-        ? attendance.filter((a) => allowedClassSet.has(a.className.toLowerCase()))
+        ? attendance.filter((a) => allowedClassSet.has((a.className || '').toLowerCase()))
         : attendance,
     [hasRestrictedGuruScope, attendance, allowedClassSet]
   );
@@ -1288,7 +1337,7 @@ const normalizeSchoolName = (name?: string): string => {
       let base = sortedClasses.filter((c) => (c.academicYear || '2026/2027') === activeYear);
       if (base.length === 0) base = sortedClasses;
       return hasRestrictedGuruScope
-        ? base.filter((c) => allowedClassSet.has(c.name.toLowerCase()))
+        ? base.filter((c) => allowedClassSet.has((c.name || '').toLowerCase()))
         : base;
     },
     [hasRestrictedGuruScope, sortedClasses, allowedClassSet, settings.activeAcademicYear]
@@ -1297,7 +1346,7 @@ const normalizeSchoolName = (name?: string): string => {
   const accessibleExamSchedules = useMemo(
     () =>
       hasRestrictedGuruScope
-        ? examSchedules.filter((e) => allowedClassSet.has(e.className.toLowerCase()))
+        ? examSchedules.filter((e) => allowedClassSet.has((e.className || '').toLowerCase()))
         : examSchedules,
     [hasRestrictedGuruScope, examSchedules, allowedClassSet]
   );
@@ -1305,7 +1354,7 @@ const normalizeSchoolName = (name?: string): string => {
   const accessibleGradeKatrolSheets = useMemo(
     () =>
       hasRestrictedGuruScope
-        ? gradeKatrolSheets.filter((g) => allowedClassSet.has(g.className.toLowerCase()))
+        ? gradeKatrolSheets.filter((g) => allowedClassSet.has((g.className || '').toLowerCase()))
         : gradeKatrolSheets,
     [hasRestrictedGuruScope, gradeKatrolSheets, allowedClassSet]
   );
