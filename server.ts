@@ -52,6 +52,53 @@ function clipText(val: unknown, maxLen: number): string {
   return val.trim().slice(0, maxLen);
 }
 
+function isTransientHighDemandError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  const lower = msg.toLowerCase();
+  if (
+    lower.includes('400') ||
+    lower.includes('401') ||
+    lower.includes('403') ||
+    lower.includes('permission_denied') ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('unauthenticated')
+  ) {
+    return false;
+  }
+  const errObj =
+    typeof err === 'object' && err !== null ? (err as Record<string, unknown>) : null;
+  const statusCode = errObj?.status ?? errObj?.code;
+  if (statusCode === 503 || statusCode === '503' || statusCode === 'UNAVAILABLE') {
+    return true;
+  }
+  return (
+    lower.includes('503') ||
+    lower.includes('unavailable') ||
+    lower.includes('high demand')
+  );
+}
+
+async function generateContentWithRetry(
+  ai: GoogleGenAI,
+  params: Parameters<GoogleGenAI['models']['generateContent']>[0]
+) {
+  const retryDelaysMs = [2000, 5000];
+  const maxAttempts = 3;
+  let lastError: unknown;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      return await ai.models.generateContent(params);
+    } catch (err: unknown) {
+      lastError = err;
+      if (!isTransientHighDemandError(err) || attempt >= maxAttempts - 1) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]));
+    }
+  }
+  throw lastError;
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '15mb' }));
@@ -126,8 +173,8 @@ async function startServer() {
         '5. Isi kegiatanPendahuluan, kegiatanInti, kegiatanPenutup, asesmen, dan mediaSumber secara praktis agar guru dapat langsung mencetak atau memakainya di kelas.',
       ].join('\n');
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateContentWithRetry(ai, {
+        model: 'gemini-2.5-flash',
         contents: prompt,
         config: {
           systemInstruction:
@@ -359,8 +406,8 @@ async function startServer() {
           }
         : instructionPrompt;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateContentWithRetry(ai, {
+        model: 'gemini-2.5-flash',
         contents,
         config: {
           systemInstruction:
