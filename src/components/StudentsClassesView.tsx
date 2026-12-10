@@ -28,7 +28,7 @@ import {
   CalendarDays,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { ClassRoom, ImportPreviewResult, LessonScheduleEntry, Student } from '../types';
+import { ClassRoom, ImportPreviewResult, LessonScheduleEntry, RombelScheduleRecord, SharedSchoolAssets, Student } from '../types';
 import { showConfirmDialog, showSuccessToast, showWarningToast } from '../utils/alerts';
 import {
   downloadStudentExcelTemplate,
@@ -44,6 +44,7 @@ import {
   batchSaveCloudRombelSchedules,
   saveCloudRombelSchedule,
   subscribeCloudRombelSchedules,
+  subscribeCloudSchoolAssets,
 } from '../services/firestoreService';
 import {
   ClassScheduleModal,
@@ -151,9 +152,15 @@ export const StudentsClassesView: React.FC = () => {
     loadRombelSchedules()
   );
   const [scheduleTargetClass, setScheduleTargetClass] = useState<ClassRoom | null>(null);
+  const [sharedAssets, setSharedAssets] = useState<SharedSchoolAssets | null>(null);
   const schedulesMapRef = useRef<Record<string, LessonScheduleEntry[]>>(schedulesMap);
   schedulesMapRef.current = schedulesMap;
+  const classesRef = useRef<ClassRoom[]>(classes);
+  classesRef.current = classes;
   const hasSyncedInitialSchedulesRef = useRef(false);
+  const pendingScheduleSavesRef = useRef<
+    Record<string, { timer: ReturnType<typeof setTimeout>; record: RombelScheduleRecord }>
+  >({});
 
   useEffect(() => {
     const unsub = subscribeCloudRombelSchedules((cloudRecords) => {
@@ -162,18 +169,25 @@ export const StudentsClassesView: React.FC = () => {
         if (cloudRecords.length === 0) {
           const localKeys = Object.keys(schedulesMapRef.current);
           if (localKeys.length > 0) {
-            const batchPayload = localKeys.map((key) => {
+            const seenIds = new Set<string>();
+            const batchPayload: RombelScheduleRecord[] = [];
+            localKeys.forEach((key) => {
               const entries = schedulesMapRef.current[key] || [];
-              const matchedCls = classes.find((c) => c.id === key || c.name === key);
-              return {
-                id: matchedCls?.id || key,
-                classId: matchedCls?.id || key,
+              const matchedCls = classesRef.current.find((c) => c.id === key || c.name === key);
+              const docId = matchedCls?.id || key;
+              if (seenIds.has(docId)) return;
+              seenIds.add(docId);
+              batchPayload.push({
+                id: docId,
+                classId: docId,
                 className: matchedCls?.name || key,
                 entries,
                 updatedAt: Date.now(),
-              };
+              });
             });
-            batchSaveCloudRombelSchedules(batchPayload).catch(() => {});
+            if (batchPayload.length > 0) {
+              batchSaveCloudRombelSchedules(batchPayload).catch(() => {});
+            }
           }
           return;
         }
@@ -195,8 +209,25 @@ export const StudentsClassesView: React.FC = () => {
         });
       }
     });
-    return () => unsub();
-  }, [classes]);
+
+    const unsubAssets = subscribeCloudSchoolAssets((assets) => {
+      setSharedAssets(assets);
+    });
+
+    return () => {
+      unsub();
+      unsubAssets();
+      const pendingKeys = Object.keys(pendingScheduleSavesRef.current);
+      pendingKeys.forEach((key) => {
+        const pending = pendingScheduleSavesRef.current[key];
+        if (pending) {
+          clearTimeout(pending.timer);
+          saveCloudRombelSchedule(pending.record).catch(() => {});
+          delete pendingScheduleSavesRef.current[key];
+        }
+      });
+    };
+  }, []);
 
   const handleUpdateClassSchedule = (
     classRoom: ClassRoom,
@@ -207,16 +238,34 @@ export const StudentsClassesView: React.FC = () => {
         ...prev,
         [classRoom.id]: nextEntries,
       };
+      if (classRoom.name) {
+        updated[classRoom.name] = nextEntries;
+      }
       saveRombelSchedules(updated);
       return updated;
     });
-    saveCloudRombelSchedule({
+
+    const record: RombelScheduleRecord = {
       id: classRoom.id,
       classId: classRoom.id,
       className: classRoom.name,
       entries: nextEntries,
       updatedAt: Date.now(),
-    }).catch((err) => console.warn('[Schedules] Cloud save warning:', err));
+    };
+
+    const existing = pendingScheduleSavesRef.current[classRoom.id];
+    if (existing) {
+      clearTimeout(existing.timer);
+    }
+
+    const timer = setTimeout(() => {
+      delete pendingScheduleSavesRef.current[classRoom.id];
+      saveCloudRombelSchedule(record).catch((err) =>
+        console.warn('[Schedules] Cloud save warning:', err)
+      );
+    }, 500);
+
+    pendingScheduleSavesRef.current[classRoom.id] = { timer, record };
   };
 
   const handleOpenScheduleForFilter = () => {
@@ -1730,7 +1779,12 @@ export const StudentsClassesView: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => printRombelSchedulesHtml(classes, schedulesMap, teachers, settings)}
+                onClick={() =>
+                  printRombelSchedulesHtml(accessibleClasses, schedulesMap, teachers, settings, {
+                    sharedAssets,
+                    includeStampAndSign: true,
+                  })
+                }
                 className="px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs uppercase tracking-wider shadow-md flex items-center space-x-1.5 cursor-pointer"
                 title="Cetak Jadwal Pelajaran seluruh rombel (Senin - Sabtu)"
               >
@@ -2754,6 +2808,7 @@ export const StudentsClassesView: React.FC = () => {
           teachers={teachers}
           settings={settings}
           schedulesMap={schedulesMap}
+          sharedAssets={sharedAssets}
           onUpdateClassSchedule={handleUpdateClassSchedule}
           onClose={() => setScheduleTargetClass(null)}
         />

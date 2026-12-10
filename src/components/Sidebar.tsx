@@ -18,6 +18,7 @@ import {
   TrendingUp,
   Award,
   Calendar,
+  CalendarDays,
   ClipboardCheck,
   UserCheck,
   Receipt,
@@ -25,6 +26,7 @@ import {
   Landmark,
   FolderOpen,
   BookOpen,
+  Layers,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { ActiveTab } from '../types';
@@ -103,10 +105,22 @@ export const Sidebar: React.FC = () => {
           icon: Landmark,
         },
         {
+          id: 'rombel',
+          label: 'Ruang Rombel',
+          subLabel: 'CP, Modul Ajar, Jurnal & Absen',
+          icon: Layers,
+        },
+        {
           id: 'students',
           label: 'Data Siswa',
           subLabel: `${accessibleStudents.length} Siswa (${guruClassBadge})`,
           icon: Users,
+        },
+        {
+          id: 'schedules',
+          label: 'Jadwal Pelajaran',
+          subLabel: 'Jadwal Rombel (Tambah/Edit/Cetak)',
+          icon: CalendarDays,
         },
         {
           id: 'teachers',
@@ -199,6 +213,18 @@ export const Sidebar: React.FC = () => {
           label: 'Data Siswa & Kelas',
           subLabel: `${accessibleStudents.length} Siswa Terdaftar`,
           icon: Users,
+        },
+        {
+          id: 'rombel',
+          label: 'Ruang Rombel',
+          subLabel: 'CP, Modul Ajar, Jurnal & Absen Kelas',
+          icon: Layers,
+        },
+        {
+          id: 'schedules',
+          label: 'Jadwal Pelajaran',
+          subLabel: 'Per Rombel (Tambah/Edit/Hapus/Cetak)',
+          icon: CalendarDays,
         },
         {
           id: 'teachers',

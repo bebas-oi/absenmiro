@@ -745,11 +745,97 @@ export interface RombelScheduleRecord {
   updatedAt: number;
 }
 
+export type RombelWorkspaceItemType =
+  | 'cp'
+  | 'modul_ajar'
+  | 'jurnal'
+  | 'bimbingan'
+  | 'inventaris'
+  | 'tautan';
+
+export interface RombelWorkspaceItem {
+  id: string;
+  classId: string;
+  className: string;
+  academicYear: string;
+  semester: 'Ganjil' | 'Genap';
+  itemType: RombelWorkspaceItemType;
+  title: string;
+  subject?: string;
+  fase?: string;
+  code?: string;
+  elemen?: string;
+  cpDescription?: string;
+  tujuanPembelajaran?: string;
+  materiPokok?: string;
+  alokasiWaktu?: string;
+  pertemuanKe?: string;
+  profilP5?: string;
+  pemahamanBermakna?: string;
+  kegiatanPendahuluan?: string;
+  kegiatanInti?: string;
+  kegiatanPenutup?: string;
+  asesmen?: string;
+  mediaSumber?: string;
+  date?: string;
+  jamKe?: string;
+  hadirCount?: number;
+  tidakHadirCount?: number;
+  refleksi?: string;
+  statusPelaksanaan?: string;
+  studentName?: string;
+  category?: string;
+  description?: string;
+  followUp?: string;
+  quantity?: number;
+  condition?: string;
+  resourceUrl?: string;
+  createdBy: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PiketDayAssignment {
+  day: LessonDay;
+  students: string[];
+  tasks: string;
+}
+
+export interface ClassOrgSection {
+  id: string;
+  role: string;
+  members: string[];
+}
+
+export interface ClassOrganizationStructure {
+  waliKelas: string;
+  ketua: string;
+  wakilKetua: string;
+  sekretaris1: string;
+  sekretaris2: string;
+  bendahara1: string;
+  bendahara2: string;
+  motto?: string;
+  sections: ClassOrgSection[];
+}
+
+export interface RombelBoardRecord {
+  id: string; // sanitized classId
+  classId: string;
+  className: string;
+  academicYear: string;
+  piketDays: PiketDayAssignment[];
+  structure: ClassOrganizationStructure;
+  updatedAt: number;
+}
+
 export type ActiveTab =
   | 'kiosk'
   | 'dashboard'
   | 'profile'
   | 'students'
+  | 'rombel'
+  | 'schedules'
   | 'teachers'
   | 'users'
   | 'reports'
@@ -764,4 +850,5 @@ export type ActiveTab =
   | 'letters'
   | 'files'
   | 'settings';
+
 

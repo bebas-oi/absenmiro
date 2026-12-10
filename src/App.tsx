@@ -60,6 +60,12 @@ const BerkasView = lazy(() =>
 const TahfidzReportView = lazy(() =>
   import('./components/TahfidzReportView').then((m) => ({ default: m.TahfidzReportView }))
 );
+const LessonSchedulesView = lazy(() =>
+  import('./components/LessonSchedulesView').then((m) => ({ default: m.LessonSchedulesView }))
+);
+const RombelWorkspaceView = lazy(() =>
+  import('./components/RombelWorkspaceView').then((m) => ({ default: m.RombelWorkspaceView }))
+);
 
 const ViewLoadingFallback: React.FC = () => (
   <div className="flex items-center justify-center h-64 w-full">
@@ -101,6 +107,8 @@ const MainLayout: React.FC = () => {
               {activeTab === 'dashboard' && <DashboardView />}
               {activeTab === 'profile' && <SchoolProfileView />}
               {activeTab === 'students' && <StudentsClassesView />}
+              {activeTab === 'rombel' && <RombelWorkspaceView />}
+              {activeTab === 'schedules' && <LessonSchedulesView />}
               {activeTab === 'teachers' && <TeachersView />}
               {activeTab === 'users' && !isGuru && <UserManagementView />}
               {activeTab === 'users' && isGuru && <DashboardView />}

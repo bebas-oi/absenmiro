@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   CalendarDays,
+  Check,
   Clock,
   Copy,
   Edit2,
@@ -8,10 +9,18 @@ import {
   Plus,
   Printer,
   RotateCcw,
+  Stamp,
   Trash2,
   X,
 } from 'lucide-react';
-import { ClassRoom, LessonDay, LessonScheduleEntry, SchoolSettings, Teacher } from '../types';
+import {
+  ClassRoom,
+  LessonDay,
+  LessonScheduleEntry,
+  SchoolSettings,
+  SharedSchoolAssets,
+  Teacher,
+} from '../types';
 import { showConfirmDialog, showSuccessToast, showWarningToast } from '../utils/alerts';
 import { buildOfficialKopHtml, printHtmlDocument } from '../utils/printUtils';
 
@@ -46,6 +55,7 @@ const MI_SUBJECT_SUGGESTIONS = [
   'Upacara Bendera',
   'Istirahat',
   'Sholat Dhuha & Pembiasaan',
+  'Ekstrakurikuler / Pramuka',
 ];
 
 export function loadRombelSchedules(): Record<string, LessonScheduleEntry[]> {
@@ -153,7 +163,7 @@ export function createDefaultScheduleForClass(
     { start: '07:35', end: '08:10' },
     { start: '08:10', end: '08:45' },
     { start: '08:45', end: '09:20' },
-    { start: '09:20', end: '09:40' }, // Istirahat
+    { start: '09:20', end: '09:40' },
     { start: '09:40', end: '10:15' },
     { start: '10:15', end: '10:50' },
   ];
@@ -226,7 +236,11 @@ export function printRombelSchedulesHtml(
   targetClasses: ClassRoom[],
   schedulesMap: Record<string, LessonScheduleEntry[]>,
   teachers: Teacher[],
-  settings: SchoolSettings
+  settings: SchoolSettings,
+  options?: {
+    sharedAssets?: SharedSchoolAssets | null;
+    includeStampAndSign?: boolean;
+  }
 ): void {
   if (targetClasses.length === 0) {
     showWarningToast('Tidak ada rombel kelas yang dapat dicetak jadwalnya.');
@@ -240,6 +254,10 @@ export function printRombelSchedulesHtml(
     year: 'numeric',
   }).format(new Date());
 
+  const showStampSign = options?.includeStampAndSign !== false;
+  const stampUrl = showStampSign ? options?.sharedAssets?.customStampUrl : undefined;
+  const signUrl = showStampSign ? options?.sharedAssets?.customSignatureUrl : undefined;
+
   const pagesHtml = targetClasses
     .map((cls, pageIdx) => {
       const entries = getScheduleForClass(schedulesMap, cls, teachers);
@@ -250,7 +268,6 @@ export function printRombelSchedulesHtml(
       const waliNip = homeroom?.nip && homeroom.nip !== '-' ? homeroom.nip : '-';
       const yearLabel = cls.academicYear || settings.activeAcademicYear || '2026/2027';
 
-      // Collect unique time slots across Monday–Saturday sorted chronologically
       const slotMap = new Map<
         string,
         { key: string; timeStart: string; timeEnd: string; isBreak: boolean; periodLabel: string }
@@ -273,7 +290,6 @@ export function printRombelSchedulesHtml(
         a.timeStart.localeCompare(b.timeStart)
       );
 
-      // Re-number non-break rows cleanly if needed
       let jpCounter = 0;
       const rowsHtml = slots
         .map((slot) => {
@@ -391,7 +407,18 @@ export function printRombelSchedulesHtml(
             <div class="sign-box">
               <p style="margin:0;">Mengetahui,</p>
               <p style="margin:2px 0 0 0;font-weight:700;">Kepala Madrasah</p>
-              <div class="sign-space"></div>
+              <div class="sign-space" style="position:relative;">
+                ${
+                  stampUrl
+                    ? `<img src="${escapeHtml(stampUrl)}" alt="Stempel" style="position:absolute;left:18px;top:-8px;width:62px;height:62px;object-fit:contain;opacity:0.88;pointer-events:none;" />`
+                    : ''
+                }
+                ${
+                  signUrl
+                    ? `<img src="${escapeHtml(signUrl)}" alt="TTD Kepala Madrasah" style="position:relative;z-index:2;height:48px;max-width:140px;object-fit:contain;margin:0 auto;display:block;" />`
+                    : ''
+                }
+              </div>
               <p style="margin:0;font-weight:800;text-decoration:underline;">${escapeHtml(settings.headmaster)}</p>
               <p style="margin:2px 0 0 0;font-size:10px;color:#334155;">NIP. ${escapeHtml(settings.headmasterNip || '-')}</p>
             </div>
@@ -505,7 +532,7 @@ export function printRombelSchedulesHtml(
             font-size: 10.5px;
           }
           .sign-box { text-align: center; width: 230px; }
-          .sign-space { height: 46px; }
+          .sign-space { height: 48px; }
         </style>
       </head>
       <body>
@@ -517,28 +544,45 @@ export function printRombelSchedulesHtml(
   printHtmlDocument(html);
 }
 
-interface ClassScheduleModalProps {
+interface EntryDraftForm {
+  editingId: string | null;
+  day: LessonDay;
+  period: number;
+  timeStart: string;
+  timeEnd: string;
+  subject: string;
+  teacherName: string;
+  isBreak: boolean;
+}
+
+export interface RombelScheduleWorkspaceProps {
   cls: ClassRoom;
   allClasses: ClassRoom[];
   teachers: Teacher[];
   settings: SchoolSettings;
   schedulesMap: Record<string, LessonScheduleEntry[]>;
+  sharedAssets?: SharedSchoolAssets | null;
   onUpdateClassSchedule: (classRoom: ClassRoom, nextEntries: LessonScheduleEntry[]) => void;
-  onClose: () => void;
+  onClose?: () => void;
+  isModal?: boolean;
 }
 
-export const ClassScheduleModal: React.FC<ClassScheduleModalProps> = ({
+export const RombelScheduleWorkspace: React.FC<RombelScheduleWorkspaceProps> = ({
   cls,
   allClasses,
   teachers,
   settings,
   schedulesMap,
+  sharedAssets,
   onUpdateClassSchedule,
   onClose,
+  isModal = false,
 }) => {
   const [viewMode, setViewMode] = useState<'weekly' | 'edit_day'>('weekly');
   const [activeDay, setActiveDay] = useState<LessonDay>('Senin');
   const [copySourceId, setCopySourceId] = useState<string>('');
+  const [includeStampAndSign, setIncludeStampAndSign] = useState(true);
+  const [entryFormModal, setEntryFormModal] = useState<EntryDraftForm | null>(null);
 
   const entries = useMemo(
     () => getScheduleForClass(schedulesMap, cls, teachers),
@@ -554,7 +598,6 @@ export const ClassScheduleModal: React.FC<ClassScheduleModalProps> = ({
     [entries, activeDay]
   );
 
-  // Weekly grid unique time slots
   const weeklySlots = useMemo(() => {
     const slotMap = new Map<string, { key: string; timeStart: string; timeEnd: string }>();
     entries.forEach((e) => {
@@ -576,43 +619,139 @@ export const ClassScheduleModal: React.FC<ClassScheduleModalProps> = ({
     [allClasses, cls.id]
   );
 
-  const handleAddEntryForDay = (isBreak = false) => {
-    const sorted = sortEntriesChronologically(entries.filter((e) => e.day === activeDay));
+  const openAddEntryModal = (options?: {
+    day?: LessonDay;
+    timeStart?: string;
+    timeEnd?: string;
+    isBreak?: boolean;
+    period?: number;
+  }) => {
+    const targetDay = options?.day || activeDay;
+    const sorted = sortEntriesChronologically(entries.filter((e) => e.day === targetDay));
     const last = sorted[sorted.length - 1];
-    const nextStart = last ? last.timeEnd : '07:00';
-    const nextEnd = addMinutesToTimeStr(nextStart, isBreak ? 20 : 35);
+    const defaultStart = options?.timeStart || (last ? last.timeEnd : '07:00');
+    const isBreak = Boolean(options?.isBreak);
+    const defaultEnd =
+      options?.timeEnd || addMinutesToTimeStr(defaultStart, isBreak ? 20 : 35);
     const maxPeriod = sorted.reduce((acc, cur) => Math.max(acc, cur.period || 0), 0);
 
-    const newItem: LessonScheduleEntry = {
-      id: `sch-${cls.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      day: activeDay,
-      period: isBreak ? 0 : maxPeriod + 1,
-      timeStart: nextStart,
-      timeEnd: nextEnd,
-      subject: isBreak ? 'Istirahat' : 'Mata Pelajaran Baru',
+    setEntryFormModal({
+      editingId: null,
+      day: targetDay,
+      period: options?.period ?? (isBreak ? 0 : maxPeriod + 1),
+      timeStart: defaultStart,
+      timeEnd: defaultEnd,
+      subject: isBreak ? 'Istirahat' : '',
       teacherName: isBreak ? '' : homeroom?.name || '',
       isBreak,
-    };
-
-    onUpdateClassSchedule(cls, [...entries, newItem]);
-    showSuccessToast(
-      isBreak
-        ? `Jam istirahat ditambahkan ke hari ${activeDay}.`
-        : `Jam ke-${maxPeriod + 1} ditambahkan ke hari ${activeDay}.`
-    );
+    });
   };
 
-  const handleUpdateEntry = (
-    entryId: string,
-    patch: Partial<LessonScheduleEntry>
-  ) => {
+  const openEditEntryModal = (entry: LessonScheduleEntry) => {
+    setEntryFormModal({
+      editingId: entry.id,
+      day: entry.day,
+      period: entry.period || 1,
+      timeStart: entry.timeStart,
+      timeEnd: entry.timeEnd,
+      subject: entry.subject,
+      teacherName: entry.teacherName || '',
+      isBreak: Boolean(entry.isBreak),
+    });
+  };
+
+  const handleSaveEntryModal = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!entryFormModal) return;
+
+    const cleanSubject = entryFormModal.isBreak
+      ? entryFormModal.subject.trim() || 'Istirahat'
+      : entryFormModal.subject.trim();
+
+    if (!cleanSubject) {
+      showWarningToast('Nama mata pelajaran atau kegiatan wajib diisi.');
+      return;
+    }
+    if (!entryFormModal.timeStart || !entryFormModal.timeEnd) {
+      showWarningToast('Jam mulai dan jam selesai wajib diisi.');
+      return;
+    }
+
+    if (entryFormModal.editingId) {
+      const next = entries.map((item) =>
+        item.id === entryFormModal.editingId
+          ? {
+              ...item,
+              day: entryFormModal.day,
+              period: entryFormModal.isBreak ? 0 : Math.max(1, Number(entryFormModal.period) || 1),
+              timeStart: entryFormModal.timeStart,
+              timeEnd: entryFormModal.timeEnd,
+              subject: cleanSubject,
+              teacherName: entryFormModal.isBreak ? '' : entryFormModal.teacherName.trim(),
+              isBreak: entryFormModal.isBreak,
+            }
+          : item
+      );
+      onUpdateClassSchedule(cls, next);
+      showSuccessToast(`Jadwal ${cleanSubject} (${entryFormModal.day}) berhasil diperbarui.`);
+    } else {
+      const newItem: LessonScheduleEntry = {
+        id: `sch-${cls.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        day: entryFormModal.day,
+        period: entryFormModal.isBreak ? 0 : Math.max(1, Number(entryFormModal.period) || 1),
+        timeStart: entryFormModal.timeStart,
+        timeEnd: entryFormModal.timeEnd,
+        subject: cleanSubject,
+        teacherName: entryFormModal.isBreak ? '' : entryFormModal.teacherName.trim(),
+        isBreak: entryFormModal.isBreak,
+      };
+      onUpdateClassSchedule(cls, [...entries, newItem]);
+      showSuccessToast(`${cleanSubject} ditambahkan ke hari ${entryFormModal.day}.`);
+    }
+
+    setActiveDay(entryFormModal.day);
+    setEntryFormModal(null);
+  };
+
+  const handleUpdateEntry = (entryId: string, patch: Partial<LessonScheduleEntry>) => {
     const next = entries.map((e) => (e.id === entryId ? { ...e, ...patch } : e));
     onUpdateClassSchedule(cls, next);
   };
 
-  const handleDeleteEntry = (entryId: string) => {
-    const next = entries.filter((e) => e.id !== entryId);
+  const handleDeleteEntry = async (entry: LessonScheduleEntry, askConfirm = false) => {
+    if (askConfirm) {
+      const ok = await showConfirmDialog(
+        'Hapus Jadwal Ini?',
+        `Hapus "${entry.subject}" pada hari ${entry.day} (${entry.timeStart} - ${entry.timeEnd}) dari ${cls.name}?`
+      );
+      if (!ok) return;
+    }
+    const next = entries.filter((e) => e.id !== entry.id);
     onUpdateClassSchedule(cls, next);
+    showSuccessToast(`"${entry.subject}" (${entry.day}) dihapus dari jadwal.`);
+  };
+
+  const handleClearDay = async () => {
+    if (dayEntries.length === 0) return;
+    const ok = await showConfirmDialog(
+      `Hapus Jadwal Hari ${activeDay}?`,
+      `Seluruh ${dayEntries.length} baris jadwal hari ${activeDay} untuk ${cls.name} akan dihapus. Lanjutkan?`
+    );
+    if (!ok) return;
+    const next = entries.filter((e) => e.day !== activeDay);
+    onUpdateClassSchedule(cls, next);
+    showSuccessToast(`Seluruh jadwal hari ${activeDay} (${cls.name}) telah dihapus.`);
+  };
+
+  const handleClearAllClassSchedule = async () => {
+    if (entries.length === 0) return;
+    const ok = await showConfirmDialog(
+      `Kosongkan Semua Jadwal ${cls.name}?`,
+      `Semua jadwal Senin sampai Sabtu pada rombel ${cls.name} akan dihapus bersih agar Anda dapat mengisi ulang dari awal. Lanjutkan?`
+    );
+    if (!ok) return;
+    onUpdateClassSchedule(cls, []);
+    showSuccessToast(`Semua jadwal rombel ${cls.name} telah dikosongkan.`);
   };
 
   const handleCopyFromClass = () => {
@@ -623,17 +762,17 @@ export const ClassScheduleModal: React.FC<ClassScheduleModalProps> = ({
     const srcCls = allClasses.find((c) => c.id === copySourceId);
     if (!srcCls) return;
     const srcEntries = getScheduleForClass(schedulesMap, srcCls, teachers);
+    const srcHomeroomName =
+      teachers.find((t) => t.id === srcCls.homeroomTeacherId)?.name ||
+      teachers.find((t) => t.assignedClass === srcCls.name)?.name;
     const cloned: LessonScheduleEntry[] = srcEntries.map((item, idx) => ({
       ...item,
       id: `sch-${cls.id}-copy-${Date.now()}-${idx}`,
-      teacherName:
-        item.isBreak
-          ? ''
-          : item.teacherName ===
-              (teachers.find((t) => t.id === srcCls.homeroomTeacherId)?.name ||
-                teachers.find((t) => t.assignedClass === srcCls.name)?.name)
-            ? homeroom?.name || item.teacherName
-            : item.teacherName,
+      teacherName: item.isBreak
+        ? ''
+        : item.teacherName === srcHomeroomName
+        ? homeroom?.name || item.teacherName
+        : item.teacherName,
     }));
     onUpdateClassSchedule(cls, cloned);
     showSuccessToast(`Jadwal dari ${srcCls.name} berhasil disalin ke ${cls.name}.`);
@@ -650,52 +789,84 @@ export const ClassScheduleModal: React.FC<ClassScheduleModalProps> = ({
     showSuccessToast(`Jadwal ${cls.name} dikembalikan ke template standar.`);
   };
 
+  const hasCloudStampOrSign = Boolean(
+    sharedAssets?.customStampUrl || sharedAssets?.customSignatureUrl
+  );
+
   let weeklyJpNum = 0;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-950/75 backdrop-blur-xs animate-in fade-in"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      className={`bg-white flex flex-col overflow-hidden ${
+        isModal
+          ? 'rounded-3xl shadow-2xl w-full max-w-6xl max-h-[92vh] border border-slate-200'
+          : 'rounded-3xl shadow-xs border border-slate-200'
+      }`}
     >
-      <div className="bg-white rounded-3xl shadow-2xl w-full max-w-6xl max-h-[92vh] flex flex-col overflow-hidden border border-slate-200">
-        {/* Header */}
-        <div className="bg-gradient-to-br from-emerald-800 via-emerald-900 to-slate-900 p-5 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
-          <div>
-            <div className="flex items-center space-x-2 text-[10px] font-black uppercase tracking-widest text-emerald-300">
-              <CalendarDays className="w-3.5 h-3.5" />
-              <span>
-                Jadwal Pelajaran Rombel • TA {cls.academicYear || settings.activeAcademicYear}
-              </span>
-            </div>
-            <h3 className="text-lg sm:text-xl font-black uppercase tracking-tight mt-0.5">
-              Jadwal Pelajaran — {cls.name}
-            </h3>
-            <p className="text-xs text-emerald-100/80 font-medium mt-0.5">
-              Wali Kelas: <strong className="text-white">{homeroom?.name || 'Belum Ditentukan'}</strong> • Total{' '}
-              <strong className="text-white">{totalLessonsCount} JP / Minggu</strong>
-            </p>
+      {/* Header */}
+      <div className="bg-gradient-to-br from-emerald-800 via-emerald-900 to-slate-900 p-5 text-white flex flex-col lg:flex-row lg:items-center justify-between gap-3 shrink-0">
+        <div>
+          <div className="flex items-center space-x-2 text-[10px] font-black uppercase tracking-widest text-emerald-300">
+            <CalendarDays className="w-3.5 h-3.5" />
+            <span>
+              Jadwal Pelajaran Rombel • TA {cls.academicYear || settings.activeAcademicYear}
+            </span>
           </div>
+          <h3 className="text-lg sm:text-xl font-black uppercase tracking-tight mt-0.5">
+            Jadwal Pelajaran — {cls.name}
+          </h3>
+          <p className="text-xs text-emerald-100/80 font-medium mt-0.5">
+            Wali Kelas: <strong className="text-white">{homeroom?.name || 'Belum Ditentukan'}</strong> • Total{' '}
+            <strong className="text-white">{totalLessonsCount} JP / Minggu</strong>
+          </p>
+        </div>
 
-          <div className="flex flex-wrap items-center gap-2 self-start sm:self-center">
-            <button
-              type="button"
-              onClick={() => printRombelSchedulesHtml([cls], schedulesMap, teachers, settings)}
-              className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs uppercase tracking-wider flex items-center space-x-1.5 shadow-md cursor-pointer"
-            >
-              <Printer className="w-4 h-4" />
-              <span>Cetak Jadwal</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleResetToDefault}
-              className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs flex items-center space-x-1.5 cursor-pointer"
-              title="Reset ke template jadwal standar MI"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Reset Template</span>
-            </button>
+        <div className="flex flex-wrap items-center gap-2 self-start lg:self-center">
+          <button
+            type="button"
+            onClick={() => openAddEntryModal({ day: activeDay, isBreak: false })}
+            className="px-3.5 py-2 rounded-xl bg-white text-emerald-900 hover:bg-emerald-50 font-black text-xs uppercase tracking-wider flex items-center space-x-1.5 shadow-md cursor-pointer"
+          >
+            <Plus className="w-4 h-4 text-emerald-700" />
+            <span>Tambah Mapel</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              printRombelSchedulesHtml([cls], schedulesMap, teachers, settings, {
+                sharedAssets,
+                includeStampAndSign,
+              })
+            }
+            className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs uppercase tracking-wider flex items-center space-x-1.5 shadow-md cursor-pointer"
+          >
+            <Printer className="w-4 h-4" />
+            <span>Cetak Jadwal</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleResetToDefault}
+            className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs flex items-center space-x-1.5 cursor-pointer"
+            title="Isi ulang dari template jadwal standar MI"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Reset Template</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleClearAllClassSchedule}
+            disabled={entries.length === 0}
+            className="px-3 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 text-rose-100 border border-rose-400/30 font-bold text-xs flex items-center space-x-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            title="Hapus seluruh jadwal pelajaran di rombel ini"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>Kosongkan</span>
+          </button>
+
+          {onClose && (
             <button
               type="button"
               onClick={onClose}
@@ -704,11 +875,13 @@ export const ClassScheduleModal: React.FC<ClassScheduleModalProps> = ({
             >
               <X className="w-5 h-5" />
             </button>
-          </div>
+          )}
         </div>
+      </div>
 
-        {/* Mode Switcher & Copy Toolbar */}
-        <div className="px-5 py-3 bg-slate-50 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3 shrink-0">
+      {/* Mode Switcher, TTD/Stempel Toggle & Copy Toolbar */}
+      <div className="px-5 py-3 bg-slate-50 border-b border-slate-200 flex flex-col xl:flex-row xl:items-center justify-between gap-3 shrink-0">
+        <div className="flex flex-wrap items-center gap-2.5">
           <div className="flex items-center gap-1.5 bg-white p-1 rounded-2xl border border-slate-200 self-start">
             <button
               type="button"
@@ -732,385 +905,725 @@ export const ClassScheduleModal: React.FC<ClassScheduleModalProps> = ({
               }`}
             >
               <Edit2 className="w-3.5 h-3.5" />
-              <span>Edit Jadwal per Hari</span>
+              <span>Edit Cepat per Hari</span>
             </button>
           </div>
 
-          {otherClasses.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="font-bold text-slate-500">Salin dari rombel:</span>
-              <select
-                value={copySourceId}
-                onChange={(e) => setCopySourceId(e.target.value)}
-                className="px-3 py-1.5 bg-white border border-slate-300 rounded-xl font-bold text-slate-800 cursor-pointer"
-              >
-                <option value="">-- Pilih Rombel --</option>
-                {otherClasses.map((oc) => (
-                  <option key={oc.id} value={oc.id}>
-                    {oc.name}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={handleCopyFromClass}
-                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-black text-[11px] flex items-center space-x-1 cursor-pointer"
-              >
-                <Copy className="w-3 h-3" />
-                <span>Salin</span>
-              </button>
-            </div>
+          {hasCloudStampOrSign && (
+            <label className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={includeStampAndSign}
+                onChange={(e) => setIncludeStampAndSign(e.target.checked)}
+                className="rounded accent-emerald-600"
+              />
+              <Stamp className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Sertakan TTD &amp; Stempel Cloud saat Cetak</span>
+            </label>
           )}
         </div>
 
-        {/* Body */}
-        <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-4">
-          {viewMode === 'weekly' && (
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-                <span>
-                  Klik pada salah satu hari atau tombol <strong>Edit Hari Ini</strong> untuk mengubah mata pelajaran, jam, maupun guru pengampu.
-                </span>
-              </div>
+        {otherClasses.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-bold text-slate-500">Salin dari rombel:</span>
+            <select
+              value={copySourceId}
+              onChange={(e) => setCopySourceId(e.target.value)}
+              className="px-3 py-1.5 bg-white border border-slate-300 rounded-xl font-bold text-slate-800 cursor-pointer"
+            >
+              <option value="">-- Pilih Rombel --</option>
+              {otherClasses.map((oc) => (
+                <option key={oc.id} value={oc.id}>
+                  {oc.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={handleCopyFromClass}
+              className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-black text-[11px] flex items-center space-x-1 cursor-pointer"
+            >
+              <Copy className="w-3 h-3" />
+              <span>Salin</span>
+            </button>
+          </div>
+        )}
+      </div>
 
-              <div className="border border-slate-200 rounded-2xl overflow-x-auto">
-                <table className="w-full border-collapse text-xs min-w-[820px]">
-                  <thead>
-                    <tr className="bg-emerald-800 text-white uppercase text-[10.5px] font-black tracking-wider">
-                      <th className="py-3 px-2.5 text-center w-12 border-r border-emerald-700">
-                        Jam
+      {/* Body */}
+      <div className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-4">
+        {viewMode === 'weekly' && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+              <span>
+                Klik sel jadwal mana saja untuk <strong>Edit / Hapus</strong> langsung, atau klik tanda <strong>+</strong> pada kolom kosong untuk menambah mata pelajaran baru.
+              </span>
+            </div>
+
+            <div className="border border-slate-200 rounded-2xl overflow-x-auto">
+              <table className="w-full border-collapse text-xs min-w-[820px]">
+                <thead>
+                  <tr className="bg-emerald-800 text-white uppercase text-[10.5px] font-black tracking-wider">
+                    <th className="py-3 px-2.5 text-center w-12 border-r border-emerald-700">
+                      Jam
+                    </th>
+                    <th className="py-3 px-2.5 text-center w-28 border-r border-emerald-700">
+                      Waktu
+                    </th>
+                    {LESSON_DAYS.map((day) => (
+                      <th
+                        key={day}
+                        className="py-2.5 px-2.5 text-center border-r border-emerald-700 last:border-r-0"
+                      >
+                        <div className="flex items-center justify-center space-x-1.5">
+                          <span>{day}</span>
+                          <button
+                            type="button"
+                            onClick={() => openAddEntryModal({ day, isBreak: false })}
+                            className="p-1 rounded-md bg-emerald-700/80 hover:bg-emerald-500 text-white cursor-pointer"
+                            title={`Tambah mapel di hari ${day}`}
+                          >
+                            <Plus className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveDay(day);
+                              setViewMode('edit_day');
+                            }}
+                            className="p-1 rounded-md bg-emerald-700/80 hover:bg-emerald-600 text-emerald-100 cursor-pointer"
+                            title={`Edit daftar jadwal hari ${day}`}
+                          >
+                            <Edit2 className="w-3 h-3" />
+                          </button>
+                        </div>
                       </th>
-                      <th className="py-3 px-2.5 text-center w-28 border-r border-emerald-700">
-                        Waktu
-                      </th>
-                      {LESSON_DAYS.map((day) => (
-                        <th
-                          key={day}
-                          className="py-2.5 px-2.5 text-center border-r border-emerald-700 last:border-r-0"
-                        >
-                          <div className="flex items-center justify-center space-x-1.5">
-                            <span>{day}</span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setActiveDay(day);
-                                setViewMode('edit_day');
-                              }}
-                              className="p-1 rounded-md bg-emerald-700/80 hover:bg-emerald-600 text-emerald-100 cursor-pointer"
-                              title={`Edit jadwal hari ${day}`}
-                            >
-                              <Edit2 className="w-3 h-3" />
-                            </button>
-                          </div>
-                        </th>
-                      ))}
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {weeklySlots.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-10 text-center text-slate-500 font-semibold space-y-3">
+                        <div>Belum ada jadwal pelajaran di rombel {cls.name}.</div>
+                        <div className="flex items-center justify-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openAddEntryModal({ day: 'Senin', isBreak: false })}
+                            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs inline-flex items-center space-x-1.5 cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Tambah Jadwal Pertama</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleResetToDefault}
+                            className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-black text-xs inline-flex items-center space-x-1.5 cursor-pointer"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Isi Template Standar MI</span>
+                          </button>
+                        </div>
+                      </td>
                     </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    {weeklySlots.length === 0 ? (
-                      <tr>
-                        <td colSpan={8} className="py-10 text-center text-slate-500 font-semibold">
-                          Belum ada jadwal pelajaran. Buka tab <strong>Edit Jadwal per Hari</strong> untuk menambahkan.
-                        </td>
-                      </tr>
-                    ) : (
-                      weeklySlots.map((slot) => {
-                        const allMatchBreak = LESSON_DAYS.every((day) => {
-                          const match = entries.find(
-                            (e) => e.day === day && `${e.timeStart}-${e.timeEnd}` === slot.key
-                          );
-                          return !match || match.isBreak;
-                        });
-                        const hasAnyLesson = LESSON_DAYS.some((day) => {
-                          const match = entries.find(
-                            (e) =>
-                              e.day === day &&
-                              `${e.timeStart}-${e.timeEnd}` === slot.key &&
-                              !e.isBreak
-                          );
-                          return Boolean(match);
-                        });
-                        const isPureBreak = allMatchBreak && !hasAnyLesson;
-                        if (!isPureBreak) {
-                          weeklyJpNum += 1;
-                        }
+                  ) : (
+                    weeklySlots.map((slot) => {
+                      const allMatchBreak = LESSON_DAYS.every((day) => {
+                        const match = entries.find(
+                          (e) => e.day === day && `${e.timeStart}-${e.timeEnd}` === slot.key
+                        );
+                        return !match || match.isBreak;
+                      });
+                      const hasAnyLesson = LESSON_DAYS.some((day) => {
+                        const match = entries.find(
+                          (e) =>
+                            e.day === day &&
+                            `${e.timeStart}-${e.timeEnd}` === slot.key &&
+                            !e.isBreak
+                        );
+                        return Boolean(match);
+                      });
+                      const isPureBreak = allMatchBreak && !hasAnyLesson;
+                      if (!isPureBreak) {
+                        weeklyJpNum += 1;
+                      }
+                      const currentSlotJp = weeklyJpNum;
 
-                        if (isPureBreak) {
-                          return (
-                            <tr key={slot.key} className="bg-amber-50/90">
-                              <td className="py-2 px-2 text-center font-bold text-amber-800 border-r border-amber-200">
-                                -
-                              </td>
-                              <td className="py-2 px-2 text-center font-mono font-bold text-amber-900 border-r border-amber-200 whitespace-nowrap">
-                                {slot.timeStart} - {slot.timeEnd}
-                              </td>
-                              <td
-                                colSpan={6}
-                                className="py-2 px-3 text-center font-black uppercase tracking-widest text-amber-800 text-[11px]"
-                              >
-                                ISTIRAHAT
-                              </td>
-                            </tr>
-                          );
-                        }
-
+                      if (isPureBreak) {
                         return (
-                          <tr key={slot.key} className="hover:bg-slate-50/90">
-                            <td className="py-2.5 px-2 text-center font-black text-slate-700 border-r border-slate-200">
-                              {weeklyJpNum}
+                          <tr key={slot.key} className="bg-amber-50/90">
+                            <td className="py-2 px-2 text-center font-bold text-amber-800 border-r border-amber-200">
+                              -
                             </td>
-                            <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-700 border-r border-slate-200 whitespace-nowrap">
+                            <td className="py-2 px-2 text-center font-mono font-bold text-amber-900 border-r border-amber-200 whitespace-nowrap">
                               {slot.timeStart} - {slot.timeEnd}
                             </td>
-                            {LESSON_DAYS.map((day) => {
-                              const cell = entries.find(
-                                (e) =>
-                                  e.day === day && `${e.timeStart}-${e.timeEnd}` === slot.key
-                              );
-                              if (!cell) {
-                                return (
-                                  <td
-                                    key={day}
-                                    onClick={() => {
-                                      setActiveDay(day);
-                                      setViewMode('edit_day');
-                                    }}
-                                    className="py-2.5 px-2.5 text-center text-slate-300 border-r border-slate-200 last:border-r-0 cursor-pointer hover:bg-emerald-50/40"
-                                  >
-                                    —
-                                  </td>
-                                );
-                              }
-                              if (cell.isBreak) {
-                                return (
-                                  <td
-                                    key={day}
-                                    onClick={() => {
-                                      setActiveDay(day);
-                                      setViewMode('edit_day');
-                                    }}
-                                    className="py-2 px-2 text-center bg-amber-50 font-black text-amber-800 text-[11px] border-r border-slate-200 last:border-r-0 cursor-pointer"
-                                  >
-                                    {cell.subject || 'Istirahat'}
-                                  </td>
-                                );
-                              }
+                            <td
+                              colSpan={6}
+                              className="py-2 px-3 text-center font-black uppercase tracking-widest text-amber-800 text-[11px]"
+                            >
+                              ISTIRAHAT
+                            </td>
+                          </tr>
+                        );
+                      }
+
+                      return (
+                        <tr key={slot.key} className="hover:bg-slate-50/90">
+                          <td className="py-2.5 px-2 text-center font-black text-slate-700 border-r border-slate-200">
+                            {currentSlotJp}
+                          </td>
+                          <td className="py-2.5 px-2 text-center font-mono font-bold text-slate-700 border-r border-slate-200 whitespace-nowrap">
+                            {slot.timeStart} - {slot.timeEnd}
+                          </td>
+                          {LESSON_DAYS.map((day) => {
+                            const cell = entries.find(
+                              (e) => e.day === day && `${e.timeStart}-${e.timeEnd}` === slot.key
+                            );
+                            if (!cell) {
                               return (
                                 <td
                                   key={day}
-                                  onClick={() => {
-                                    setActiveDay(day);
-                                    setViewMode('edit_day');
-                                  }}
-                                  className="py-2 px-2.5 border-r border-slate-200 last:border-r-0 cursor-pointer hover:bg-emerald-50/60 transition-colors"
-                                  title="Klik untuk mengedit jadwal hari ini"
+                                  onClick={() =>
+                                    openAddEntryModal({
+                                      day,
+                                      timeStart: slot.timeStart,
+                                      timeEnd: slot.timeEnd,
+                                      period: currentSlotJp,
+                                      isBreak: false,
+                                    })
+                                  }
+                                  className="py-2.5 px-2.5 text-center text-slate-300 border-r border-slate-200 last:border-r-0 cursor-pointer hover:bg-emerald-50/60 hover:text-emerald-700 group transition-colors"
+                                  title={`Tambah jadwal hari ${day} (${slot.timeStart} - ${slot.timeEnd})`}
                                 >
-                                  <div className="font-extrabold text-slate-900 leading-snug">
-                                    {cell.subject}
-                                  </div>
-                                  {cell.teacherName && (
-                                    <div className="text-[10.5px] text-slate-500 font-medium mt-0.5 truncate max-w-[150px]">
-                                      {cell.teacherName}
-                                    </div>
-                                  )}
+                                  <span className="inline-flex items-center justify-center w-6 h-6 rounded-lg group-hover:bg-emerald-100">
+                                    <Plus className="w-3.5 h-3.5 opacity-40 group-hover:opacity-100" />
+                                  </span>
                                 </td>
                               );
-                            })}
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
+                            }
+                            if (cell.isBreak) {
+                              return (
+                                <td
+                                  key={day}
+                                  onClick={() => openEditEntryModal(cell)}
+                                  className="py-2 px-2 text-center bg-amber-50 font-black text-amber-800 text-[11px] border-r border-slate-200 last:border-r-0 cursor-pointer hover:bg-amber-100"
+                                  title="Klik untuk edit atau hapus"
+                                >
+                                  {cell.subject || 'Istirahat'}
+                                </td>
+                              );
+                            }
+                            return (
+                              <td
+                                key={day}
+                                onClick={() => openEditEntryModal(cell)}
+                                className="py-2 px-2.5 border-r border-slate-200 last:border-r-0 cursor-pointer hover:bg-emerald-50/60 transition-colors group relative"
+                                title="Klik untuk edit atau hapus jadwal ini"
+                              >
+                                <div className="flex items-start justify-between gap-1">
+                                  <div className="min-w-0">
+                                    <div className="font-extrabold text-slate-900 leading-snug">
+                                      {cell.subject}
+                                    </div>
+                                    {cell.teacherName && (
+                                      <div className="text-[10.5px] text-slate-500 font-medium mt-0.5 truncate max-w-[140px]">
+                                        {cell.teacherName}
+                                      </div>
+                                    )}
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleDeleteEntry(cell, true);
+                                    }}
+                                    className="opacity-0 group-hover:opacity-100 p-1 rounded-md text-rose-500 hover:bg-rose-100 transition-opacity shrink-0 cursor-pointer"
+                                    title="Hapus"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {viewMode === 'edit_day' && (
+          <div className="space-y-4">
+            {/* Day Tabs & Action Buttons */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {LESSON_DAYS.map((day) => {
+                  const count = entries.filter((e) => e.day === day && !e.isBreak).length;
+                  const isAct = activeDay === day;
+                  return (
+                    <button
+                      key={day}
+                      type="button"
+                      onClick={() => setActiveDay(day)}
+                      className={`px-3.5 py-2 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                        isAct
+                          ? 'bg-emerald-600 text-white shadow-sm'
+                          : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {day} ({count} JP)
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => openAddEntryModal({ day: activeDay, isBreak: false })}
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center space-x-1.5 cursor-pointer shadow-xs"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Tambah Mapel</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openAddEntryModal({ day: activeDay, isBreak: true })}
+                  className="px-3 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-xs font-black flex items-center space-x-1 cursor-pointer"
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>+ Jam Istirahat</span>
+                </button>
+                {dayEntries.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleClearDay}
+                    className="px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-black flex items-center space-x-1 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Hapus Hari {activeDay}</span>
+                  </button>
+                )}
               </div>
             </div>
-          )}
 
-          {viewMode === 'edit_day' && (
-            <div className="space-y-4">
-              {/* Day Tabs */}
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {LESSON_DAYS.map((day) => {
-                    const count = entries.filter((e) => e.day === day && !e.isBreak).length;
-                    const isAct = activeDay === day;
-                    return (
-                      <button
-                        key={day}
-                        type="button"
-                        onClick={() => setActiveDay(day)}
-                        className={`px-3.5 py-2 rounded-xl text-xs font-black transition-all cursor-pointer ${
-                          isAct
-                            ? 'bg-emerald-600 text-white shadow-sm'
-                            : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                        }`}
-                      >
-                        {day} ({count} JP)
-                      </button>
-                    );
-                  })}
-                </div>
+            <datalist id={`mi-subjects-${cls.id}`}>
+              {MI_SUBJECT_SUGGESTIONS.map((s) => (
+                <option key={s} value={s} />
+              ))}
+            </datalist>
+            <datalist id={`mi-teachers-${cls.id}`}>
+              {teachers.map((t) => (
+                <option key={t.id} value={t.name} />
+              ))}
+            </datalist>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleAddEntryForDay(false)}
-                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center space-x-1.5 cursor-pointer shadow-xs"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Tambah Mapel</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleAddEntryForDay(true)}
-                    className="px-3 py-2 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-xs font-black flex items-center space-x-1 cursor-pointer"
-                  >
-                    <Clock className="w-3.5 h-3.5" />
-                    <span>+ Jam Istirahat</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Datalists for fast subject & teacher selection */}
-              <datalist id={`mi-subjects-${cls.id}`}>
-                {MI_SUBJECT_SUGGESTIONS.map((s) => (
-                  <option key={s} value={s} />
-                ))}
-              </datalist>
-              <datalist id={`mi-teachers-${cls.id}`}>
-                {teachers.map((t) => (
-                  <option key={t.id} value={t.name} />
-                ))}
-              </datalist>
-
-              {/* Editable Day Table */}
-              <div className="border border-slate-200 rounded-2xl overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs min-w-[700px]">
-                  <thead>
-                    <tr className="bg-slate-100 text-slate-600 uppercase text-[10px] font-black tracking-wider">
-                      <th className="py-2.5 px-3 w-16 text-center">Jam Ke</th>
-                      <th className="py-2.5 px-3 w-44">Waktu (Mulai - Selesai)</th>
-                      <th className="py-2.5 px-3">Mata Pelajaran / Kegiatan</th>
-                      <th className="py-2.5 px-3 w-56">Guru Pengampu</th>
-                      <th className="py-2.5 px-3 w-24 text-center">Istirahat</th>
-                      <th className="py-2.5 px-3 w-16 text-center">Hapus</th>
+            {/* Editable Day Table */}
+            <div className="border border-slate-200 rounded-2xl overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs min-w-[720px]">
+                <thead>
+                  <tr className="bg-slate-100 text-slate-600 uppercase text-[10px] font-black tracking-wider">
+                    <th className="py-2.5 px-3 w-16 text-center">Jam Ke</th>
+                    <th className="py-2.5 px-3 w-44">Waktu (Mulai - Selesai)</th>
+                    <th className="py-2.5 px-3">Mata Pelajaran / Kegiatan</th>
+                    <th className="py-2.5 px-3 w-56">Guru Pengampu</th>
+                    <th className="py-2.5 px-3 w-24 text-center">Istirahat</th>
+                    <th className="py-2.5 px-3 w-24 text-center">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {dayEntries.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-8 text-center text-slate-500 font-semibold">
+                        Belum ada jadwal di hari {activeDay}. Klik <strong>+ Tambah Mapel</strong>.
+                      </td>
                     </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {dayEntries.length === 0 ? (
-                      <tr>
-                        <td colSpan={6} className="py-8 text-center text-slate-500 font-semibold">
-                          Belum ada jadwal di hari {activeDay}. Klik <strong>+ Tambah Mapel</strong>.
-                        </td>
-                      </tr>
-                    ) : (
-                      dayEntries.map((item) => (
-                        <tr
-                          key={item.id}
-                          className={item.isBreak ? 'bg-amber-50/70' : 'hover:bg-slate-50'}
-                        >
-                          <td className="py-2 px-3 text-center">
-                            {item.isBreak ? (
-                              <span className="text-[11px] font-black text-amber-800">-</span>
-                            ) : (
-                              <input
-                                type="number"
-                                min={1}
-                                max={12}
-                                value={item.period || 1}
-                                onChange={(e) =>
-                                  handleUpdateEntry(item.id, {
-                                    period: Math.max(1, Number(e.target.value) || 1),
-                                  })
-                                }
-                                className="w-12 px-2 py-1.5 text-center bg-white border border-slate-200 rounded-lg font-black text-slate-900"
-                              />
-                            )}
-                          </td>
-                          <td className="py-2 px-3">
-                            <div className="flex items-center space-x-1">
-                              <input
-                                type="time"
-                                value={item.timeStart}
-                                onChange={(e) =>
-                                  handleUpdateEntry(item.id, { timeStart: e.target.value })
-                                }
-                                className="px-2 py-1.5 bg-white border border-slate-200 rounded-lg font-mono font-bold text-slate-900 text-[11px]"
-                              />
-                              <span className="text-slate-400 font-bold">-</span>
-                              <input
-                                type="time"
-                                value={item.timeEnd}
-                                onChange={(e) =>
-                                  handleUpdateEntry(item.id, { timeEnd: e.target.value })
-                                }
-                                className="px-2 py-1.5 bg-white border border-slate-200 rounded-lg font-mono font-bold text-slate-900 text-[11px]"
-                              />
-                            </div>
-                          </td>
-                          <td className="py-2 px-3">
+                  ) : (
+                    dayEntries.map((item) => (
+                      <tr
+                        key={item.id}
+                        className={item.isBreak ? 'bg-amber-50/70' : 'hover:bg-slate-50'}
+                      >
+                        <td className="py-2 px-3 text-center">
+                          {item.isBreak ? (
+                            <span className="text-[11px] font-black text-amber-800">-</span>
+                          ) : (
                             <input
-                              type="text"
-                              list={`mi-subjects-${cls.id}`}
-                              value={item.subject}
-                              onChange={(e) =>
-                                handleUpdateEntry(item.id, { subject: e.target.value })
-                              }
-                              placeholder="Nama Mata Pelajaran"
-                              className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg font-bold text-slate-900 focus:outline-hidden focus:border-emerald-600"
-                            />
-                          </td>
-                          <td className="py-2 px-3">
-                            <input
-                              type="text"
-                              list={`mi-teachers-${cls.id}`}
-                              disabled={Boolean(item.isBreak)}
-                              value={item.isBreak ? '' : item.teacherName || ''}
-                              onChange={(e) =>
-                                handleUpdateEntry(item.id, { teacherName: e.target.value })
-                              }
-                              placeholder={item.isBreak ? '-' : 'Nama Guru Pengampu'}
-                              className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg font-semibold text-slate-800 disabled:bg-amber-50/40 disabled:text-slate-400"
-                            />
-                          </td>
-                          <td className="py-2 px-3 text-center">
-                            <input
-                              type="checkbox"
-                              checked={Boolean(item.isBreak)}
+                              type="number"
+                              min={1}
+                              max={12}
+                              value={item.period || 1}
                               onChange={(e) =>
                                 handleUpdateEntry(item.id, {
-                                  isBreak: e.target.checked,
-                                  subject: e.target.checked
-                                    ? 'Istirahat'
-                                    : item.subject === 'Istirahat'
-                                    ? 'Mata Pelajaran'
-                                    : item.subject,
-                                  teacherName: e.target.checked ? '' : homeroom?.name || '',
+                                  period: Math.max(1, Number(e.target.value) || 1),
                                 })
                               }
-                              className="w-4 h-4 rounded accent-amber-600 cursor-pointer"
+                              className="w-12 px-2 py-1.5 text-center bg-white border border-slate-200 rounded-lg font-black text-slate-900"
                             />
-                          </td>
-                          <td className="py-2 px-3 text-center">
+                          )}
+                        </td>
+                        <td className="py-2 px-3">
+                          <div className="flex items-center space-x-1">
+                            <input
+                              type="time"
+                              value={item.timeStart}
+                              onChange={(e) =>
+                                handleUpdateEntry(item.id, { timeStart: e.target.value })
+                              }
+                              className="px-2 py-1.5 bg-white border border-slate-200 rounded-lg font-mono font-bold text-slate-900 text-[11px]"
+                            />
+                            <span className="text-slate-400 font-bold">-</span>
+                            <input
+                              type="time"
+                              value={item.timeEnd}
+                              onChange={(e) =>
+                                handleUpdateEntry(item.id, { timeEnd: e.target.value })
+                              }
+                              className="px-2 py-1.5 bg-white border border-slate-200 rounded-lg font-mono font-bold text-slate-900 text-[11px]"
+                            />
+                          </div>
+                        </td>
+                        <td className="py-2 px-3">
+                          <input
+                            type="text"
+                            list={`mi-subjects-${cls.id}`}
+                            value={item.subject}
+                            onChange={(e) =>
+                              handleUpdateEntry(item.id, { subject: e.target.value })
+                            }
+                            placeholder="Nama Mata Pelajaran"
+                            className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg font-bold text-slate-900 focus:outline-hidden focus:border-emerald-600"
+                          />
+                        </td>
+                        <td className="py-2 px-3">
+                          <input
+                            type="text"
+                            list={`mi-teachers-${cls.id}`}
+                            disabled={Boolean(item.isBreak)}
+                            value={item.isBreak ? '' : item.teacherName || ''}
+                            onChange={(e) =>
+                              handleUpdateEntry(item.id, { teacherName: e.target.value })
+                            }
+                            placeholder={item.isBreak ? '-' : 'Nama Guru Pengampu'}
+                            className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg font-semibold text-slate-800 disabled:bg-amber-50/40 disabled:text-slate-400"
+                          />
+                        </td>
+                        <td className="py-2 px-3 text-center">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(item.isBreak)}
+                            onChange={(e) =>
+                              handleUpdateEntry(item.id, {
+                                isBreak: e.target.checked,
+                                subject: e.target.checked
+                                  ? 'Istirahat'
+                                  : item.subject === 'Istirahat'
+                                  ? 'Mata Pelajaran'
+                                  : item.subject,
+                                teacherName: e.target.checked ? '' : homeroom?.name || '',
+                              })
+                            }
+                            className="w-4 h-4 rounded accent-amber-600 cursor-pointer"
+                          />
+                        </td>
+                        <td className="py-2 px-3 text-center">
+                          <div className="flex items-center justify-center space-x-1">
                             <button
                               type="button"
-                              onClick={() => handleDeleteEntry(item.id)}
+                              onClick={() => openEditEntryModal(item)}
+                              className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50 cursor-pointer"
+                              title="Edit via Form"
+                            >
+                              <Edit2 className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteEntry(item, false)}
                               className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
                               title="Hapus Baris"
                             >
                               <Trash2 className="w-4 h-4" />
                             </button>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
             </div>
-          )}
-        </div>
+          </div>
+        )}
       </div>
+
+      {/* Add / Edit Single Schedule Entry Modal */}
+      {entryFormModal && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setEntryFormModal(null);
+          }}
+        >
+          <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full overflow-hidden border border-slate-200">
+            <div className="bg-gradient-to-r from-emerald-700 to-slate-900 p-4 sm:p-5 text-white flex items-center justify-between">
+              <div>
+                <div className="text-[10px] font-black uppercase tracking-widest text-emerald-300">
+                  {cls.name} • {entryFormModal.editingId ? 'Edit Jadwal' : 'Tambah Jadwal Baru'}
+                </div>
+                <h4 className="text-base font-black uppercase tracking-tight">
+                  {entryFormModal.editingId ? 'Ubah Mata Pelajaran' : 'Tambah Mata Pelajaran'}
+                </h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEntryFormModal(null)}
+                className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEntryModal} className="p-5 space-y-4 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-black uppercase text-slate-600 mb-1">
+                    Hari
+                  </label>
+                  <select
+                    value={entryFormModal.day}
+                    onChange={(e) =>
+                      setEntryFormModal((prev) =>
+                        prev ? { ...prev, day: e.target.value as LessonDay } : prev
+                      )
+                    }
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900"
+                  >
+                    {LESSON_DAYS.map((d) => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-black uppercase text-slate-600 mb-1">
+                    Jam Ke
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={12}
+                    disabled={entryFormModal.isBreak}
+                    value={entryFormModal.isBreak ? 0 : entryFormModal.period}
+                    onChange={(e) =>
+                      setEntryFormModal((prev) =>
+                        prev
+                          ? { ...prev, period: Math.max(1, Number(e.target.value) || 1) }
+                          : prev
+                      )
+                    }
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-black text-slate-900 disabled:opacity-50"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-black uppercase text-slate-600 mb-1">
+                    Waktu Mulai
+                  </label>
+                  <input
+                    type="time"
+                    value={entryFormModal.timeStart}
+                    onChange={(e) =>
+                      setEntryFormModal((prev) =>
+                        prev ? { ...prev, timeStart: e.target.value } : prev
+                      )
+                    }
+                    required
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono font-bold text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-black uppercase text-slate-600 mb-1">
+                    Waktu Selesai
+                  </label>
+                  <input
+                    type="time"
+                    value={entryFormModal.timeEnd}
+                    onChange={(e) =>
+                      setEntryFormModal((prev) =>
+                        prev ? { ...prev, timeEnd: e.target.value } : prev
+                      )
+                    }
+                    required
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono font-bold text-slate-900"
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-center space-x-2 p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 font-bold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={entryFormModal.isBreak}
+                  onChange={(e) =>
+                    setEntryFormModal((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            isBreak: e.target.checked,
+                            subject: e.target.checked
+                              ? 'Istirahat'
+                              : prev.subject === 'Istirahat'
+                              ? ''
+                              : prev.subject,
+                            teacherName: e.target.checked ? '' : prev.teacherName || homeroom?.name || '',
+                          }
+                        : prev
+                    )
+                  }
+                  className="rounded accent-amber-600"
+                />
+                <span>Tandai sebagai Jam Istirahat</span>
+              </label>
+
+              <div>
+                <label className="block font-black uppercase text-slate-600 mb-1">
+                  Mata Pelajaran / Kegiatan
+                </label>
+                <input
+                  type="text"
+                  list={`modal-subjects-${cls.id}`}
+                  value={entryFormModal.subject}
+                  onChange={(e) =>
+                    setEntryFormModal((prev) =>
+                      prev ? { ...prev, subject: e.target.value } : prev
+                    )
+                  }
+                  placeholder="Contoh: Matematika, Fikih, Bahasa Arab..."
+                  required
+                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 focus:bg-white focus:border-emerald-600 outline-hidden"
+                />
+                <datalist id={`modal-subjects-${cls.id}`}>
+                  {MI_SUBJECT_SUGGESTIONS.map((s) => (
+                    <option key={s} value={s} />
+                  ))}
+                </datalist>
+              </div>
+
+              {!entryFormModal.isBreak && (
+                <div>
+                  <label className="block font-black uppercase text-slate-600 mb-1">
+                    Guru Pengampu
+                  </label>
+                  <input
+                    type="text"
+                    list={`modal-teachers-${cls.id}`}
+                    value={entryFormModal.teacherName}
+                    onChange={(e) =>
+                      setEntryFormModal((prev) =>
+                        prev ? { ...prev, teacherName: e.target.value } : prev
+                      )
+                    }
+                    placeholder="Nama guru pengampu"
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold text-slate-900 focus:bg-white focus:border-emerald-600 outline-hidden"
+                  />
+                  <datalist id={`modal-teachers-${cls.id}`}>
+                    {teachers.map((t) => (
+                      <option key={t.id} value={t.name} />
+                    ))}
+                  </datalist>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                {entryFormModal.editingId ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = entries.find((item) => item.id === entryFormModal.editingId);
+                      setEntryFormModal(null);
+                      if (target) handleDeleteEntry(target, true);
+                    }}
+                    className="px-3.5 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-black uppercase tracking-wider flex items-center space-x-1 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Hapus</span>
+                  </button>
+                ) : (
+                  <div />
+                )}
+
+                <div className="flex items-center space-x-2">
+                  <button
+                    type="button"
+                    onClick={() => setEntryFormModal(null)}
+                    className="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-600 font-black uppercase tracking-wider hover:bg-slate-50 cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black uppercase tracking-wider flex items-center space-x-1.5 shadow-md cursor-pointer"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>Simpan</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+interface ClassScheduleModalProps {
+  cls: ClassRoom;
+  allClasses: ClassRoom[];
+  teachers: Teacher[];
+  settings: SchoolSettings;
+  schedulesMap: Record<string, LessonScheduleEntry[]>;
+  sharedAssets?: SharedSchoolAssets | null;
+  onUpdateClassSchedule: (classRoom: ClassRoom, nextEntries: LessonScheduleEntry[]) => void;
+  onClose: () => void;
+}
+
+export const ClassScheduleModal: React.FC<ClassScheduleModalProps> = ({
+  cls,
+  allClasses,
+  teachers,
+  settings,
+  schedulesMap,
+  sharedAssets,
+  onUpdateClassSchedule,
+  onClose,
+}) => {
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-950/75 backdrop-blur-xs animate-in fade-in"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <RombelScheduleWorkspace
+        cls={cls}
+        allClasses={allClasses}
+        teachers={teachers}
+        settings={settings}
+        schedulesMap={schedulesMap}
+        sharedAssets={sharedAssets}
+        onUpdateClassSchedule={onUpdateClassSchedule}
+        onClose={onClose}
+        isModal
+      />
     </div>
   );
 };

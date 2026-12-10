@@ -11,6 +11,7 @@ import {
   query,
   orderBy,
   limit,
+  where,
   Unsubscribe,
 } from 'firebase/firestore';
 import { db, auth } from '../lib/firebase';
@@ -27,7 +28,9 @@ import {
   MadrasahBerkas,
   NotaDocument,
   PkkmDocument,
+  RombelBoardRecord,
   RombelScheduleRecord,
+  RombelWorkspaceItem,
   SchoolAchievement,
   SchoolLetter,
   SchoolSettings,
@@ -63,6 +66,8 @@ const ACHIEVEMENTS_COLLECTION = 'achievements';
 const EDM_DOCUMENTS_COLLECTION = 'edm_documents';
 const PKKM_DOCUMENTS_COLLECTION = 'pkkm_documents';
 const ROMBEL_SCHEDULES_COLLECTION = 'rombel_schedules';
+const ROMBEL_ITEMS_COLLECTION = 'rombel_items';
+const ROMBEL_BOARDS_COLLECTION = 'rombel_boards';
 
 function sanitizeFirestoreDocId(rawId: string, fallback = 'doc'): string {
   const cleaned = (rawId || fallback).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
@@ -1414,6 +1419,206 @@ export async function batchSaveCloudRombelSchedules(
     await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, ROMBEL_SCHEDULES_COLLECTION);
+  }
+}
+
+// ==========================================
+// PER-ROMBEL WORKSPACE ITEMS (CP, MODUL AJAR, JURNAL, BIMBINGAN, INVENTARIS)
+// ==========================================
+function clipOptStr(val: string | undefined, maxLen: number): string | undefined {
+  if (val === undefined) return undefined;
+  return val.slice(0, maxLen);
+}
+
+function clampOptNum(val: number | undefined, minVal: number, maxVal: number): number | undefined {
+  if (val === undefined || typeof val !== 'number' || Number.isNaN(val)) return undefined;
+  return Math.max(minVal, Math.min(maxVal, val));
+}
+
+function sanitizeRombelItemForCloud(item: RombelWorkspaceItem): RombelWorkspaceItem {
+  const safeId = sanitizeFirestoreDocId(item.id, `ri-${Date.now()}`);
+  const now = Date.now();
+  const payload: RombelWorkspaceItem = {
+    id: safeId,
+    classId: (item.classId || 'cls').slice(0, 128),
+    className: (item.className || 'Kelas').slice(0, 64),
+    academicYear: (item.academicYear || '2026/2027').slice(0, 32),
+    semester: item.semester === 'Genap' ? 'Genap' : 'Ganjil',
+    itemType: item.itemType,
+    title: (item.title || 'Dokumen Rombel').trim().slice(0, 240) || 'Dokumen Rombel',
+    subject: clipOptStr(item.subject, 120),
+    fase: clipOptStr(item.fase, 32),
+    code: clipOptStr(item.code, 64),
+    elemen: clipOptStr(item.elemen, 200),
+    cpDescription: clipOptStr(item.cpDescription, 4000),
+    tujuanPembelajaran: clipOptStr(item.tujuanPembelajaran, 4000),
+    materiPokok: clipOptStr(item.materiPokok, 1000),
+    alokasiWaktu: clipOptStr(item.alokasiWaktu, 64),
+    pertemuanKe: clipOptStr(item.pertemuanKe, 32),
+    profilP5: clipOptStr(item.profilP5, 1000),
+    pemahamanBermakna: clipOptStr(item.pemahamanBermakna, 2000),
+    kegiatanPendahuluan: clipOptStr(item.kegiatanPendahuluan, 4000),
+    kegiatanInti: clipOptStr(item.kegiatanInti, 8000),
+    kegiatanPenutup: clipOptStr(item.kegiatanPenutup, 4000),
+    asesmen: clipOptStr(item.asesmen, 4000),
+    mediaSumber: clipOptStr(item.mediaSumber, 2000),
+    date: clipOptStr(item.date, 32),
+    jamKe: clipOptStr(item.jamKe, 32),
+    hadirCount: clampOptNum(item.hadirCount, 0, 200),
+    tidakHadirCount: clampOptNum(item.tidakHadirCount, 0, 200),
+    refleksi: clipOptStr(item.refleksi, 3000),
+    statusPelaksanaan: clipOptStr(item.statusPelaksanaan, 64),
+    studentName: clipOptStr(item.studentName, 160),
+    category: clipOptStr(item.category, 80),
+    description: clipOptStr(item.description, 4000),
+    followUp: clipOptStr(item.followUp, 2000),
+    quantity: clampOptNum(item.quantity, 0, 10000),
+    condition: clipOptStr(item.condition, 64),
+    resourceUrl: clipOptStr(item.resourceUrl, 1000),
+    createdBy: (item.createdBy || 'Guru Kelas').slice(0, 120),
+    createdAt: item.createdAt > 0 ? item.createdAt : now,
+    updatedAt: item.updatedAt > 0 ? item.updatedAt : now,
+  };
+  return stripUndefined(payload);
+}
+
+export function subscribeCloudRombelItems(
+  classId: string,
+  callback: (items: RombelWorkspaceItem[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  if (!classId) {
+    callback([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, ROMBEL_ITEMS_COLLECTION),
+    where('classId', '==', classId),
+    limit(300)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: RombelWorkspaceItem[] = [];
+      snap.forEach((d) => items.push({ ...(d.data() as RombelWorkspaceItem), id: d.id }));
+      items.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      callback(items);
+    },
+    (err) => {
+      console.warn('[Firestore] RombelItems subscription notice:', err.message);
+      onError?.(err);
+    }
+  );
+}
+
+export async function saveCloudRombelItem(item: RombelWorkspaceItem): Promise<void> {
+  const sanitized = sanitizeRombelItemForCloud(item);
+  const path = `${ROMBEL_ITEMS_COLLECTION}/${sanitized.id}`;
+  try {
+    await setDoc(doc(db, ROMBEL_ITEMS_COLLECTION, sanitized.id), sanitized);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function batchSaveCloudRombelItems(items: RombelWorkspaceItem[]): Promise<void> {
+  if (!items || items.length === 0) return;
+  const path = `${ROMBEL_ITEMS_COLLECTION}/batch`;
+  try {
+    for (let i = 0; i < items.length; i += 25) {
+      const chunk = items.slice(i, i + 25);
+      const batch = writeBatch(db);
+      chunk.forEach((item) => {
+        const sanitized = sanitizeRombelItemForCloud(item);
+        batch.set(doc(db, ROMBEL_ITEMS_COLLECTION, sanitized.id), sanitized);
+      });
+      await batch.commit();
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteCloudRombelItem(itemId: string): Promise<void> {
+  const safeId = sanitizeFirestoreDocId(itemId, 'invalid');
+  const path = `${ROMBEL_ITEMS_COLLECTION}/${safeId}`;
+  try {
+    await deleteDoc(doc(db, ROMBEL_ITEMS_COLLECTION, safeId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+// ==========================================
+// PER-ROMBEL BOARDS (JADWAL PIKET & STRUKTUR ORGANISASI KELAS)
+// ==========================================
+function sanitizeRombelBoardForCloud(board: RombelBoardRecord): RombelBoardRecord {
+  const safeId = sanitizeFirestoreDocId(board.classId || board.id, `board-${Date.now()}`);
+  const now = Date.now();
+  const payload: RombelBoardRecord = {
+    id: safeId,
+    classId: (board.classId || safeId).slice(0, 128),
+    className: (board.className || 'Kelas').slice(0, 64),
+    academicYear: (board.academicYear || '2026/2027').slice(0, 32),
+    piketDays: (board.piketDays || []).slice(0, 7).map((pd) => ({
+      day: pd.day,
+      students: (pd.students || []).slice(0, 30).map((s) => String(s).slice(0, 120)),
+      tasks: String(pd.tasks || '').slice(0, 300),
+    })),
+    structure: {
+      waliKelas: (board.structure?.waliKelas || '').slice(0, 120),
+      ketua: (board.structure?.ketua || '').slice(0, 120),
+      wakilKetua: (board.structure?.wakilKetua || '').slice(0, 120),
+      sekretaris1: (board.structure?.sekretaris1 || '').slice(0, 120),
+      sekretaris2: (board.structure?.sekretaris2 || '').slice(0, 120),
+      bendahara1: (board.structure?.bendahara1 || '').slice(0, 120),
+      bendahara2: (board.structure?.bendahara2 || '').slice(0, 120),
+      motto: clipOptStr(board.structure?.motto, 240),
+      sections: (board.structure?.sections || []).slice(0, 20).map((sec) => ({
+        id: String(sec.id || `sec-${Date.now()}`).slice(0, 64),
+        role: String(sec.role || 'Seksi').slice(0, 100),
+        members: (sec.members || []).slice(0, 15).map((m) => String(m).slice(0, 120)),
+      })),
+    },
+    updatedAt: board.updatedAt > 0 ? board.updatedAt : now,
+  };
+  return stripUndefined(payload);
+}
+
+export function subscribeCloudRombelBoard(
+  classId: string,
+  callback: (board: RombelBoardRecord | null) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  if (!classId) {
+    callback(null);
+    return () => {};
+  }
+  const safeId = sanitizeFirestoreDocId(classId, 'board');
+  const docRef = doc(db, ROMBEL_BOARDS_COLLECTION, safeId);
+  return onSnapshot(
+    docRef,
+    (snap) => {
+      if (snap.exists()) {
+        callback({ ...(snap.data() as RombelBoardRecord), id: snap.id });
+      } else {
+        callback(null);
+      }
+    },
+    (err) => {
+      console.warn('[Firestore] RombelBoard subscription notice:', err.message);
+      onError?.(err);
+    }
+  );
+}
+
+export async function saveCloudRombelBoard(board: RombelBoardRecord): Promise<void> {
+  const sanitized = sanitizeRombelBoardForCloud(board);
+  const path = `${ROMBEL_BOARDS_COLLECTION}/${sanitized.id}`;
+  try {
+    await setDoc(doc(db, ROMBEL_BOARDS_COLLECTION, sanitized.id), sanitized);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
 

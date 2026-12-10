@@ -339,5 +339,105 @@ service cloud.firestore {
         && request.resource.data.updatedAt is number;
       allow delete: if scheduleId is string && scheduleId.size() > 0 && scheduleId.size() <= 128;
     }
+
+    function isValidRombelItem(data, itemId) {
+      return data.keys().hasAll([
+          'id', 'classId', 'className', 'academicYear', 'semester',
+          'itemType', 'title', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'classId', 'className', 'academicYear', 'semester', 'itemType', 'title',
+          'subject', 'fase', 'code', 'elemen', 'cpDescription', 'tujuanPembelajaran',
+          'materiPokok', 'alokasiWaktu', 'pertemuanKe', 'profilP5', 'pemahamanBermakna',
+          'kegiatanPendahuluan', 'kegiatanInti', 'kegiatanPenutup', 'asesmen', 'mediaSumber',
+          'date', 'jamKe', 'hadirCount', 'tidakHadirCount', 'refleksi', 'statusPelaksanaan',
+          'studentName', 'category', 'description', 'followUp', 'quantity', 'condition',
+          'resourceUrl', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.id == itemId
+        && data.classId is string && data.classId.size() > 0 && data.classId.size() <= 128
+        && data.className is string && data.className.size() > 0 && data.className.size() <= 64
+        && data.academicYear is string && data.academicYear.size() > 0 && data.academicYear.size() <= 32
+        && data.semester in ['Ganjil', 'Genap']
+        && data.itemType in ['cp', 'modul_ajar', 'jurnal', 'bimbingan', 'inventaris', 'tautan']
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 240
+        && (!('subject' in data) || (data.subject is string && data.subject.size() <= 120))
+        && (!('fase' in data) || (data.fase is string && data.fase.size() <= 32))
+        && (!('code' in data) || (data.code is string && data.code.size() <= 64))
+        && (!('elemen' in data) || (data.elemen is string && data.elemen.size() <= 200))
+        && (!('cpDescription' in data) || (data.cpDescription is string && data.cpDescription.size() <= 4000))
+        && (!('tujuanPembelajaran' in data) || (data.tujuanPembelajaran is string && data.tujuanPembelajaran.size() <= 4000))
+        && (!('materiPokok' in data) || (data.materiPokok is string && data.materiPokok.size() <= 1000))
+        && (!('alokasiWaktu' in data) || (data.alokasiWaktu is string && data.alokasiWaktu.size() <= 64))
+        && (!('pertemuanKe' in data) || (data.pertemuanKe is string && data.pertemuanKe.size() <= 32))
+        && (!('profilP5' in data) || (data.profilP5 is string && data.profilP5.size() <= 1000))
+        && (!('pemahamanBermakna' in data) || (data.pemahamanBermakna is string && data.pemahamanBermakna.size() <= 2000))
+        && (!('kegiatanPendahuluan' in data) || (data.kegiatanPendahuluan is string && data.kegiatanPendahuluan.size() <= 4000))
+        && (!('kegiatanInti' in data) || (data.kegiatanInti is string && data.kegiatanInti.size() <= 8000))
+        && (!('kegiatanPenutup' in data) || (data.kegiatanPenutup is string && data.kegiatanPenutup.size() <= 4000))
+        && (!('asesmen' in data) || (data.asesmen is string && data.asesmen.size() <= 4000))
+        && (!('mediaSumber' in data) || (data.mediaSumber is string && data.mediaSumber.size() <= 2000))
+        && (!('date' in data) || (data.date is string && data.date.size() <= 32))
+        && (!('jamKe' in data) || (data.jamKe is string && data.jamKe.size() <= 32))
+        && (!('hadirCount' in data) || (data.hadirCount is number && data.hadirCount >= 0 && data.hadirCount <= 200))
+        && (!('tidakHadirCount' in data) || (data.tidakHadirCount is number && data.tidakHadirCount >= 0 && data.tidakHadirCount <= 200))
+        && (!('refleksi' in data) || (data.refleksi is string && data.refleksi.size() <= 3000))
+        && (!('statusPelaksanaan' in data) || (data.statusPelaksanaan is string && data.statusPelaksanaan.size() <= 64))
+        && (!('studentName' in data) || (data.studentName is string && data.studentName.size() <= 160))
+        && (!('category' in data) || (data.category is string && data.category.size() <= 80))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 4000))
+        && (!('followUp' in data) || (data.followUp is string && data.followUp.size() <= 2000))
+        && (!('quantity' in data) || (data.quantity is number && data.quantity >= 0 && data.quantity <= 10000))
+        && (!('condition' in data) || (data.condition is string && data.condition.size() <= 64))
+        && (!('resourceUrl' in data) || (data.resourceUrl is string && data.resourceUrl.size() <= 1000))
+        && data.createdBy is string && data.createdBy.size() > 0 && data.createdBy.size() <= 120
+        && data.createdAt is number && data.createdAt > 0
+        && data.updatedAt is number && data.updatedAt > 0;
+    }
+
+    // Per-Rombel Homeroom Teacher Workspace Items (CP, Modul Ajar, Jurnal, Bimbingan, Inventaris, Tautan)
+    match /rombel_items/{itemId} {
+      allow read: if true;
+      allow create, update: if isValidBerkasId(itemId) && isValidRombelItem(request.resource.data, itemId);
+      allow delete: if isValidBerkasId(itemId);
+    }
+
+    function isValidRombelBoard(data, boardId) {
+      return data.keys().hasAll([
+          'id', 'classId', 'className', 'academicYear', 'piketDays', 'structure', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'classId', 'className', 'academicYear', 'piketDays', 'structure', 'updatedAt'
+        ])
+        && data.id == boardId
+        && data.classId is string && data.classId.size() > 0 && data.classId.size() <= 128
+        && data.className is string && data.className.size() > 0 && data.className.size() <= 64
+        && data.academicYear is string && data.academicYear.size() > 0 && data.academicYear.size() <= 32
+        && data.piketDays is list && data.piketDays.size() <= 7
+        && data.structure is map
+        && data.structure.keys().hasAll([
+          'waliKelas', 'ketua', 'wakilKetua', 'sekretaris1', 'sekretaris2', 'bendahara1', 'bendahara2', 'sections'
+        ])
+        && data.structure.keys().hasOnly([
+          'waliKelas', 'ketua', 'wakilKetua', 'sekretaris1', 'sekretaris2', 'bendahara1', 'bendahara2', 'motto', 'sections'
+        ])
+        && data.structure.waliKelas is string && data.structure.waliKelas.size() <= 120
+        && data.structure.ketua is string && data.structure.ketua.size() <= 120
+        && data.structure.wakilKetua is string && data.structure.wakilKetua.size() <= 120
+        && data.structure.sekretaris1 is string && data.structure.sekretaris1.size() <= 120
+        && data.structure.sekretaris2 is string && data.structure.sekretaris2.size() <= 120
+        && data.structure.bendahara1 is string && data.structure.bendahara1.size() <= 120
+        && data.structure.bendahara2 is string && data.structure.bendahara2.size() <= 120
+        && (!('motto' in data.structure) || (data.structure.motto is string && data.structure.motto.size() <= 240))
+        && data.structure.sections is list && data.structure.sections.size() <= 20
+        && data.updatedAt is number && data.updatedAt > 0;
+    }
+
+    // Per-Rombel Boards (Jadwal Piket & Struktur Organisasi Kelas)
+    match /rombel_boards/{boardId} {
+      allow read: if true;
+      allow create, update: if isValidBerkasId(boardId) && isValidRombelBoard(request.resource.data, boardId);
+      allow delete: if isValidBerkasId(boardId);
+    }
   }
 }

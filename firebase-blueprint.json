@@ -413,6 +413,68 @@
         "updatedAt": { "type": "number" }
       },
       "required": ["id", "updatedAt"]
+    },
+    "rombel_items": {
+      "title": "RombelWorkspaceItem",
+      "description": "Per-rombel homeroom teacher documents: CP/TP, Modul Ajar, Jurnal Mengajar, Bimbingan Siswa, Inventaris, dan Tautan Kelas",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "maxLength": 128 },
+        "className": { "type": "string", "maxLength": 64 },
+        "academicYear": { "type": "string", "maxLength": 32 },
+        "semester": { "type": "string", "enum": ["Ganjil", "Genap"] },
+        "itemType": { "type": "string", "enum": ["cp", "modul_ajar", "jurnal", "bimbingan", "inventaris", "tautan"] },
+        "title": { "type": "string", "maxLength": 240 },
+        "subject": { "type": "string", "maxLength": 120 },
+        "fase": { "type": "string", "maxLength": 32 },
+        "code": { "type": "string", "maxLength": 64 },
+        "elemen": { "type": "string", "maxLength": 200 },
+        "cpDescription": { "type": "string", "maxLength": 4000 },
+        "tujuanPembelajaran": { "type": "string", "maxLength": 4000 },
+        "materiPokok": { "type": "string", "maxLength": 1000 },
+        "alokasiWaktu": { "type": "string", "maxLength": 64 },
+        "pertemuanKe": { "type": "string", "maxLength": 32 },
+        "profilP5": { "type": "string", "maxLength": 1000 },
+        "pemahamanBermakna": { "type": "string", "maxLength": 2000 },
+        "kegiatanPendahuluan": { "type": "string", "maxLength": 4000 },
+        "kegiatanInti": { "type": "string", "maxLength": 8000 },
+        "kegiatanPenutup": { "type": "string", "maxLength": 4000 },
+        "asesmen": { "type": "string", "maxLength": 4000 },
+        "mediaSumber": { "type": "string", "maxLength": 2000 },
+        "date": { "type": "string", "maxLength": 32 },
+        "jamKe": { "type": "string", "maxLength": 32 },
+        "hadirCount": { "type": "number" },
+        "tidakHadirCount": { "type": "number" },
+        "refleksi": { "type": "string", "maxLength": 3000 },
+        "statusPelaksanaan": { "type": "string", "maxLength": 64 },
+        "studentName": { "type": "string", "maxLength": 160 },
+        "category": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 4000 },
+        "followUp": { "type": "string", "maxLength": 2000 },
+        "quantity": { "type": "number" },
+        "condition": { "type": "string", "maxLength": 64 },
+        "resourceUrl": { "type": "string", "maxLength": 1000 },
+        "createdBy": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "classId", "className", "academicYear", "semester", "itemType", "title", "createdBy", "createdAt", "updatedAt"]
+    },
+    "rombel_boards": {
+      "title": "RombelBoardRecord",
+      "description": "Per-rombel Jadwal Piket (Senin-Sabtu) and Struktur Organisasi Kelas",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "maxLength": 128 },
+        "className": { "type": "string", "maxLength": 64 },
+        "academicYear": { "type": "string", "maxLength": 32 },
+        "piketDays": { "type": "array" },
+        "structure": { "type": "object" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "classId", "className", "academicYear", "piketDays", "structure", "updatedAt"]
     }
   },
   "firestore": {
@@ -508,6 +570,14 @@
       "school_assets": {
         "entity": "school_assets",
         "description": "Shared madrasah stamp and signature images"
+      },
+      "rombel_items": {
+        "entity": "rombel_items",
+        "description": "Homeroom teacher per-rombel documents (CP, Modul Ajar, Jurnal, Bimbingan, Inventaris, Tautan)"
+      },
+      "rombel_boards": {
+        "entity": "rombel_boards",
+        "description": "Per-rombel Jadwal Piket and Struktur Organisasi Kelas"
       }
     }
   }
