@@ -448,6 +448,37 @@ export function subscribeCloudAttendance(
   );
 }
 
+export async function fetchCloudAttendanceByRange(
+  startDate: string,
+  endDate: string
+): Promise<AttendanceRecord[]> {
+  const cleanStart = (startDate || '').trim();
+  const cleanEnd = (endDate || '').trim();
+  if (!cleanStart || !cleanEnd) return [];
+
+  try {
+    const q = query(
+      collection(db, ATTENDANCE_COLLECTION),
+      where('date', '>=', cleanStart),
+      where('date', '<=', cleanEnd)
+    );
+    const snap = await getDocs(q);
+    const items: AttendanceRecord[] = [];
+    snap.forEach((d) => {
+      items.push({ id: d.id, ...(d.data() as Omit<AttendanceRecord, 'id'>) });
+    });
+    items.sort((a, b) => {
+      if (a.date !== b.date) return b.date.localeCompare(a.date);
+      return (a.studentName || '').localeCompare(b.studentName || '', 'id', {
+        sensitivity: 'base',
+      });
+    });
+    return items;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, ATTENDANCE_COLLECTION);
+  }
+}
+
 export async function saveCloudAttendance(record: AttendanceRecord): Promise<void> {
   try {
     const docRef = doc(db, ATTENDANCE_COLLECTION, record.id);

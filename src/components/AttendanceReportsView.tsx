@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import {
   FileSpreadsheet,
   Printer,
@@ -14,9 +14,11 @@ import {
   Save,
   Grid3X3,
   List,
+  Loader2,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { AttendanceRecord, AttendanceStatus } from '../types';
+import { fetchCloudAttendanceByRange, isFirestoreQuotaError } from '../services/firestoreService';
 import { exportAttendanceToExcel, printFormalReport } from '../utils/exportUtils';
 import { showConfirmDialog, showSuccessToast, showWarningToast } from '../utils/alerts';
 
@@ -87,6 +89,66 @@ const STATUS_OPTIONS: {
 const getStatusMeta = (status: AttendanceStatus) =>
   STATUS_OPTIONS.find((o) => o.value === status) || STATUS_OPTIONS[0];
 
+const MONTH_NAMES_ID = [
+  'Januari',
+  'Februari',
+  'Maret',
+  'April',
+  'Mei',
+  'Juni',
+  'Juli',
+  'Agustus',
+  'September',
+  'Oktober',
+  'November',
+  'Desember',
+];
+
+const isLegacyMockStudentAttendance = (rec: AttendanceRecord): boolean =>
+  /^att-(?:[1-9]|1[01])$/.test(rec?.id || '') && /^s-1(?:0[1-9]|1[0-5])$/.test(rec?.studentId || '');
+
+function getMonthDateBounds(ym: string): { startDate: string; endDate: string } | null {
+  if (!/^\d{4}-\d{2}$/.test(ym)) return null;
+  const [yearNum, monthNum] = ym.split('-').map(Number);
+  if (!yearNum || monthNum < 1 || monthNum > 12) return null;
+  const lastDay = new Date(yearNum, monthNum, 0).getDate();
+  const mm = String(monthNum).padStart(2, '0');
+  const dd = String(lastDay).padStart(2, '0');
+  return {
+    startDate: `${yearNum}-${mm}-01`,
+    endDate: `${yearNum}-${mm}-${dd}`,
+  };
+}
+
+function formatMonthIndonesian(ym: string): string {
+  if (!/^\d{4}-\d{2}$/.test(ym)) return ym;
+  const [y, m] = ym.split('-').map(Number);
+  return `${MONTH_NAMES_ID[(m - 1) % 12] || m} ${y}`;
+}
+
+function mergeStudentAttendanceRecords(
+  prev: AttendanceRecord[],
+  incoming: AttendanceRecord[]
+): AttendanceRecord[] {
+  const map = new Map<string, AttendanceRecord>();
+  prev.forEach((r) => {
+    if (r?.id && !isLegacyMockStudentAttendance(r)) map.set(r.id, r);
+  });
+  incoming.forEach((r) => {
+    if (!r?.id || isLegacyMockStudentAttendance(r)) return;
+    const existing = map.get(r.id);
+    if (!existing || (r.timestamp || 0) >= (existing.timestamp || 0)) {
+      map.set(r.id, r);
+    }
+  });
+  return Array.from(map.values()).sort((a, b) => {
+    if (a.date !== b.date) return b.date.localeCompare(a.date);
+    return (a.studentName || '').localeCompare(b.studentName || '', 'id', {
+      sensitivity: 'base',
+    });
+  });
+}
+
 export const AttendanceReportsView: React.FC = () => {
   const {
     settings,
@@ -125,10 +187,165 @@ export const AttendanceReportsView: React.FC = () => {
   // Edit / Manual Input modal
   const [editModal, setEditModal] = useState<EditModalState | null>(null);
 
+  // On-demand range-fetched cloud attendance records & deduplicated cache
+  const [rangeRecords, setRangeRecords] = useState<AttendanceRecord[]>([]);
+  const [deletedRecordIds, setDeletedRecordIds] = useState<Set<string>>(() => new Set());
+  const [loadingPeriodRange, setLoadingPeriodRange] = useState<string | null>(null);
+  const [quotaNotice, setQuotaNotice] = useState<string | null>(null);
+
+  const isMountedRef = useRef(true);
+  const fetchedYearsRef = useRef<Set<string>>(new Set());
+  const fetchedMonthsRef = useRef<Set<string>>(new Set());
+  const fetchedCustomRangesRef = useRef<Set<string>>(new Set());
+  const inFlightRangeRequestsRef = useRef<Map<string, Promise<void>>>(new Map());
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const loadCloudRange = useCallback(
+    async (opts: {
+      kind: 'month' | 'year' | 'custom';
+      key: string;
+      startDate: string;
+      endDate: string;
+      label: string;
+    }) => {
+      const { kind, key, startDate: rangeStart, endDate: rangeEnd, label } = opts;
+
+      if (kind === 'year' && fetchedYearsRef.current.has(key)) return;
+      if (
+        kind === 'month' &&
+        (fetchedMonthsRef.current.has(key) || fetchedYearsRef.current.has(key.slice(0, 4)))
+      ) {
+        return;
+      }
+      if (
+        kind === 'custom' &&
+        (fetchedCustomRangesRef.current.has(key) ||
+          (rangeStart.slice(0, 4) === rangeEnd.slice(0, 4) &&
+            fetchedYearsRef.current.has(rangeStart.slice(0, 4))) ||
+          (rangeStart.slice(0, 7) === rangeEnd.slice(0, 7) &&
+            fetchedMonthsRef.current.has(rangeStart.slice(0, 7))))
+      ) {
+        return;
+      }
+
+      const requestId = `${kind}:${key}`;
+      const existingInFlight = inFlightRangeRequestsRef.current.get(requestId);
+      if (existingInFlight) {
+        await existingInFlight;
+        return;
+      }
+
+      const task = (async () => {
+        if (isMountedRef.current) {
+          setLoadingPeriodRange(label);
+        }
+        try {
+          const fetchedItems = await fetchCloudAttendanceByRange(rangeStart, rangeEnd);
+          if (kind === 'year') {
+            fetchedYearsRef.current.add(key);
+          } else if (kind === 'month') {
+            fetchedMonthsRef.current.add(key);
+          } else {
+            fetchedCustomRangesRef.current.add(key);
+          }
+
+          if (!isMountedRef.current) return;
+          setQuotaNotice(null);
+          if (fetchedItems.length > 0) {
+            setRangeRecords((prev) => mergeStudentAttendanceRecords(prev, fetchedItems));
+          }
+        } catch (err) {
+          if (!isMountedRef.current) return;
+          if (isFirestoreQuotaError(err)) {
+            setQuotaNotice(
+              `Kuota baca Firestore harian tercapai saat memuat ${label}. Data kehadiran siswa yang sudah tersimpan tetap ditampilkan dan tidak terhapus.`
+            );
+          } else {
+            setQuotaNotice(
+              `Gagal memuat data kehadiran cloud untuk ${label}. Data kehadiran yang sudah tersimpan tetap ditampilkan dan tidak terhapus.`
+            );
+          }
+        } finally {
+          inFlightRangeRequestsRef.current.delete(requestId);
+          if (isMountedRef.current) {
+            setLoadingPeriodRange((curr) => (curr === label ? null : curr));
+          }
+        }
+      })();
+
+      inFlightRangeRequestsRef.current.set(requestId, task);
+      await task;
+    },
+    []
+  );
+
+  // Fetch student attendance on demand for Bulanan, Tahunan, and Rentang Tanggal
+  // (Harian & Mingguan remain lightweight using subscribeCloudAttendance limit 500)
+  useEffect(() => {
+    if (periodType === 'bulanan') {
+      const bounds = getMonthDateBounds(selectedMonth);
+      if (bounds) {
+        void loadCloudRange({
+          kind: 'month',
+          key: selectedMonth,
+          startDate: bounds.startDate,
+          endDate: bounds.endDate,
+          label: `Bulan ${formatMonthIndonesian(selectedMonth)}`,
+        });
+      }
+    } else if (periodType === 'tahunan') {
+      if (/^\d{4}$/.test(selectedYear)) {
+        void loadCloudRange({
+          kind: 'year',
+          key: selectedYear,
+          startDate: `${selectedYear}-01-01`,
+          endDate: `${selectedYear}-12-31`,
+          label: `Tahun ${selectedYear}`,
+        });
+      }
+    } else if (periodType === 'periodik') {
+      if (
+        /^\d{4}-\d{2}-\d{2}$/.test(startDate) &&
+        /^\d{4}-\d{2}-\d{2}$/.test(endDate) &&
+        startDate <= endDate
+      ) {
+        void loadCloudRange({
+          kind: 'custom',
+          key: `${startDate}_${endDate}`,
+          startDate,
+          endDate,
+          label: `Periode ${startDate} s.d. ${endDate}`,
+        });
+      }
+    }
+  }, [periodType, selectedMonth, selectedYear, startDate, endDate, loadCloudRange]);
+
+  const allowedClassNameSet = useMemo(
+    () => new Set(accessibleClasses.map((c) => (c.name || '').toLowerCase())),
+    [accessibleClasses]
+  );
+
+  const mergedAttendance = useMemo(() => {
+    const scopedRangeRecords = rangeRecords.filter((r) => {
+      if (!r?.id || deletedRecordIds.has(r.id) || isLegacyMockStudentAttendance(r)) return false;
+      if (isGuru && allowedClassNameSet.size > 0) {
+        return allowedClassNameSet.has((r.className || '').toLowerCase());
+      }
+      return true;
+    });
+    return mergeStudentAttendanceRecords(scopedRangeRecords, accessibleAttendance);
+  }, [rangeRecords, deletedRecordIds, isGuru, allowedClassNameSet, accessibleAttendance]);
+
   // Filter logic based on Period, Class, Student By Name, Status, and Search Query
   const filteredRecords = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
-    return accessibleAttendance
+    return mergedAttendance
       .filter((rec) => {
         // 1. Period filter
         let matchPeriod = true;
@@ -173,7 +390,7 @@ export const AttendanceReportsView: React.FC = () => {
         return a.studentName.localeCompare(b.studentName, 'id', { sensitivity: 'base' });
       });
   }, [
-    accessibleAttendance,
+    mergedAttendance,
     periodType,
     selectedDate,
     selectedMonth,
@@ -215,7 +432,7 @@ export const AttendanceReportsView: React.FC = () => {
       .sort((a, b) => a.name.localeCompare(b.name, 'id', { sensitivity: 'base' }));
 
     const recordMap = new Map<string, AttendanceRecord>();
-    accessibleAttendance
+    mergedAttendance
       .filter((r) => r.date.startsWith(selectedMonth))
       .forEach((r) => {
         const key = `${r.studentId}__${r.date}`;
@@ -228,7 +445,7 @@ export const AttendanceReportsView: React.FC = () => {
   }, [
     selectedMonth,
     accessibleStudents,
-    accessibleAttendance,
+    mergedAttendance,
     selectedClass,
     selectedStudentFilter,
     searchQuery,
@@ -328,6 +545,12 @@ export const AttendanceReportsView: React.FC = () => {
     );
     if (confirmed) {
       deleteAttendanceRecord(record.id);
+      setDeletedRecordIds((prev) => {
+        const next = new Set(prev);
+        next.add(record.id);
+        return next;
+      });
+      setRangeRecords((prev) => prev.filter((r) => r.id !== record.id));
       setSelectedRecordIds((prev) => prev.filter((id) => id !== record.id));
     }
   };
@@ -341,7 +564,7 @@ export const AttendanceReportsView: React.FC = () => {
         ? `${settings.timeInLate || '07:15'}:00`
         : `${settings.timeInStandard || '07:00'}:00`;
 
-    updateAttendanceRecord({
+    const updatedRec: AttendanceRecord = {
       ...rec,
       status: newStatus,
       method: 'MANUAL',
@@ -351,7 +574,12 @@ export const AttendanceReportsView: React.FC = () => {
         rec.notes && !rec.notes.startsWith('Diperbarui manual')
           ? `${rec.notes} • Diubah ke ${newStatus}`
           : `Diperbarui manual (${newStatus})`,
-    });
+    };
+
+    const ok = updateAttendanceRecord(updatedRec);
+    if (ok) {
+      setRangeRecords((prev) => prev.map((r) => (r.id === updatedRec.id ? updatedRec : r)));
+    }
   };
 
   // Bulk status update for checked rows
@@ -363,7 +591,47 @@ export const AttendanceReportsView: React.FC = () => {
     );
     if (!confirmed) return;
 
-    batchUpdateAttendanceStatus(selectedRecordIds, newStatus);
+    const idSet = new Set(selectedRecordIds);
+    const contextIdSet = new Set(accessibleAttendance.map((r) => r.id));
+    const inContextIds = selectedRecordIds.filter((id) => contextIdSet.has(id));
+    const rangeOnlyRecords = mergedAttendance.filter(
+      (r) => idSet.has(r.id) && !contextIdSet.has(r.id)
+    );
+
+    let updatedCount = 0;
+    if (inContextIds.length > 0) {
+      updatedCount += batchUpdateAttendanceStatus(inContextIds, newStatus);
+    }
+
+    if (rangeOnlyRecords.length > 0) {
+      const isPresentStatus = newStatus === 'HADIR' || newStatus === 'TERLAMBAT';
+      const defaultTimeIn =
+        newStatus === 'TERLAMBAT'
+          ? `${settings.timeInLate || '07:15'}:00`
+          : `${settings.timeInStandard || '07:00'}:00`;
+      const updatedMap = new Map<string, AttendanceRecord>();
+      rangeOnlyRecords.forEach((rec) => {
+        const nextRec: AttendanceRecord = {
+          ...rec,
+          status: newStatus,
+          method: 'MANUAL',
+          timeIn: isPresentStatus ? rec.timeIn || defaultTimeIn : undefined,
+          timeOut: isPresentStatus ? rec.timeOut : undefined,
+          notes: `Diperbarui massal (${newStatus})`,
+        };
+        if (updateAttendanceRecord(nextRec, true)) {
+          updatedMap.set(nextRec.id, nextRec);
+          updatedCount += 1;
+        }
+      });
+      if (updatedMap.size > 0) {
+        setRangeRecords((prev) => prev.map((r) => updatedMap.get(r.id) ?? r));
+        if (inContextIds.length === 0 && updatedCount > 0) {
+          showSuccessToast(`${updatedCount} data presensi berhasil diubah menjadi ${newStatus}.`);
+        }
+      }
+    }
+
     setSelectedRecordIds([]);
   };
 
@@ -448,26 +716,34 @@ export const AttendanceReportsView: React.FC = () => {
 
     const isPresent = editModal.status === 'HADIR' || editModal.status === 'TERLAMBAT';
 
-    if (editModal.mode === 'edit_record' && editModal.recordId) {
-      const existing = accessibleAttendance.find((r) => r.id === editModal.recordId);
-      if (existing) {
-        const defaultTimeIn =
-          editModal.status === 'TERLAMBAT'
-            ? `${settings.timeInLate || '07:15'}:00`
-            : `${settings.timeInStandard || '07:00'}:00`;
+    const existing = editModal.recordId
+      ? mergedAttendance.find((r) => r.id === editModal.recordId)
+      : mergedAttendance.find(
+          (r) => r.studentId === editModal.studentId && r.date === editModal.date
+        );
 
-        const ok = updateAttendanceRecord({
-          ...existing,
-          date: editModal.date,
-          status: editModal.status,
-          method: 'MANUAL',
-          timeIn: isPresent ? editModal.timeIn.trim() || defaultTimeIn : undefined,
-          timeOut: isPresent ? editModal.timeOut.trim() || undefined : undefined,
-          notes: editModal.notes.trim() || `Diperbarui manual (${editModal.status})`,
-        });
-        if (ok) setEditModal(null);
-        return;
+    if (existing) {
+      const defaultTimeIn =
+        editModal.status === 'TERLAMBAT'
+          ? `${settings.timeInLate || '07:15'}:00`
+          : `${settings.timeInStandard || '07:00'}:00`;
+
+      const updatedRec: AttendanceRecord = {
+        ...existing,
+        date: editModal.date,
+        status: editModal.status,
+        method: 'MANUAL',
+        timeIn: isPresent ? editModal.timeIn.trim() || defaultTimeIn : undefined,
+        timeOut: isPresent ? editModal.timeOut.trim() || undefined : undefined,
+        notes: editModal.notes.trim() || `Diperbarui manual (${editModal.status})`,
+      };
+
+      const ok = updateAttendanceRecord(updatedRec);
+      if (ok) {
+        setRangeRecords((prev) => prev.map((r) => (r.id === updatedRec.id ? updatedRec : r)));
+        setEditModal(null);
       }
+      return;
     }
 
     const ok = upsertAttendanceForDate({
@@ -483,14 +759,21 @@ export const AttendanceReportsView: React.FC = () => {
 
   const handleDeleteFromModal = async () => {
     if (!editModal?.recordId) return;
+    const targetId = editModal.recordId;
     const student = accessibleStudents.find((s) => s.id === editModal.studentId);
     const confirmed = await showConfirmDialog(
       'Kosongkan / Hapus Log Tanggal Ini?',
       `Hapus catatan presensi ${student?.name || 'siswa'} pada tanggal ${editModal.date}?`
     );
     if (confirmed) {
-      deleteAttendanceRecord(editModal.recordId);
-      setSelectedRecordIds((prev) => prev.filter((id) => id !== editModal.recordId));
+      deleteAttendanceRecord(targetId);
+      setDeletedRecordIds((prev) => {
+        const next = new Set(prev);
+        next.add(targetId);
+        return next;
+      });
+      setRangeRecords((prev) => prev.filter((r) => r.id !== targetId));
+      setSelectedRecordIds((prev) => prev.filter((id) => id !== targetId));
       setEditModal(null);
     }
   };
@@ -577,6 +860,32 @@ export const AttendanceReportsView: React.FC = () => {
           </button>
         ))}
       </div>
+
+      {loadingPeriodRange && (
+        <div
+          role="status"
+          className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-bold text-emerald-900 flex items-center gap-2"
+        >
+          <Loader2 className="w-4 h-4 animate-spin text-emerald-600 shrink-0" />
+          <span>Memuat data kehadiran siswa {loadingPeriodRange} dari cloud...</span>
+        </div>
+      )}
+
+      {quotaNotice && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-900 flex items-center justify-between gap-3"
+        >
+          <span>{quotaNotice}</span>
+          <button
+            type="button"
+            onClick={() => setQuotaNotice(null)}
+            className="text-amber-800 hover:text-amber-950 font-bold shrink-0 cursor-pointer"
+          >
+            Tutup
+          </button>
+        </div>
+      )}
 
       {/* Filter Control Bar */}
       <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-5 shadow-xs grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
