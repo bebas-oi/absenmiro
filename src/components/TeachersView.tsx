@@ -9,16 +9,18 @@ import {
   Trash2,
   X,
   MessageSquare,
-  ShieldCheck,
-  UserCheck,
+  CalendarCheck,
+  Users,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { Teacher } from '../types';
-import { showConfirmDialog, showSuccessToast, showWarningToast } from '../utils/alerts';
+import { showConfirmDialog, showWarningToast } from '../utils/alerts';
+import { TeacherAttendanceTab } from './TeacherAttendanceTab';
 
 export const TeachersView: React.FC = () => {
   const { teachers, classes, isGuru, addTeacher, updateTeacher, deleteTeacher } = useApp();
 
+  const [subTab, setSubTab] = useState<'directory' | 'attendance'>('directory');
   const [search, setSearch] = useState('');
   const [filterClass, setFilterClass] = useState('all');
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -164,10 +166,10 @@ export const TeachersView: React.FC = () => {
           </p>
         </div>
 
-        {!isGuru && (
+        {subTab === 'directory' && !isGuru && (
           <button
             onClick={handleOpenAdd}
-            className="px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black uppercase tracking-wider text-xs shadow-md shadow-emerald-700/20 transition-all flex items-center space-x-2 shrink-0 cursor-pointer"
+            className="px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black uppercase tracking-wider text-xs shadow-md shadow-emerald-700/20 transition-all flex items-center space-x-2 shrink-0 whitespace-nowrap cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             <span>Tambah Data Guru</span>
@@ -175,8 +177,40 @@ export const TeachersView: React.FC = () => {
         )}
       </div>
 
-      {/* Filter and Cards */}
-      <div className="bg-white rounded-3xl p-6 sm:p-8 border border-slate-200 shadow-xs space-y-6">
+      {/* Sub-navigation Switcher: Direktori Guru vs Absensi Guru */}
+      <div className="inline-flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-2xl">
+        <button
+          type="button"
+          onClick={() => setSubTab('directory')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+            subTab === 'directory'
+              ? 'bg-emerald-600 text-white shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Users className="w-4 h-4" />
+          <span>Direktori Guru ({teachers.length})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('attendance')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+            subTab === 'attendance'
+              ? 'bg-emerald-600 text-white shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <CalendarCheck className="w-4 h-4" />
+          <span>Absensi Guru (Manual &amp; Cetak)</span>
+        </button>
+      </div>
+
+      {subTab === 'attendance' ? (
+        <TeacherAttendanceTab />
+      ) : (
+        <>
+          {/* Filter and Cards */}
+          <div className="bg-white rounded-3xl p-6 sm:p-8 border border-slate-200 shadow-xs space-y-6">
         <div className="flex flex-col sm:flex-row gap-3">
           <div className="flex-1 max-w-md relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
@@ -314,6 +348,8 @@ export const TeachersView: React.FC = () => {
           )}
         </div>
       </div>
+        </>
+      )}
 
       {/* Modal Add/Edit */}
       {isModalOpen && !isGuru && (

@@ -829,6 +829,35 @@ export interface RombelBoardRecord {
   updatedAt: number;
 }
 
+export type TeacherAttendanceStatus =
+  | 'HADIR'
+  | 'TERLAMBAT'
+  | 'IZIN'
+  | 'SAKIT'
+  | 'ALPA'
+  | 'DINAS';
+
+export interface TeacherAttendanceRecord {
+  id: string;
+  teacherId: string;
+  teacherName: string;
+  teacherNip?: string;
+  teacherRole?: string;
+  date: string; // YYYY-MM-DD
+  timeIn?: string;
+  timeOut?: string;
+  status: TeacherAttendanceStatus;
+  notes?: string;
+  updatedBy?: string;
+  updatedAt: number;
+}
+
+export interface TeacherHolidayEntry {
+  date: string; // YYYY-MM-DD
+  label: string;
+  category?: 'hari_besar' | 'cuti_bersama' | 'libur_madrasah' | 'agenda_khusus';
+}
+
 export type ActiveTab =
   | 'kiosk'
   | 'dashboard'

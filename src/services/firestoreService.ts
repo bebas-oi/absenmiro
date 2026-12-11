@@ -40,6 +40,8 @@ import {
   TahfidzConfig,
   TahfidzStudentRecord,
   Teacher,
+  TeacherAttendanceRecord,
+  TeacherHolidayEntry,
 } from '../types';
 import { UserAccount } from '../data/initialData';
 
@@ -68,6 +70,7 @@ const PKKM_DOCUMENTS_COLLECTION = 'pkkm_documents';
 const ROMBEL_SCHEDULES_COLLECTION = 'rombel_schedules';
 const ROMBEL_ITEMS_COLLECTION = 'rombel_items';
 const ROMBEL_BOARDS_COLLECTION = 'rombel_boards';
+const TEACHER_ATTENDANCE_COLLECTION = 'teacher_attendance';
 
 function sanitizeFirestoreDocId(rawId: string, fallback = 'doc'): string {
   const cleaned = (rawId || fallback).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
@@ -1617,6 +1620,163 @@ export async function saveCloudRombelBoard(board: RombelBoardRecord): Promise<vo
   const path = `${ROMBEL_BOARDS_COLLECTION}/${sanitized.id}`;
   try {
     await setDoc(doc(db, ROMBEL_BOARDS_COLLECTION, sanitized.id), sanitized);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+// ==========================================
+// TEACHER MANUAL ATTENDANCE
+// ==========================================
+function sanitizeTeacherAttendanceForCloud(
+  record: TeacherAttendanceRecord
+): TeacherAttendanceRecord {
+  const safeTeacherId = sanitizeFirestoreDocId(record.teacherId, 'guru');
+  const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(record.date || '')
+    ? record.date
+    : new Date().toISOString().slice(0, 10);
+  const safeId = sanitizeFirestoreDocId(
+    record.id || `ta_${safeTeacherId}_${safeDate}`,
+    `ta_${safeTeacherId}_${safeDate}`
+  );
+  const now = Date.now();
+  const allowedStatuses = new Set([
+    'HADIR',
+    'TERLAMBAT',
+    'IZIN',
+    'SAKIT',
+    'ALPA',
+    'DINAS',
+  ]);
+  const safeStatus = allowedStatuses.has(record.status) ? record.status : 'HADIR';
+
+  const payload: TeacherAttendanceRecord = {
+    id: safeId,
+    teacherId: String(record.teacherId || safeTeacherId).slice(0, 128),
+    teacherName: (record.teacherName || 'Guru Madrasah').trim().slice(0, 160) || 'Guru Madrasah',
+    teacherNip: clipOptStr(record.teacherNip, 64),
+    teacherRole: clipOptStr(record.teacherRole, 120),
+    date: safeDate.slice(0, 32),
+    timeIn: clipOptStr(record.timeIn, 16),
+    timeOut: clipOptStr(record.timeOut, 16),
+    status: safeStatus,
+    notes: clipOptStr(record.notes, 500),
+    updatedBy: clipOptStr(record.updatedBy, 120),
+    updatedAt: record.updatedAt > 0 ? record.updatedAt : now,
+  };
+  return stripUndefined(payload);
+}
+
+export function subscribeCloudTeacherAttendance(
+  callback: (records: TeacherAttendanceRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, TEACHER_ATTENDANCE_COLLECTION),
+    orderBy('date', 'desc'),
+    limit(10000)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: TeacherAttendanceRecord[] = [];
+      snap.forEach((d) => items.push({ ...(d.data() as TeacherAttendanceRecord), id: d.id }));
+      items.sort((a, b) => {
+        if (a.date !== b.date) return b.date.localeCompare(a.date);
+        return (a.teacherName || '').localeCompare(b.teacherName || '', 'id', {
+          sensitivity: 'base',
+        });
+      });
+      callback(items);
+    },
+    (err) => {
+      console.warn('[Firestore] TeacherAttendance subscription notice:', err.message);
+      onError?.(err);
+    }
+  );
+}
+
+export async function saveCloudTeacherAttendance(
+  record: TeacherAttendanceRecord
+): Promise<void> {
+  const sanitized = sanitizeTeacherAttendanceForCloud(record);
+  const path = `${TEACHER_ATTENDANCE_COLLECTION}/${sanitized.id}`;
+  try {
+    await setDoc(doc(db, TEACHER_ATTENDANCE_COLLECTION, sanitized.id), sanitized);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function batchSaveCloudTeacherAttendance(
+  records: TeacherAttendanceRecord[]
+): Promise<void> {
+  if (!records || records.length === 0) return;
+  const path = `${TEACHER_ATTENDANCE_COLLECTION}/batch`;
+  try {
+    for (let i = 0; i < records.length; i += 25) {
+      const chunk = records.slice(i, i + 25);
+      const batch = writeBatch(db);
+      chunk.forEach((rec) => {
+        const sanitized = sanitizeTeacherAttendanceForCloud(rec);
+        batch.set(doc(db, TEACHER_ATTENDANCE_COLLECTION, sanitized.id), sanitized);
+      });
+      await batch.commit();
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteCloudTeacherAttendance(recordId: string): Promise<void> {
+  const safeId = sanitizeFirestoreDocId(recordId, 'invalid');
+  const path = `${TEACHER_ATTENDANCE_COLLECTION}/${safeId}`;
+  try {
+    await deleteDoc(doc(db, TEACHER_ATTENDANCE_COLLECTION, safeId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeCloudTeacherHolidays(
+  callback: (entries: TeacherHolidayEntry[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const docRef = doc(db, SETTINGS_COLLECTION, 'teacher_holidays');
+  return onSnapshot(
+    docRef,
+    (snap) => {
+      if (snap.exists()) {
+        const data = snap.data() as { entries?: TeacherHolidayEntry[] };
+        callback(Array.isArray(data.entries) ? data.entries : []);
+      } else {
+        callback([]);
+      }
+    },
+    (err) => {
+      console.warn('[Firestore] TeacherHolidays subscription notice:', err.message);
+      onError?.(err);
+    }
+  );
+}
+
+export async function saveCloudTeacherHolidays(
+  entries: TeacherHolidayEntry[]
+): Promise<void> {
+  const path = `${SETTINGS_COLLECTION}/teacher_holidays`;
+  try {
+    const clean = entries
+      .filter((item) => /^\d{4}-\d{2}-\d{2}$/.test(item.date) && (item.label || '').trim().length > 0)
+      .map((item) => ({
+        date: item.date,
+        label: item.label.trim().slice(0, 160),
+        category: item.category || 'libur_madrasah',
+      }))
+      .sort((a, b) => a.date.localeCompare(b.date));
+    await setDoc(doc(db, SETTINGS_COLLECTION, 'teacher_holidays'), {
+      entries: clean,
+      updatedAt: Date.now(),
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }

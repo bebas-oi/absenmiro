@@ -475,6 +475,26 @@
         "updatedAt": { "type": "number" }
       },
       "required": ["id", "classId", "className", "academicYear", "piketDays", "structure", "updatedAt"]
+    },
+    "teacher_attendance": {
+      "title": "TeacherAttendanceRecord",
+      "description": "Manual daily teacher attendance records with arrival/departure times, status, and notes",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teacherId": { "type": "string", "maxLength": 128 },
+        "teacherName": { "type": "string", "maxLength": 160 },
+        "teacherNip": { "type": "string", "maxLength": 64 },
+        "teacherRole": { "type": "string", "maxLength": 120 },
+        "date": { "type": "string", "maxLength": 32, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "timeIn": { "type": "string", "maxLength": 16 },
+        "timeOut": { "type": "string", "maxLength": 16 },
+        "status": { "type": "string", "enum": ["HADIR", "TERLAMBAT", "IZIN", "SAKIT", "ALPA", "DINAS"] },
+        "notes": { "type": "string", "maxLength": 500 },
+        "updatedBy": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "teacherId", "teacherName", "date", "status", "updatedAt"]
     }
   },
   "firestore": {
@@ -578,6 +598,10 @@
       "rombel_boards": {
         "entity": "rombel_boards",
         "description": "Per-rombel Jadwal Piket and Struktur Organisasi Kelas"
+      },
+      "teacher_attendance": {
+        "entity": "teacher_attendance",
+        "description": "Manual daily teacher attendance logs"
       }
     }
   }

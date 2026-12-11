@@ -439,5 +439,34 @@ service cloud.firestore {
       allow create, update: if isValidBerkasId(boardId) && isValidRombelBoard(request.resource.data, boardId);
       allow delete: if isValidBerkasId(boardId);
     }
+
+    function isValidTeacherAttendance(data, recordId) {
+      return data.keys().hasAll([
+          'id', 'teacherId', 'teacherName', 'date', 'status', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'teacherId', 'teacherName', 'teacherNip', 'teacherRole',
+          'date', 'timeIn', 'timeOut', 'status', 'notes', 'updatedBy', 'updatedAt'
+        ])
+        && data.id == recordId
+        && data.teacherId is string && data.teacherId.size() > 0 && data.teacherId.size() <= 128
+        && data.teacherName is string && data.teacherName.size() > 0 && data.teacherName.size() <= 160
+        && (!('teacherNip' in data) || (data.teacherNip is string && data.teacherNip.size() <= 64))
+        && (!('teacherRole' in data) || (data.teacherRole is string && data.teacherRole.size() <= 120))
+        && data.date is string && data.date.size() <= 32 && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && (!('timeIn' in data) || (data.timeIn is string && data.timeIn.size() <= 16))
+        && (!('timeOut' in data) || (data.timeOut is string && data.timeOut.size() <= 16))
+        && data.status in ['HADIR', 'TERLAMBAT', 'IZIN', 'SAKIT', 'ALPA', 'DINAS']
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 120))
+        && data.updatedAt is number && data.updatedAt > 0;
+    }
+
+    // Teacher Manual Attendance Logs
+    match /teacher_attendance/{recordId} {
+      allow read: if true;
+      allow create, update: if isValidBerkasId(recordId) && isValidTeacherAttendance(request.resource.data, recordId);
+      allow delete: if isValidBerkasId(recordId);
+    }
   }
 }
