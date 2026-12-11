@@ -4,11 +4,13 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Edit3,
+  Eye,
   FileSpreadsheet,
   FileText,
   GraduationCap,
   Plus,
   Printer,
+  RotateCcw,
   Save,
   ScrollText,
   Search,
@@ -44,6 +46,18 @@ import {
 } from '../services/firestoreService';
 import { buildOfficialKopHtml, printHtmlDocument } from '../utils/printUtils';
 import { showConfirmDialog, showSuccessToast, showWarningToast } from '../utils/alerts';
+import {
+  DEFAULT_EKSTRA_PRINT_PREFS,
+  EkstraInteractiveSignatureBlock,
+  EkstraPrintAssetPrefs,
+  EkstraPrintStudioModal,
+  EkstraSignatureSpec,
+  buildEkstraSignatureBlockHtml,
+  clampEkstraPrefNumber,
+  formatEkstraNip as formatNip,
+  loadEkstraPrintAssetPrefs,
+  saveEkstraPrintAssetPrefs,
+} from './EkstraPrintComponents';
 
 type EkstraSubTab =
   | 'jadwal'
@@ -63,14 +77,6 @@ function escHtml(value: string | undefined | null): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
-}
-
-function formatNip(nip?: string | null): string {
-  const clean = String(nip ?? '').trim();
-  if (!clean || clean === '-' || clean === '—' || /^0+$/.test(clean)) {
-    return '-';
-  }
-  return clean;
 }
 
 function getTodayIso(): string {
@@ -103,95 +109,6 @@ function formatDateId(isoDate: string): string {
   return `${dayNames[dt.getDay()]}, ${d} ${months[m - 1] || ''} ${y}`;
 }
 
-function buildSignatureBlockHtml(options: {
-  city: string;
-  dateLabel: string;
-  leftTitle?: string;
-  leftSubtitle?: string;
-  leftName?: string;
-  leftNip?: string;
-  rightTitle: string;
-  rightSubtitle?: string;
-  rightName: string;
-  rightNip?: string;
-  includeHeadmasterAssets: boolean;
-  assets: SharedSchoolAssets | null;
-  headmasterOnLeft?: boolean;
-  compact?: boolean;
-}): string {
-  const {
-    city,
-    dateLabel,
-    leftTitle,
-    leftSubtitle,
-    leftName,
-    leftNip,
-    rightTitle,
-    rightSubtitle,
-    rightName,
-    rightNip,
-    includeHeadmasterAssets,
-    assets,
-    headmasterOnLeft = false,
-    compact = false,
-  } = options;
-
-  const formattedLeftNip = formatNip(leftNip);
-  const formattedRightNip = formatNip(rightNip);
-
-  const stampOverlay =
-    includeHeadmasterAssets && assets?.customStampUrl
-      ? `<img src="${assets.customStampUrl}" alt="Stempel" style="position:absolute;left:50%;top:50%;transform:translate(-95%,-50%);width:${compact ? 82 : 96}px;height:${compact ? 82 : 96}px;object-fit:contain;opacity:0.86;pointer-events:none;" />`
-      : '';
-  const signOverlay =
-    includeHeadmasterAssets && assets?.customSignatureUrl
-      ? `<img src="${assets.customSignatureUrl}" alt="TTD Kepala Madrasah" style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);max-width:${compact ? 116 : 130}px;max-height:${compact ? 54 : 66}px;object-fit:contain;pointer-events:none;" />`
-      : '';
-
-  const renderHeadVisual = (isHead: boolean) =>
-    `<div style="position:relative;height:${compact ? 54 : 72}px;margin:${compact ? '2px' : '4px'} 0;">${
-      isHead ? `${stampOverlay}${signOverlay}` : ''
-    }</div>`;
-
-  const blockMarginTop = compact ? '10px' : '22px';
-  const blockFontSize = compact ? '10.8px' : '11.5px';
-
-  if (!leftTitle) {
-    return `
-      <div style="margin-top:${blockMarginTop};display:flex;justify-content:flex-end;page-break-inside:avoid;">
-        <div style="width:270px;text-align:center;font-size:${blockFontSize};line-height:1.35;">
-          <div>${escHtml(city)}, ${escHtml(dateLabel)}</div>
-          <div style="font-weight:700;">${escHtml(rightTitle)}</div>
-          ${rightSubtitle ? `<div>${escHtml(rightSubtitle)}</div>` : ''}
-          ${renderHeadVisual(true)}
-          <div style="font-weight:700;text-decoration:underline;">${escHtml(rightName)}</div>
-          ${formattedRightNip !== '-' ? `<div>NIP. ${escHtml(formattedRightNip)}</div>` : ''}
-        </div>
-      </div>
-    `;
-  }
-
-  return `
-    <div style="margin-top:${blockMarginTop};display:flex;justify-content:space-between;align-items:flex-start;gap:24px;page-break-inside:avoid;">
-      <div style="width:265px;text-align:center;font-size:${blockFontSize};line-height:1.35;">
-        <div>${escHtml(leftTitle)}</div>
-        ${leftSubtitle ? `<div style="font-weight:700;">${escHtml(leftSubtitle)}</div>` : ''}
-        ${renderHeadVisual(headmasterOnLeft)}
-        <div style="font-weight:700;text-decoration:underline;">${escHtml(leftName || '')}</div>
-        ${formattedLeftNip !== '-' ? `<div>NIP. ${escHtml(formattedLeftNip)}</div>` : ''}
-      </div>
-      <div style="width:265px;text-align:center;font-size:${blockFontSize};line-height:1.35;">
-        <div>${escHtml(city)}, ${escHtml(dateLabel)}</div>
-        <div style="font-weight:700;">${escHtml(rightTitle)}</div>
-        ${rightSubtitle ? `<div>${escHtml(rightSubtitle)}</div>` : ''}
-        ${renderHeadVisual(!headmasterOnLeft)}
-        <div style="font-weight:700;text-decoration:underline;">${escHtml(rightName)}</div>
-        ${formattedRightNip !== '-' ? `<div>NIP. ${escHtml(formattedRightNip)}</div>` : ''}
-      </div>
-    </div>
-  `;
-}
-
 function buildPrintDocumentShell(
   title: string,
   bodyHtml: string,
@@ -204,7 +121,8 @@ function buildPrintDocumentShell(
   <meta charset="UTF-8" />
   <title>${escHtml(title)}</title>
   <style>
-    @page { size: A4 portrait; margin: 12mm 14mm; }
+    @page { size: A4 portrait; margin: 11mm 13mm; }
+    @media print { .no-print { display: none !important; } }
     * { box-sizing: border-box; }
     body {
       margin: 0;
@@ -212,7 +130,7 @@ function buildPrintDocumentShell(
       font-family: 'Times New Roman', Times, serif;
       color: #000000;
       font-size: 12px;
-      line-height: 1.45;
+      line-height: 1.4;
       background: #ffffff;
     }
     .doc-title {
@@ -221,13 +139,13 @@ function buildPrintDocumentShell(
       font-size: 14px;
       text-transform: uppercase;
       letter-spacing: 0.3px;
-      margin: 8px 0 4px 0;
+      margin: 6px 0 4px 0;
     }
     .doc-subtitle {
       text-align: center;
       font-weight: 700;
       font-size: 12px;
-      margin: 0 0 12px 0;
+      margin: 0 0 10px 0;
     }
     table.meta-table {
       width: 100%;
@@ -248,7 +166,7 @@ function buildPrintDocumentShell(
     table.data-table th,
     table.data-table td {
       border: 1px solid #000000;
-      padding: 5px 6px;
+      padding: 4.5px 6px;
       vertical-align: top;
     }
     table.data-table th {
@@ -258,7 +176,8 @@ function buildPrintDocumentShell(
     }
     .page-break {
       page-break-before: always;
-      padding-top: 4px;
+      break-before: page;
+      padding-top: 2px;
     }
     ${extraStyles}
   </style>
@@ -303,7 +222,70 @@ export const EkstrakurikulerView: React.FC = () => {
 
   const [activeSubTab, setActiveSubTab] = useState<EkstraSubTab>('jadwal');
   const [schoolAssets, setSchoolAssets] = useState<SharedSchoolAssets | null>(null);
-  const [includeSignStamp, setIncludeSignStamp] = useState(true);
+  const [printAssetPrefs, setPrintAssetPrefs] = useState<EkstraPrintAssetPrefs>(() =>
+    loadEkstraPrintAssetPrefs()
+  );
+  const [printModalMode, setPrintModalMode] = useState<'preview' | 'assets' | null>(null);
+  const [previewBlanko, setPreviewBlanko] = useState(false);
+
+  const updatePrintAssetPrefs = (patch: Partial<EkstraPrintAssetPrefs>) => {
+    setPrintAssetPrefs((prev) => {
+      const next: EkstraPrintAssetPrefs = {
+        ...prev,
+        ...patch,
+        stampX: clampEkstraPrefNumber(patch.stampX ?? prev.stampX, -120, 220, prev.stampX),
+        stampY: clampEkstraPrefNumber(patch.stampY ?? prev.stampY, -60, 60, prev.stampY),
+        stampSize: clampEkstraPrefNumber(patch.stampSize ?? prev.stampSize, 40, 170, prev.stampSize),
+        headSignX: clampEkstraPrefNumber(
+          patch.headSignX ?? prev.headSignX,
+          -120,
+          220,
+          prev.headSignX
+        ),
+        headSignY: clampEkstraPrefNumber(patch.headSignY ?? prev.headSignY, -60, 60, prev.headSignY),
+        headSignScale: clampEkstraPrefNumber(
+          patch.headSignScale ?? prev.headSignScale,
+          40,
+          200,
+          prev.headSignScale
+        ),
+        pembinaSignX: clampEkstraPrefNumber(
+          patch.pembinaSignX ?? prev.pembinaSignX,
+          -120,
+          220,
+          prev.pembinaSignX
+        ),
+        pembinaSignY: clampEkstraPrefNumber(
+          patch.pembinaSignY ?? prev.pembinaSignY,
+          -60,
+          60,
+          prev.pembinaSignY
+        ),
+        pembinaSignScale: clampEkstraPrefNumber(
+          patch.pembinaSignScale ?? prev.pembinaSignScale,
+          40,
+          200,
+          prev.pembinaSignScale
+        ),
+      };
+      saveEkstraPrintAssetPrefs(next);
+      return next;
+    });
+  };
+
+  const handleResetPrintAssetPrefs = () => {
+    setPrintAssetPrefs((prev) => {
+      const next: EkstraPrintAssetPrefs = {
+        ...DEFAULT_EKSTRA_PRINT_PREFS,
+        pembinaSignUrl: prev.pembinaSignUrl,
+        pembinaSignByName: prev.pembinaSignByName,
+      };
+      saveEkstraPrintAssetPrefs(next);
+      return next;
+    });
+    showSuccessToast('Posisi & ukuran TTD serta stempel dikembalikan ke default.');
+  };
+
   const [cloudNotice, setCloudNotice] = useState<string | null>(null);
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'local_only'>('saved');
   const [lastSavedAt, setLastSavedAt] = useState<number>(() => workspace.updatedAt || Date.now());
@@ -1134,15 +1116,32 @@ export const EkstrakurikulerView: React.FC = () => {
   const kopHtml = useMemo(() => buildOfficialKopHtml(origin, { compact: false }), [origin]);
   const compactKopHtml = useMemo(() => buildOfficialKopHtml(origin, { compact: true }), [origin]);
 
-  const handlePrintJadwal = () => {
-    const sorted = [...workspace.schedules].sort(
-      (a, b) => EKSTRA_DAYS.indexOf(a.day) - EKSTRA_DAYS.indexOf(b.day) || a.timeStart.localeCompare(b.timeStart)
-    );
-    const rows =
-      sorted.length > 0
-        ? sorted
-            .map(
-              (s, i) => `
+  const buildDocumentSpec = (
+    tab: EkstraSubTab,
+    blanko = false
+  ): {
+    title: string;
+    supportsBlanko: boolean;
+    extraStyles?: string;
+    wrapperKop: string;
+    pages: Array<{
+      id: string;
+      kopHtml: string;
+      bodyHtml: string;
+      signatureSpec: EkstraSignatureSpec;
+    }>;
+  } => {
+    if (tab === 'jadwal') {
+      const sorted = [...workspace.schedules].sort(
+        (a, b) =>
+          EKSTRA_DAYS.indexOf(a.day) - EKSTRA_DAYS.indexOf(b.day) ||
+          a.timeStart.localeCompare(b.timeStart)
+      );
+      const rows =
+        sorted.length > 0
+          ? sorted
+              .map(
+                (s, i) => `
           <tr>
             <td style="text-align:center;">${i + 1}</td>
             <td style="font-weight:700;">${escHtml(s.day)}</td>
@@ -1153,348 +1152,414 @@ export const EkstrakurikulerView: React.FC = () => {
             <td>${escHtml(s.location)}</td>
             <td>${escHtml(s.notes || '-')}</td>
           </tr>`
-            )
-            .join('')
-        : `<tr><td colspan="8" style="text-align:center;padding:16px;">Belum ada jadwal ekstrakurikuler yang dicatat.</td></tr>`;
+              )
+              .join('')
+          : `<tr><td colspan="8" style="text-align:center;padding:16px;">Belum ada jadwal ekstrakurikuler yang dicatat.</td></tr>`;
 
-    const body = `
-      <div class="doc-title">JADWAL PELAKSANAAN KEGIATAN EKSTRAKURIKULER</div>
-      <div class="doc-subtitle">MI ISLAMIYAH ROWOSARI · TAHUN PELAJARAN ${escHtml(workspace.academicYear)}</div>
-      <table class="data-table">
-        <thead>
-          <tr>
-            <th style="width:32px;">No</th>
-            <th style="width:70px;">Hari</th>
-            <th style="width:92px;">Waktu</th>
-            <th>Nama Kegiatan Ekstrakurikuler</th>
-            <th>Pembina / Penanggungjawab</th>
-            <th style="width:88px;">Sasaran</th>
-            <th style="width:110px;">Tempat</th>
-            <th>Keterangan</th>
-          </tr>
-        </thead>
-        <tbody>${rows}</tbody>
-      </table>
-      ${buildSignatureBlockHtml({
-        city: workspace.skData.city || 'Rowosari',
-        dateLabel: workspace.skData.skDate || formatDateId(getTodayIso()),
-        rightTitle: 'Kepala MI Islamiyah Rowosari',
-        rightName: headmasterName,
-        rightNip: headmasterNip,
-        includeHeadmasterAssets: includeSignStamp,
-        assets: schoolAssets,
-      })}
-    `;
-    printHtmlDocument(buildPrintDocumentShell('Jadwal Ekstrakurikuler', body, kopHtml));
-  };
+      const bodyHtml = `
+        <div class="doc-title">JADWAL PELAKSANAAN KEGIATAN EKSTRAKURIKULER</div>
+        <div class="doc-subtitle">MI ISLAMIYAH ROWOSARI · TAHUN PELAJARAN ${escHtml(workspace.academicYear)}</div>
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th style="width:32px;">No</th>
+              <th style="width:70px;">Hari</th>
+              <th style="width:92px;">Waktu</th>
+              <th>Nama Kegiatan Ekstrakurikuler</th>
+              <th>Pembina / Penanggungjawab</th>
+              <th style="width:88px;">Sasaran</th>
+              <th style="width:110px;">Tempat</th>
+              <th>Keterangan</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      `;
 
-  const handlePrintPenanggungjawab = () => {
-    const rows = workspace.penanggungjawab
-      .map(
-        (p, i) => `
+      return {
+        title: 'Jadwal Ekstrakurikuler',
+        supportsBlanko: false,
+        wrapperKop: kopHtml,
+        pages: [
+          {
+            id: 'jadwal-page',
+            kopHtml,
+            bodyHtml,
+            signatureSpec: {
+              city: workspace.skData.city || 'Rowosari',
+              dateLabel: workspace.skData.skDate || formatDateId(getTodayIso()),
+              rightTitle: 'Kepala MI Islamiyah Rowosari',
+              rightName: headmasterName,
+              rightNip: headmasterNip,
+            },
+          },
+        ],
+      };
+    }
+
+    if (tab === 'penanggungjawab') {
+      const rows = workspace.penanggungjawab
+        .map(
+          (p, i) => `
       <tr>
         <td style="text-align:center;">${i + 1}</td>
         <td style="font-weight:700;">${escHtml(p.ekskulName)}</td>
         <td>${escHtml(p.subjectCategory)}</td>
         <td style="font-weight:700;">${escHtml(p.coordinatorName)}${
-          formatNip(p.coordinatorNip) !== '-' ? `<br/><span style="font-size:10px;font-weight:400;">NIP. ${escHtml(formatNip(p.coordinatorNip))}</span>` : ''
-        }</td>
+            formatNip(p.coordinatorNip) !== '-'
+              ? `<br/><span style="font-size:10px;font-weight:400;">NIP. ${escHtml(formatNip(p.coordinatorNip))}</span>`
+              : ''
+          }</td>
         <td>${escHtml(p.assistantNames || '-')}</td>
         <td style="text-align:center;">${escHtml(p.targetClasses)}</td>
         <td style="text-align:center;">${escHtml(p.scheduleDay)}</td>
         <td>${escHtml(p.duties)}</td>
       </tr>`
-      )
-      .join('');
+        )
+        .join('');
 
-    const body = `
-      <div class="doc-title">DAFTAR PENANGGUNGJAWAB MAPEL & KEGIATAN EKSTRAKURIKULER</div>
-      <div class="doc-subtitle">MI ISLAMIYAH ROWOSARI · TAHUN PELAJARAN ${escHtml(workspace.academicYear)}</div>
-      <table class="data-table">
-        <thead>
-          <tr>
-            <th style="width:30px;">No</th>
-            <th>Bidang / Nama Ekstrakurikuler</th>
-            <th style="width:100px;">Kategori</th>
-            <th>Penanggungjawab Utama</th>
-            <th style="width:105px;">Pendamping</th>
-            <th style="width:78px;">Sasaran</th>
-            <th style="width:72px;">Hari</th>
-            <th>Uraian Tugas Pokok</th>
-          </tr>
-        </thead>
-        <tbody>${rows}</tbody>
-      </table>
-      ${buildSignatureBlockHtml({
-        city: workspace.skData.city || 'Rowosari',
-        dateLabel: workspace.skData.skDate || formatDateId(getTodayIso()),
-        rightTitle: 'Kepala MI Islamiyah Rowosari',
-        rightName: headmasterName,
-        rightNip: headmasterNip,
-        includeHeadmasterAssets: includeSignStamp,
-        assets: schoolAssets,
-      })}
-    `;
-    printHtmlDocument(buildPrintDocumentShell('Daftar Penanggungjawab Ekstrakurikuler', body, kopHtml));
-  };
+      const bodyHtml = `
+        <div class="doc-title">DAFTAR PENANGGUNGJAWAB MAPEL &amp; KEGIATAN EKSTRAKURIKULER</div>
+        <div class="doc-subtitle">MI ISLAMIYAH ROWOSARI · TAHUN PELAJARAN ${escHtml(workspace.academicYear)}</div>
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th style="width:30px;">No</th>
+              <th>Bidang / Nama Ekstrakurikuler</th>
+              <th style="width:100px;">Kategori</th>
+              <th>Penanggungjawab Utama</th>
+              <th style="width:105px;">Pendamping</th>
+              <th style="width:78px;">Sasaran</th>
+              <th style="width:72px;">Hari</th>
+              <th>Uraian Tugas Pokok</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      `;
 
-  const handlePrintTeacherAttendance = (blanko = false) => {
-    const activeRows = blanko
-      ? workspace.penanggungjawab.filter((p) => p.status === 'Aktif')
-      : teacherSessionRecords;
+      return {
+        title: 'Daftar Penanggungjawab Ekstrakurikuler',
+        supportsBlanko: false,
+        wrapperKop: kopHtml,
+        pages: [
+          {
+            id: 'pj-page',
+            kopHtml,
+            bodyHtml,
+            signatureSpec: {
+              city: workspace.skData.city || 'Rowosari',
+              dateLabel: workspace.skData.skDate || formatDateId(getTodayIso()),
+              rightTitle: 'Kepala MI Islamiyah Rowosari',
+              rightName: headmasterName,
+              rightNip: headmasterNip,
+            },
+          },
+        ],
+      };
+    }
 
-    const rowsHtml = blanko
-      ? activeRows
-          .map(
-            (p, i) => `
-        <tr>
-          <td style="text-align:center;">${i + 1}</td>
-          <td style="font-weight:700;">${escHtml(p.coordinatorName)}</td>
-          <td>${escHtml(p.ekskulName)}</td>
-          <td></td>
-          <td style="text-align:center;">H / I / S / A</td>
-          <td style="height:28px;">${i % 2 === 0 ? `${i + 1}.` : `&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;${i + 1}.`}</td>
-        </tr>`
-          )
-          .join('')
-      : activeRows.length > 0
-      ? (activeRows as EkstraTeacherAttendanceEntry[])
-          .map(
-            (r, i) => `
-        <tr>
-          <td style="text-align:center;">${i + 1}</td>
-          <td style="font-weight:700;">${escHtml(r.teacherName)}</td>
-          <td>${escHtml(r.ekskulName)}</td>
-          <td>${escHtml(r.topic || '-')}</td>
-          <td style="text-align:center;font-weight:700;">${escHtml(r.status)}</td>
-          <td>${escHtml(r.notes || `${r.timeIn || ''}–${r.timeOut || ''}`)}</td>
-        </tr>`
-          )
-          .join('')
-      : `<tr><td colspan="6" style="text-align:center;padding:16px;">Belum ada catatan absensi guru pembina pada tanggal ini.</td></tr>`;
+    if (tab === 'absen_guru') {
+      const activeRows = blanko
+        ? workspace.penanggungjawab.filter((p) => p.status === 'Aktif')
+        : teacherSessionRecords;
 
-    const body = `
-      <div class="doc-title">DAFTAR HADIR GURU / PEMBINA EKSTRAKURIKULER</div>
-      <div class="doc-subtitle">MI ISLAMIYAH ROWOSARI · TAHUN PELAJARAN ${escHtml(workspace.academicYear)}</div>
-      <table class="meta-table">
-        <tr>
-          <td style="width:130px;font-weight:700;">Hari / Tanggal</td>
-          <td style="width:12px;">:</td>
-          <td>${escHtml(formatDateId(teacherAttDate))}</td>
-          <td style="width:130px;font-weight:700;">Kegiatan Ekstra</td>
-          <td style="width:12px;">:</td>
-          <td>${escHtml(teacherAttEkskul === 'ALL' ? 'Semua Ekstrakurikuler' : teacherAttEkskul)}</td>
-        </tr>
-      </table>
-      <table class="data-table">
-        <thead>
-          <tr>
-            <th style="width:32px;">No</th>
-            <th>Nama Guru / Pembina</th>
-            <th>Kegiatan Ekstrakurikuler</th>
-            <th>Materi / Topik Pembinaan</th>
-            <th style="width:90px;">Status</th>
-            <th style="width:120px;">${blanko ? 'Tanda Tangan' : 'Waktu / Catatan'}</th>
-          </tr>
-        </thead>
-        <tbody>${rowsHtml}</tbody>
-      </table>
-      ${buildSignatureBlockHtml({
-        city: workspace.skData.city || 'Rowosari',
-        dateLabel: formatDateId(teacherAttDate),
-        rightTitle: 'Kepala MI Islamiyah Rowosari',
-        rightName: headmasterName,
-        rightNip: headmasterNip,
-        includeHeadmasterAssets: includeSignStamp,
-        assets: schoolAssets,
-      })}
-    `;
-    printHtmlDocument(buildPrintDocumentShell('Daftar Hadir Guru Ekstrakurikuler', body, kopHtml));
-  };
-
-  const handlePrintStudentAttendance = (blanko = false) => {
-    const rowsSource = enrolledStudents;
-    const pj = workspace.penanggungjawab.find((p) => p.ekskulName === studentAttEkskul);
-    const rowsHtml =
-      rowsSource.length > 0
-        ? rowsSource
-            .map((st, i) => {
-              const rec = studentAttMapForSession.get(st.id);
-              return `
+      const rowsHtml = blanko
+        ? activeRows
+            .map(
+              (p, i) => `
           <tr>
             <td style="text-align:center;">${i + 1}</td>
-            <td style="text-align:center;">${escHtml(st.nis)}</td>
-            <td style="font-weight:700;">${escHtml(st.name)}</td>
-            <td style="text-align:center;">${escHtml(st.className)}</td>
-            <td style="text-align:center;font-weight:700;">${
-              blanko ? 'H / I / S / A' : escHtml(rec?.status || '-')
-            }</td>
-            <td>${blanko ? '' : escHtml(rec?.notes || '')}</td>
-          </tr>`;
-            })
+            <td style="font-weight:700;">${escHtml(p.coordinatorName)}</td>
+            <td>${escHtml(p.ekskulName)}</td>
+            <td></td>
+            <td style="text-align:center;">H / I / S / A</td>
+            <td style="height:28px;">${
+                i % 2 === 0 ? `${i + 1}.` : `&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;${i + 1}.`
+              }</td>
+          </tr>`
+            )
             .join('')
-        : `<tr><td colspan="6" style="text-align:center;padding:16px;">Belum ada siswa yang didaftarkan pada ekstrakurikuler ini.</td></tr>`;
-
-    const body = `
-      <div class="doc-title">DAFTAR HADIR PESERTA DIDIK KEGIATAN EKSTRAKURIKULER</div>
-      <div class="doc-subtitle">MI ISLAMIYAH ROWOSARI · TAHUN PELAJARAN ${escHtml(workspace.academicYear)}</div>
-      <table class="meta-table">
-        <tr>
-          <td style="width:130px;font-weight:700;">Kegiatan Ekstra</td>
-          <td style="width:12px;">:</td>
-          <td>${escHtml(studentAttEkskul || '-')}</td>
-          <td style="width:120px;font-weight:700;">Hari / Tanggal</td>
-          <td style="width:12px;">:</td>
-          <td>${escHtml(formatDateId(studentAttDate))}</td>
-        </tr>
-        <tr>
-          <td style="font-weight:700;">Pembina</td>
-          <td>:</td>
-          <td>${escHtml(pj?.coordinatorName || '-')}</td>
-          <td style="font-weight:700;">Tempat</td>
-          <td>:</td>
-          <td>${escHtml(pj?.room || 'Madrasah')}</td>
-        </tr>
-      </table>
-      <table class="data-table">
-        <thead>
+        : activeRows.length > 0
+        ? (activeRows as EkstraTeacherAttendanceEntry[])
+            .map(
+              (r, i) => `
           <tr>
-            <th style="width:32px;">No</th>
-            <th style="width:76px;">NIS</th>
-            <th>Nama Lengkap Siswa</th>
-            <th style="width:78px;">Kelas</th>
-            <th style="width:88px;">Kehadiran</th>
-            <th style="width:120px;">Keterangan / Paraf</th>
-          </tr>
-        </thead>
-        <tbody>${rowsHtml}</tbody>
-      </table>
-      ${buildSignatureBlockHtml({
-        city: workspace.skData.city || 'Rowosari',
-        dateLabel: formatDateId(studentAttDate),
-        leftTitle: 'Mengetahui,',
-        leftSubtitle: 'Kepala MI Islamiyah Rowosari',
-        leftName: headmasterName,
-        leftNip: headmasterNip,
-        rightTitle: 'Pembina Ekstrakurikuler',
-        rightName: pj?.coordinatorName || currentUser?.name || 'Pembina Ekstra',
-        rightNip: formatNip(pj?.coordinatorNip) !== '-' ? formatNip(pj?.coordinatorNip) : '',
-        includeHeadmasterAssets: includeSignStamp,
-        assets: schoolAssets,
-        headmasterOnLeft: true,
-      })}
-    `;
-    printHtmlDocument(buildPrintDocumentShell('Daftar Hadir Siswa Ekstrakurikuler', body, kopHtml));
-  };
+            <td style="text-align:center;">${i + 1}</td>
+            <td style="font-weight:700;">${escHtml(r.teacherName)}</td>
+            <td>${escHtml(r.ekskulName)}</td>
+            <td>${escHtml(r.topic || '-')}</td>
+            <td style="text-align:center;font-weight:700;">${escHtml(r.status)}</td>
+            <td>${escHtml(r.notes || `${r.timeIn || ''}–${r.timeOut || ''}`)}</td>
+          </tr>`
+            )
+            .join('')
+        : `<tr><td colspan="6" style="text-align:center;padding:16px;">Belum ada catatan absensi guru pembina pada tanggal ini.</td></tr>`;
 
-  const handlePrintNotulen = () => {
-    const m = workspace.minutes;
-    const agendasHtml = m.agendas
-      .filter((a) => a.trim())
-      .map((a) => `<li style="margin-bottom:4px;">${escHtml(a)}</li>`)
-      .join('');
-    const decisionsHtml = m.decisions
-      .filter((d) => d.trim())
-      .map((d) => `<li style="margin-bottom:4px;">${escHtml(d)}</li>`)
-      .join('');
-
-    const body = `
-      <div class="doc-title">NOTULEN RAPAT PEMBENTUKAN KEGIATAN EKSTRAKURIKULER</div>
-      <div class="doc-subtitle">Nomor: ${escHtml(m.docNumber)}</div>
-      <table class="meta-table">
-        <tr><td style="width:165px;font-weight:700;">Nama Rapat</td><td style="width:12px;">:</td><td>${escHtml(m.title)}</td></tr>
-        <tr><td style="font-weight:700;">Hari / Tanggal</td><td>:</td><td>${escHtml(m.dayDate)}</td></tr>
-        <tr><td style="font-weight:700;">Waktu</td><td>:</td><td>${escHtml(m.timeRange)}</td></tr>
-        <tr><td style="font-weight:700;">Tempat</td><td>:</td><td>${escHtml(m.location)}</td></tr>
-        <tr><td style="font-weight:700;">Sifat Rapat</td><td>:</td><td>${escHtml(m.meetingNature)}</td></tr>
-        <tr><td style="font-weight:700;">Pimpinan Rapat</td><td>:</td><td>${escHtml(m.leaderName)}</td></tr>
-        <tr><td style="font-weight:700;">Notulis</td><td>:</td><td>${escHtml(m.notulisName)}</td></tr>
-      </table>
-
-      <div style="margin-top:10px;font-weight:700;text-transform:uppercase;font-size:11.5px;">I. Agenda Rapat</div>
-      <ol style="margin:4px 0 10px 20px;padding:0;">${agendasHtml}</ol>
-
-      <div style="margin-top:8px;font-weight:700;text-transform:uppercase;font-size:11.5px;">II. Jalannya Rapat &amp; Pembahasan</div>
-      <p style="margin:4px 0 10px 0;text-align:justify;">${escHtml(m.discussionNotes)}</p>
-
-      <div style="margin-top:8px;font-weight:700;text-transform:uppercase;font-size:11.5px;">III. Keputusan Rapat</div>
-      <ol style="margin:4px 0 10px 20px;padding:0;">${decisionsHtml}</ol>
-
-      <div style="margin-top:8px;font-weight:700;text-transform:uppercase;font-size:11.5px;">IV. Penutup</div>
-      <p style="margin:4px 0 6px 0;text-align:justify;">${escHtml(m.closingNote)}</p>
-
-      ${buildSignatureBlockHtml({
-        city: m.city || 'Rowosari',
-        dateLabel: m.signDate || m.dayDate,
-        leftTitle: 'Mengetahui,',
-        leftSubtitle: 'Kepala MI Islamiyah Rowosari',
-        leftName: headmasterName,
-        leftNip: headmasterNip,
-        rightTitle: 'Notulis Rapat',
-        rightName: m.notulisName,
-        includeHeadmasterAssets: includeSignStamp,
-        assets: schoolAssets,
-        headmasterOnLeft: true,
-      })}
-    `;
-    printHtmlDocument(buildPrintDocumentShell('Notulen Rapat Pembentukan Ekstrakurikuler', body, kopHtml));
-  };
-
-  const handlePrintMeetingAttendance = (blanko = false) => {
-    const meta = workspace.meetingMeta;
-    const rowsHtml = workspace.meetingAttendees
-      .map(
-        (att, i) => `
-      <tr>
-        <td style="text-align:center;">${i + 1}</td>
-        <td style="font-weight:700;">${escHtml(att.name)}</td>
-        <td>${escHtml(formatNip(att.nip))}</td>
-        <td>${escHtml(att.roleOrElement)}</td>
-        <td style="text-align:center;">${blanko ? 'H / I / S' : escHtml(att.status)}</td>
-        <td style="height:28px;font-size:10.5px;">${
-          i % 2 === 0 ? `${i + 1}. ................` : `&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;${i + 1}. ................`
-        }</td>
-      </tr>`
-      )
-      .join('');
-
-    const body = `
-      <div class="doc-title">DAFTAR HADIR RAPAT PEMBENTUKAN KEGIATAN EKSTRAKURIKULER</div>
-      <div class="doc-subtitle">MI ISLAMIYAH ROWOSARI · TAHUN PELAJARAN ${escHtml(workspace.academicYear)}</div>
-      <table class="meta-table">
-        <tr><td style="width:155px;font-weight:700;">Agenda Rapat</td><td style="width:12px;">:</td><td>${escHtml(meta.meetingTitle)}</td></tr>
-        <tr><td style="font-weight:700;">Hari / Tanggal</td><td>:</td><td>${escHtml(meta.meetingDate)}</td></tr>
-        <tr><td style="font-weight:700;">Waktu / Tempat</td><td>:</td><td>${escHtml(meta.meetingTime)} · ${escHtml(meta.meetingPlace)}</td></tr>
-      </table>
-      <table class="data-table">
-        <thead>
+      const bodyHtml = `
+        <div class="doc-title">DAFTAR HADIR GURU / PEMBINA EKSTRAKURIKULER</div>
+        <div class="doc-subtitle">MI ISLAMIYAH ROWOSARI · TAHUN PELAJARAN ${escHtml(workspace.academicYear)}</div>
+        <table class="meta-table">
           <tr>
-            <th style="width:32px;">No</th>
-            <th>Nama Lengkap</th>
-            <th style="width:125px;">NIP / NUPTK</th>
-            <th>Jabatan / Unsur</th>
-            <th style="width:74px;">Ket.</th>
-            <th style="width:145px;">Tanda Tangan</th>
+            <td style="width:130px;font-weight:700;">Hari / Tanggal</td>
+            <td style="width:12px;">:</td>
+            <td>${escHtml(formatDateId(teacherAttDate))}</td>
+            <td style="width:130px;font-weight:700;">Kegiatan Ekstra</td>
+            <td style="width:12px;">:</td>
+            <td>${escHtml(teacherAttEkskul === 'ALL' ? 'Semua Ekstrakurikuler' : teacherAttEkskul)}</td>
           </tr>
-        </thead>
-        <tbody>${rowsHtml}</tbody>
-      </table>
-      ${buildSignatureBlockHtml({
-        city: workspace.minutes.city || 'Rowosari',
-        dateLabel: workspace.minutes.signDate || meta.meetingDate,
-        leftTitle: 'Notulis,',
-        leftName: meta.notulisName,
-        rightTitle: 'Kepala MI Islamiyah Rowosari',
-        rightName: headmasterName,
-        rightNip: headmasterNip,
-        includeHeadmasterAssets: includeSignStamp,
-        assets: schoolAssets,
-      })}
-    `;
-    printHtmlDocument(buildPrintDocumentShell('Daftar Hadir Rapat Pembentukan Ekstrakurikuler', body, kopHtml));
-  };
+        </table>
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th style="width:32px;">No</th>
+              <th>Nama Guru / Pembina</th>
+              <th>Kegiatan Ekstrakurikuler</th>
+              <th>Materi / Topik Pembinaan</th>
+              <th style="width:90px;">Status</th>
+              <th style="width:120px;">${blanko ? 'Tanda Tangan' : 'Waktu / Catatan'}</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      `;
 
-  const handlePrintSk = () => {
+      return {
+        title: 'Daftar Hadir Guru Ekstrakurikuler',
+        supportsBlanko: true,
+        wrapperKop: kopHtml,
+        pages: [
+          {
+            id: 'absen-guru-page',
+            kopHtml,
+            bodyHtml,
+            signatureSpec: {
+              city: workspace.skData.city || 'Rowosari',
+              dateLabel: formatDateId(teacherAttDate),
+              rightTitle: 'Kepala MI Islamiyah Rowosari',
+              rightName: headmasterName,
+              rightNip: headmasterNip,
+            },
+          },
+        ],
+      };
+    }
+
+    if (tab === 'absen_siswa') {
+      const rowsSource = enrolledStudents;
+      const pj = workspace.penanggungjawab.find((p) => p.ekskulName === studentAttEkskul);
+      const rowsHtml =
+        rowsSource.length > 0
+          ? rowsSource
+              .map((st, i) => {
+                const rec = studentAttMapForSession.get(st.id);
+                return `
+            <tr>
+              <td style="text-align:center;">${i + 1}</td>
+              <td style="text-align:center;">${escHtml(st.nis)}</td>
+              <td style="font-weight:700;">${escHtml(st.name)}</td>
+              <td style="text-align:center;">${escHtml(st.className)}</td>
+              <td style="text-align:center;font-weight:700;">${
+                  blanko ? 'H / I / S / A' : escHtml(rec?.status || '-')
+                }</td>
+              <td>${blanko ? '' : escHtml(rec?.notes || '')}</td>
+            </tr>`;
+              })
+              .join('')
+          : `<tr><td colspan="6" style="text-align:center;padding:16px;">Belum ada siswa yang didaftarkan pada ekstrakurikuler ini.</td></tr>`;
+
+      const bodyHtml = `
+        <div class="doc-title">DAFTAR HADIR PESERTA DIDIK KEGIATAN EKSTRAKURIKULER</div>
+        <div class="doc-subtitle">MI ISLAMIYAH ROWOSARI · TAHUN PELAJARAN ${escHtml(workspace.academicYear)}</div>
+        <table class="meta-table">
+          <tr>
+            <td style="width:130px;font-weight:700;">Kegiatan Ekstra</td>
+            <td style="width:12px;">:</td>
+            <td>${escHtml(studentAttEkskul || '-')}</td>
+            <td style="width:120px;font-weight:700;">Hari / Tanggal</td>
+            <td style="width:12px;">:</td>
+            <td>${escHtml(formatDateId(studentAttDate))}</td>
+          </tr>
+          <tr>
+            <td style="font-weight:700;">Pembina</td>
+            <td>:</td>
+            <td>${escHtml(pj?.coordinatorName || '-')}</td>
+            <td style="font-weight:700;">Tempat</td>
+            <td>:</td>
+            <td>${escHtml(pj?.room || 'Madrasah')}</td>
+          </tr>
+        </table>
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th style="width:32px;">No</th>
+              <th style="width:76px;">NIS</th>
+              <th>Nama Lengkap Siswa</th>
+              <th style="width:78px;">Kelas</th>
+              <th style="width:88px;">Kehadiran</th>
+              <th style="width:120px;">Keterangan / Paraf</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      `;
+
+      return {
+        title: 'Daftar Hadir Siswa Ekstrakurikuler',
+        supportsBlanko: true,
+        wrapperKop: kopHtml,
+        pages: [
+          {
+            id: 'absen-siswa-page',
+            kopHtml,
+            bodyHtml,
+            signatureSpec: {
+              city: workspace.skData.city || 'Rowosari',
+              dateLabel: formatDateId(studentAttDate),
+              leftTitle: 'Mengetahui,',
+              leftSubtitle: 'Kepala MI Islamiyah Rowosari',
+              leftName: headmasterName,
+              leftNip: headmasterNip,
+              rightTitle: 'Pembina Ekstrakurikuler',
+              rightName: pj?.coordinatorName || currentUser?.name || 'Pembina Ekstra',
+              rightNip: formatNip(pj?.coordinatorNip) !== '-' ? formatNip(pj?.coordinatorNip) : '',
+              headmasterOnLeft: true,
+            },
+          },
+        ],
+      };
+    }
+
+    if (tab === 'notulen') {
+      const m = workspace.minutes;
+      const agendasHtml = m.agendas
+        .filter((a) => a.trim())
+        .map((a) => `<li style="margin-bottom:4px;">${escHtml(a)}</li>`)
+        .join('');
+      const decisionsHtml = m.decisions
+        .filter((d) => d.trim())
+        .map((d) => `<li style="margin-bottom:4px;">${escHtml(d)}</li>`)
+        .join('');
+
+      const bodyHtml = `
+        <div class="doc-title">NOTULEN RAPAT PEMBENTUKAN KEGIATAN EKSTRAKURIKULER</div>
+        <div class="doc-subtitle">Nomor: ${escHtml(m.docNumber)}</div>
+        <table class="meta-table">
+          <tr><td style="width:165px;font-weight:700;">Nama Rapat</td><td style="width:12px;">:</td><td>${escHtml(m.title)}</td></tr>
+          <tr><td style="font-weight:700;">Hari / Tanggal</td><td>:</td><td>${escHtml(m.dayDate)}</td></tr>
+          <tr><td style="font-weight:700;">Waktu</td><td>:</td><td>${escHtml(m.timeRange)}</td></tr>
+          <tr><td style="font-weight:700;">Tempat</td><td>:</td><td>${escHtml(m.location)}</td></tr>
+          <tr><td style="font-weight:700;">Sifat Rapat</td><td>:</td><td>${escHtml(m.meetingNature)}</td></tr>
+          <tr><td style="font-weight:700;">Pimpinan Rapat</td><td>:</td><td>${escHtml(m.leaderName)}</td></tr>
+          <tr><td style="font-weight:700;">Notulis</td><td>:</td><td>${escHtml(m.notulisName)}</td></tr>
+        </table>
+
+        <div style="margin-top:10px;font-weight:700;text-transform:uppercase;font-size:11.5px;">I. Agenda Rapat</div>
+        <ol style="margin:4px 0 10px 20px;padding:0;">${agendasHtml}</ol>
+
+        <div style="margin-top:8px;font-weight:700;text-transform:uppercase;font-size:11.5px;">II. Jalannya Rapat &amp; Pembahasan</div>
+        <p style="margin:4px 0 10px 0;text-align:justify;">${escHtml(m.discussionNotes)}</p>
+
+        <div style="margin-top:8px;font-weight:700;text-transform:uppercase;font-size:11.5px;">III. Keputusan Rapat</div>
+        <ol style="margin:4px 0 10px 20px;padding:0;">${decisionsHtml}</ol>
+
+        <div style="margin-top:8px;font-weight:700;text-transform:uppercase;font-size:11.5px;">IV. Penutup</div>
+        <p style="margin:4px 0 6px 0;text-align:justify;">${escHtml(m.closingNote)}</p>
+      `;
+
+      return {
+        title: 'Notulen Rapat Pembentukan Ekstrakurikuler',
+        supportsBlanko: false,
+        wrapperKop: kopHtml,
+        pages: [
+          {
+            id: 'notulen-page',
+            kopHtml,
+            bodyHtml,
+            signatureSpec: {
+              city: m.city || 'Rowosari',
+              dateLabel: m.signDate || m.dayDate,
+              leftTitle: 'Mengetahui,',
+              leftSubtitle: 'Kepala MI Islamiyah Rowosari',
+              leftName: headmasterName,
+              leftNip: headmasterNip,
+              rightTitle: 'Notulis Rapat',
+              rightName: m.notulisName,
+              headmasterOnLeft: true,
+            },
+          },
+        ],
+      };
+    }
+
+    if (tab === 'absen_rapat') {
+      const meta = workspace.meetingMeta;
+      const rowsHtml = workspace.meetingAttendees
+        .map(
+          (att, i) => `
+        <tr>
+          <td style="text-align:center;">${i + 1}</td>
+          <td style="font-weight:700;">${escHtml(att.name)}</td>
+          <td>${escHtml(formatNip(att.nip))}</td>
+          <td>${escHtml(att.roleOrElement)}</td>
+          <td style="text-align:center;">${blanko ? 'H / I / S' : escHtml(att.status)}</td>
+          <td style="height:28px;font-size:10.5px;">${
+            i % 2 === 0
+              ? `${i + 1}. ................`
+              : `&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;${i + 1}. ................`
+          }</td>
+        </tr>`
+        )
+        .join('');
+
+      const bodyHtml = `
+        <div class="doc-title">DAFTAR HADIR RAPAT PEMBENTUKAN KEGIATAN EKSTRAKURIKULER</div>
+        <div class="doc-subtitle">MI ISLAMIYAH ROWOSARI · TAHUN PELAJARAN ${escHtml(workspace.academicYear)}</div>
+        <table class="meta-table">
+          <tr><td style="width:155px;font-weight:700;">Agenda Rapat</td><td style="width:12px;">:</td><td>${escHtml(meta.meetingTitle)}</td></tr>
+          <tr><td style="font-weight:700;">Hari / Tanggal</td><td>:</td><td>${escHtml(meta.meetingDate)}</td></tr>
+          <tr><td style="font-weight:700;">Waktu / Tempat</td><td>:</td><td>${escHtml(meta.meetingTime)} · ${escHtml(meta.meetingPlace)}</td></tr>
+        </table>
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th style="width:32px;">No</th>
+              <th>Nama Lengkap</th>
+              <th style="width:125px;">NIP / NUPTK</th>
+              <th>Jabatan / Unsur</th>
+              <th style="width:74px;">Ket.</th>
+              <th style="width:145px;">Tanda Tangan</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      `;
+
+      return {
+        title: 'Daftar Hadir Rapat Pembentukan Ekstrakurikuler',
+        supportsBlanko: true,
+        wrapperKop: kopHtml,
+        pages: [
+          {
+            id: 'absen-rapat-page',
+            kopHtml,
+            bodyHtml,
+            signatureSpec: {
+              city: workspace.minutes.city || 'Rowosari',
+              dateLabel: workspace.minutes.signDate || meta.meetingDate,
+              leftTitle: 'Notulis,',
+              leftName: meta.notulisName,
+              rightTitle: 'Kepala MI Islamiyah Rowosari',
+              rightName: headmasterName,
+              rightNip: headmasterNip,
+              headmasterOnLeft: false,
+            },
+          },
+        ],
+      };
+    }
+
+    // Tab 7: SK Pembagian Tugas (2 halaman)
     const sk = workspace.skData;
     const renderClauseList = (items: string[]) =>
       items
@@ -1534,9 +1599,8 @@ export const EkstrakurikulerView: React.FC = () => {
       )
       .join('');
 
-    const page1 = `
+    const skPage1Body = `
       <div class="sk-page">
-        ${compactKopHtml}
         <div class="doc-title" style="margin-top:4px;font-size:13px;">SURAT KEPUTUSAN</div>
         <div class="doc-title" style="font-size:11.8px;margin:0;">KEPALA MADRASAH IBTIDAIYAH ISLAMIYAH ROWOSARI</div>
         <div class="doc-subtitle" style="margin-bottom:4px;font-size:11px;">Nomor : ${escHtml(sk.skNumber)}</div>
@@ -1575,23 +1639,11 @@ export const EkstrakurikulerView: React.FC = () => {
           </tr>
           ${diktumRows}
         </table>
-
-        ${buildSignatureBlockHtml({
-          city: `Ditetapkan di ${sk.city || 'Rowosari'}`,
-          dateLabel: `Pada tanggal ${sk.skDate}`,
-          rightTitle: 'Kepala MI Islamiyah Rowosari',
-          rightName: sk.headmasterName || headmasterName,
-          rightNip: sk.headmasterNip || headmasterNip,
-          includeHeadmasterAssets: includeSignStamp,
-          assets: schoolAssets,
-          compact: true,
-        })}
       </div>
     `;
 
-    const page2 = `
-      <div class="sk-page page-break">
-        ${compactKopHtml}
+    const skPage2Body = `
+      <div class="sk-page">
         <table class="meta-table" style="font-size:10.8px;margin-top:4px;margin-bottom:6px;">
           <tr><td style="width:140px;font-weight:700;">LAMPIRAN SK NOMOR</td><td style="width:10px;">:</td><td>${escHtml(sk.skNumber)}</td></tr>
           <tr><td style="font-weight:700;">TANGGAL</td><td>:</td><td>${escHtml(sk.skDate)}</td></tr>
@@ -1611,46 +1663,91 @@ export const EkstrakurikulerView: React.FC = () => {
           </thead>
           <tbody>${assignRows}</tbody>
         </table>
-        ${buildSignatureBlockHtml({
-          city: sk.city || 'Rowosari',
-          dateLabel: sk.skDate,
-          rightTitle: 'Kepala MI Islamiyah Rowosari',
-          rightName: sk.headmasterName || headmasterName,
-          rightNip: sk.headmasterNip || headmasterNip,
-          includeHeadmasterAssets: includeSignStamp,
-          assets: schoolAssets,
-          compact: true,
-        })}
       </div>
     `;
 
     const skExtraCss = `
       @page { size: A4 portrait; margin: 9mm 13mm; }
-      .sk-page { font-size: 10.6px; line-height: 1.3; page-break-inside: avoid; }
+      .sk-page { font-size: 10.6px; line-height: 1.3; page-break-inside: avoid; break-inside: avoid; }
       .sk-lampiran-table { font-size: 10.4px !important; }
       .sk-lampiran-table th, .sk-lampiran-table td { padding: 4px 5px !important; }
     `;
-    printHtmlDocument(buildPrintDocumentShell('SK Pembagian Tugas Ekstrakurikuler', page1 + page2, '', skExtraCss));
+
+    return {
+      title: 'SK Pembagian Tugas Ekstrakurikuler',
+      supportsBlanko: false,
+      extraStyles: skExtraCss,
+      wrapperKop: '',
+      pages: [
+        {
+          id: 'sk-page-1',
+          kopHtml: compactKopHtml,
+          bodyHtml: skPage1Body,
+          signatureSpec: {
+            rightTopNote: `Ditetapkan di ${sk.city || 'Rowosari'}`,
+            city: `Pada tanggal ${sk.skDate}`,
+            dateLabel: '',
+            rightTitle: 'Kepala MI Islamiyah Rowosari',
+            rightName: sk.headmasterName || headmasterName,
+            rightNip: sk.headmasterNip || headmasterNip,
+            compact: true,
+          },
+        },
+        {
+          id: 'sk-page-2',
+          kopHtml: compactKopHtml,
+          bodyHtml: skPage2Body,
+          signatureSpec: {
+            city: sk.city || 'Rowosari',
+            dateLabel: sk.skDate,
+            rightTitle: 'Kepala MI Islamiyah Rowosari',
+            rightName: sk.headmasterName || headmasterName,
+            rightNip: sk.headmasterNip || headmasterNip,
+            compact: true,
+          },
+        },
+      ],
+    };
   };
 
-  const handlePrintCurrentSubTab = () => {
-    switch (activeSubTab) {
-      case 'jadwal':
-        return handlePrintJadwal();
-      case 'penanggungjawab':
-        return handlePrintPenanggungjawab();
-      case 'absen_guru':
-        return handlePrintTeacherAttendance(false);
-      case 'absen_siswa':
-        return handlePrintStudentAttendance(false);
-      case 'notulen':
-        return handlePrintNotulen();
-      case 'absen_rapat':
-        return handlePrintMeetingAttendance(false);
-      case 'sk_tugas':
-        return handlePrintSk();
-    }
+  const printDocumentForTab = (tab: EkstraSubTab, blanko = false) => {
+    const docSpec = buildDocumentSpec(tab, blanko);
+    const fullBodyHtml = docSpec.pages
+      .map((page, idx) => {
+        const signHtml = buildEkstraSignatureBlockHtml({
+          spec: page.signatureSpec,
+          prefs: printAssetPrefs,
+          assets: schoolAssets,
+        });
+        const pageContent = `${docSpec.wrapperKop ? '' : page.kopHtml}${page.bodyHtml}${signHtml}`;
+        if (docSpec.pages.length > 1) {
+          return `<div class="${idx > 0 ? 'page-break' : ''}">${pageContent}</div>`;
+        }
+        return pageContent;
+      })
+      .join('');
+
+    printHtmlDocument(
+      buildPrintDocumentShell(docSpec.title, fullBodyHtml, docSpec.wrapperKop, docSpec.extraStyles || '')
+    );
   };
+
+  const handlePrintJadwal = () => printDocumentForTab('jadwal', false);
+  const handlePrintPenanggungjawab = () => printDocumentForTab('penanggungjawab', false);
+  const handlePrintTeacherAttendance = (blanko = false) =>
+    printDocumentForTab('absen_guru', blanko);
+  const handlePrintStudentAttendance = (blanko = false) =>
+    printDocumentForTab('absen_siswa', blanko);
+  const handlePrintNotulen = () => printDocumentForTab('notulen', false);
+  const handlePrintMeetingAttendance = (blanko = false) =>
+    printDocumentForTab('absen_rapat', blanko);
+  const handlePrintSk = () => printDocumentForTab('sk_tugas', false);
+
+  const handlePrintCurrentSubTab = () => {
+    printDocumentForTab(activeSubTab, false);
+  };
+
+  const activeDocumentSpec = buildDocumentSpec(activeSubTab, previewBlanko);
 
   const subTabs: { id: EkstraSubTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'jadwal', label: 'Jadwal Pelajaran', icon: CalendarDays },
@@ -1735,16 +1832,30 @@ export const EkstrakurikulerView: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           <button
             type="button"
-            onClick={() => setIncludeSignStamp((v) => !v)}
+            onClick={() => setPrintModalMode('assets')}
             className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              includeSignStamp
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              printAssetPrefs.includeHeadSign ||
+              printAssetPrefs.includeStamp ||
+              printAssetPrefs.includePembinaSign
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
                 : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
             }`}
-            title="Sertakan TTD Kepala Madrasah & Stempel saat mencetak dokumen"
+            title="Atur posisi, ukuran, dan gambar TTD Kepala, Stempel, & TTD Pembina"
           >
             <Stamp className="w-4 h-4 shrink-0" />
-            <span>{includeSignStamp ? 'TTD & Stempel: Aktif' : 'TTD & Stempel: Nonaktif'}</span>
+            <span>Atur TTD &amp; Stempel</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setPreviewBlanko(false);
+              setPrintModalMode('preview');
+            }}
+            className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Eye className="w-4 h-4 shrink-0" />
+            <span>Pratinjau Cetak</span>
           </button>
 
           <button
@@ -3037,98 +3148,140 @@ export const EkstrakurikulerView: React.FC = () => {
           </div>
 
           {showSkPreview ? (
-            <div className="border border-slate-300 rounded-xl p-6 sm:p-8 bg-white max-w-4xl mx-auto font-serif text-slate-950 text-[12.5px] leading-relaxed space-y-4">
-              <div className="text-center font-bold">
-                <div className="text-sm uppercase">SURAT KEPUTUSAN KEPALA MI ISLAMIYAH ROWOSARI</div>
-                <div className="text-xs">Nomor : {workspace.skData.skNumber}</div>
-                <div className="mt-2 text-xs">TENTANG</div>
-                <div className="text-xs uppercase mt-1">{workspace.skData.skTitle}</div>
-              </div>
-              <div className="space-y-2 text-xs">
-                <div>
-                  <span className="font-bold">Menimbang:</span>
-                  <ol className="list-decimal ml-6 mt-1 space-y-1">
-                    {workspace.skData.menimbang.map((m, i) => (
-                      <li key={i}>{m}</li>
-                    ))}
-                  </ol>
-                </div>
-                <div>
-                  <span className="font-bold">Mengingat:</span>
-                  <ol className="list-decimal ml-6 mt-1 space-y-1">
-                    {workspace.skData.mengingat.map((m, i) => (
-                      <li key={i}>{m}</li>
-                    ))}
-                  </ol>
-                </div>
-                <div>
-                  <span className="font-bold">Memperhatikan:</span>
-                  <ol className="list-decimal ml-6 mt-1 space-y-1">
-                    {workspace.skData.memperhatikan.map((m, i) => (
-                      <li key={i}>{m}</li>
-                    ))}
-                  </ol>
+            <div className="space-y-4">
+              <div className="print:hidden flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs">
+                <span className="font-semibold text-slate-600">
+                  Seret gambar TTD Kepala / Stempel langsung di pratinjau untuk mengatur posisi, atau buka pengaturan lengkap.
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleResetPrintAssetPrefs}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Reset Posisi TTD</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPrintModalMode('assets')}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Stamp className="w-3.5 h-3.5" />
+                    <span>Slider &amp; Unggah TTD/Stempel</span>
+                  </button>
                 </div>
               </div>
-              <div className="text-center font-bold tracking-widest text-xs pt-2">MEMUTUSKAN</div>
-              <div className="space-y-1.5 text-xs">
-                <div className="grid grid-cols-[100px_1fr] gap-2">
-                  <span className="font-bold">Menetapkan :</span>
-                  <span className="font-bold">
-                    KEPUTUSAN KEPALA MI ISLAMIYAH ROWOSARI TENTANG {workspace.skData.skTitle}.
-                  </span>
+
+              <div className="border border-slate-300 rounded-xl p-6 sm:p-8 bg-white max-w-4xl mx-auto font-serif text-slate-950 text-[12.5px] leading-relaxed space-y-4">
+                <div className="text-center font-bold">
+                  <div className="text-sm uppercase">SURAT KEPUTUSAN KEPALA MI ISLAMIYAH ROWOSARI</div>
+                  <div className="text-xs">Nomor : {workspace.skData.skNumber}</div>
+                  <div className="mt-2 text-xs">TENTANG</div>
+                  <div className="text-xs uppercase mt-1">{workspace.skData.skTitle}</div>
                 </div>
-                {workspace.skData.diktum.map((d, i) => (
-                  <div key={i} className="grid grid-cols-[100px_1fr] gap-2">
-                    <span className="font-bold">{d.label} :</span>
-                    <span>{d.text}</span>
+                <div className="space-y-2 text-xs">
+                  <div>
+                    <span className="font-bold">Menimbang:</span>
+                    <ol className="list-decimal ml-6 mt-1 space-y-1">
+                      {workspace.skData.menimbang.map((m, i) => (
+                        <li key={i}>{m}</li>
+                      ))}
+                    </ol>
                   </div>
-                ))}
-              </div>
-              <div className="flex justify-end pt-3 text-xs">
-                <div className="w-64 text-center space-y-1">
-                  <div>Ditetapkan di {workspace.skData.city || 'Rowosari'}</div>
-                  <div>Pada tanggal {workspace.skData.skDate}</div>
-                  <div className="font-bold">Kepala MI Islamiyah Rowosari</div>
-                  <div className="h-12" />
-                  <div className="font-bold underline">
-                    {workspace.skData.headmasterName || headmasterName}
+                  <div>
+                    <span className="font-bold">Mengingat:</span>
+                    <ol className="list-decimal ml-6 mt-1 space-y-1">
+                      {workspace.skData.mengingat.map((m, i) => (
+                        <li key={i}>{m}</li>
+                      ))}
+                    </ol>
                   </div>
-                  {formatNip(workspace.skData.headmasterNip || headmasterNip) !== '-' && (
-                    <div className="tabular-nums">
-                      NIP. {formatNip(workspace.skData.headmasterNip || headmasterNip)}
+                  <div>
+                    <span className="font-bold">Memperhatikan:</span>
+                    <ol className="list-decimal ml-6 mt-1 space-y-1">
+                      {workspace.skData.memperhatikan.map((m, i) => (
+                        <li key={i}>{m}</li>
+                      ))}
+                    </ol>
+                  </div>
+                </div>
+                <div className="text-center font-bold tracking-widest text-xs pt-2">MEMUTUSKAN</div>
+                <div className="space-y-1.5 text-xs">
+                  <div className="grid grid-cols-[100px_1fr] gap-2">
+                    <span className="font-bold">Menetapkan :</span>
+                    <span className="font-bold">
+                      KEPUTUSAN KEPALA MI ISLAMIYAH ROWOSARI TENTANG {workspace.skData.skTitle}.
+                    </span>
+                  </div>
+                  {workspace.skData.diktum.map((d, i) => (
+                    <div key={i} className="grid grid-cols-[100px_1fr] gap-2">
+                      <span className="font-bold">{d.label} :</span>
+                      <span>{d.text}</span>
                     </div>
-                  )}
+                  ))}
                 </div>
-              </div>
-              <div className="pt-4 border-t border-slate-200">
-                <div className="font-bold text-xs mb-2">
-                  Halaman 2 — Lampiran SK ({workspace.skData.assignments.length} Pembina / Penanggungjawab):
-                </div>
-                <table className="w-full border-collapse border border-slate-400 text-[11px]">
-                  <thead>
-                    <tr className="bg-slate-100">
-                      <th className="border border-slate-400 p-1.5 text-center w-8">No</th>
-                      <th className="border border-slate-400 p-1.5 text-left">Nama Guru</th>
-                      <th className="border border-slate-400 p-1.5 text-center">NIP</th>
-                      <th className="border border-slate-400 p-1.5 text-left">Jabatan</th>
-                      <th className="border border-slate-400 p-1.5 text-left">Kegiatan Ekstra</th>
-                      <th className="border border-slate-400 p-1.5 text-left">Jadwal</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {workspace.skData.assignments.map((a, idx) => (
-                      <tr key={a.id}>
-                        <td className="border border-slate-400 p-1.5 text-center tabular-nums">{idx + 1}</td>
-                        <td className="border border-slate-400 p-1.5 font-bold">{a.teacherName}</td>
-                        <td className="border border-slate-400 p-1.5 text-center tabular-nums">{formatNip(a.nip)}</td>
-                        <td className="border border-slate-400 p-1.5">{a.roleTitle}</td>
-                        <td className="border border-slate-400 p-1.5">{a.activityOrSubject}</td>
-                        <td className="border border-slate-400 p-1.5">{a.scheduleNote}</td>
+
+                <EkstraInteractiveSignatureBlock
+                  spec={{
+                    rightTopNote: `Ditetapkan di ${workspace.skData.city || 'Rowosari'}`,
+                    city: `Pada tanggal ${workspace.skData.skDate}`,
+                    dateLabel: '',
+                    rightTitle: 'Kepala MI Islamiyah Rowosari',
+                    rightName: workspace.skData.headmasterName || headmasterName,
+                    rightNip: workspace.skData.headmasterNip || headmasterNip,
+                    compact: true,
+                  }}
+                  prefs={printAssetPrefs}
+                  assets={schoolAssets}
+                  onUpdatePrefs={updatePrintAssetPrefs}
+                  interactive={true}
+                />
+
+                <div className="pt-4 border-t border-slate-200">
+                  <div className="font-bold text-xs mb-2">
+                    Halaman 2 — Lampiran SK ({workspace.skData.assignments.length} Pembina / Penanggungjawab):
+                  </div>
+                  <table className="w-full border-collapse border border-slate-400 text-[11px]">
+                    <thead>
+                      <tr className="bg-slate-100">
+                        <th className="border border-slate-400 p-1.5 text-center w-8">No</th>
+                        <th className="border border-slate-400 p-1.5 text-left">Nama Guru</th>
+                        <th className="border border-slate-400 p-1.5 text-center">NIP</th>
+                        <th className="border border-slate-400 p-1.5 text-left">Jabatan</th>
+                        <th className="border border-slate-400 p-1.5 text-left">Kegiatan Ekstra</th>
+                        <th className="border border-slate-400 p-1.5 text-left">Jadwal</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {workspace.skData.assignments.map((a, idx) => (
+                        <tr key={a.id}>
+                          <td className="border border-slate-400 p-1.5 text-center tabular-nums">{idx + 1}</td>
+                          <td className="border border-slate-400 p-1.5 font-bold">{a.teacherName}</td>
+                          <td className="border border-slate-400 p-1.5 text-center tabular-nums">{formatNip(a.nip)}</td>
+                          <td className="border border-slate-400 p-1.5">{a.roleTitle}</td>
+                          <td className="border border-slate-400 p-1.5">{a.activityOrSubject}</td>
+                          <td className="border border-slate-400 p-1.5">{a.scheduleNote}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+
+                  <EkstraInteractiveSignatureBlock
+                    spec={{
+                      city: workspace.skData.city || 'Rowosari',
+                      dateLabel: workspace.skData.skDate,
+                      rightTitle: 'Kepala MI Islamiyah Rowosari',
+                      rightName: workspace.skData.headmasterName || headmasterName,
+                      rightNip: workspace.skData.headmasterNip || headmasterNip,
+                      compact: true,
+                    }}
+                    prefs={printAssetPrefs}
+                    assets={schoolAssets}
+                    onUpdatePrefs={updatePrintAssetPrefs}
+                    interactive={true}
+                  />
+                </div>
               </div>
             </div>
           ) : (
@@ -4058,6 +4211,28 @@ export const EkstrakurikulerView: React.FC = () => {
           </form>
         </div>
       )}
+
+      {/* Modal Pratinjau Cetak & Pengaturan TTD/Stempel */}
+      {printModalMode && (
+        <EkstraPrintStudioModal
+          mode={printModalMode}
+          onChangeMode={(m) => setPrintModalMode(m)}
+          onClose={() => setPrintModalMode(null)}
+          docTitle={activeDocumentSpec.title}
+          pages={activeDocumentSpec.pages}
+          activeSignatureSpec={activeDocumentSpec.pages[0].signatureSpec}
+          prefs={printAssetPrefs}
+          onUpdatePrefs={updatePrintAssetPrefs}
+          onResetPrefs={handleResetPrintAssetPrefs}
+          assets={schoolAssets}
+          onAssetsUpdated={(next) => setSchoolAssets(next)}
+          onPrintNow={() => printDocumentForTab(activeSubTab, previewBlanko)}
+          supportsBlanko={activeDocumentSpec.supportsBlanko}
+          blankoMode={previewBlanko}
+          onToggleBlanko={(v) => setPreviewBlanko(v)}
+        />
+      )}
     </div>
   );
 };
+
