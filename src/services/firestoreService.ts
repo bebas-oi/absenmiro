@@ -20,6 +20,7 @@ import {
   BerkasFolder,
   ClassRoom,
   EdmDocument,
+  EkstrakurikulerWorkspace,
   ExamInstrumentConfig,
   ExamMetaConfig,
   ExamScheduleItem,
@@ -71,6 +72,7 @@ const ROMBEL_SCHEDULES_COLLECTION = 'rombel_schedules';
 const ROMBEL_ITEMS_COLLECTION = 'rombel_items';
 const ROMBEL_BOARDS_COLLECTION = 'rombel_boards';
 const TEACHER_ATTENDANCE_COLLECTION = 'teacher_attendance';
+const EKSTRA_WORKSPACES_COLLECTION = 'ekstrakurikuler_workspaces';
 
 function sanitizeFirestoreDocId(rawId: string, fallback = 'doc'): string {
   const cleaned = (rawId || fallback).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
@@ -103,13 +105,29 @@ export interface FirestoreErrorInfo {
   };
 }
 
+export function isFirestoreQuotaError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? '');
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '')
+      : '';
+  const lower = `${code} ${msg}`.toLowerCase();
+  return (
+    lower.includes('resource-exhausted') ||
+    lower.includes('quota limit exceeded') ||
+    lower.includes('quota exceeded') ||
+    lower.includes('free daily')
+  );
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null
 ): never {
+  const rawMessage = error instanceof Error ? error.message : String(error);
   const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
+    error: rawMessage,
     authInfo: {
       userId: auth.currentUser?.uid,
       email: auth.currentUser?.email,
@@ -125,6 +143,10 @@ export function handleFirestoreError(
     operationType,
     path,
   };
+  if (isFirestoreQuotaError(error)) {
+    console.warn(`[Firestore Quota Notice] ${operationType} (${path}): ${rawMessage}`);
+    throw new Error(JSON.stringify(errInfo));
+  }
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
 }
@@ -223,7 +245,7 @@ export function subscribeCloudClasses(
   callback: (classes: ClassRoom[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  const colRef = collection(db, CLASSES_COLLECTION);
+  const colRef = query(collection(db, CLASSES_COLLECTION), limit(100));
   return onSnapshot(
     colRef,
     (snapshot) => {
@@ -265,7 +287,7 @@ export function subscribeCloudTeachers(
   callback: (teachers: Teacher[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  const colRef = collection(db, TEACHERS_COLLECTION);
+  const colRef = query(collection(db, TEACHERS_COLLECTION), limit(150));
   return onSnapshot(
     colRef,
     (snapshot) => {
@@ -307,7 +329,7 @@ export function subscribeCloudUsers(
   callback: (users: UserAccount[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  const colRef = collection(db, USERS_COLLECTION);
+  const colRef = query(collection(db, USERS_COLLECTION), limit(150));
   return onSnapshot(
     colRef,
     (snapshot) => {
@@ -349,7 +371,7 @@ export function subscribeCloudStudents(
   callback: (students: Student[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  const colRef = collection(db, STUDENTS_COLLECTION);
+  const colRef = query(collection(db, STUDENTS_COLLECTION), limit(1000));
   return onSnapshot(
     colRef,
     (snapshot) => {
@@ -446,7 +468,7 @@ export function subscribeCloudExamSchedules(
   callback: (items: ExamScheduleItem[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  const colRef = collection(db, EXAM_SCHEDULES_COLLECTION);
+  const colRef = query(collection(db, EXAM_SCHEDULES_COLLECTION), limit(300));
   return onSnapshot(
     colRef,
     (snapshot) => {
@@ -543,7 +565,7 @@ export function subscribeCloudExamConfigs(
   onError?: (err: Error) => void
 ): Unsubscribe {
   return onSnapshot(
-    collection(db, EXAM_CONFIGS_COLLECTION),
+    query(collection(db, EXAM_CONFIGS_COLLECTION), limit(20)),
     (snap) => {
       const result: Partial<Record<ExamType, ExamMetaConfig>> = {};
       snap.forEach((d) => {
@@ -566,7 +588,7 @@ export function subscribeCloudExamInstruments(
   onError?: (err: Error) => void
 ): Unsubscribe {
   return onSnapshot(
-    collection(db, EXAM_INSTRUMENTS_COLLECTION),
+    query(collection(db, EXAM_INSTRUMENTS_COLLECTION), limit(20)),
     (snap) => {
       const result: Partial<Record<ExamType, ExamInstrumentConfig>> = {};
       snap.forEach((d) => {
@@ -603,7 +625,7 @@ export function subscribeCloudGradeKatrol(
   callback: (sheets: GradeKatrolSheet[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  const colRef = collection(db, GRADE_KATROL_COLLECTION);
+  const colRef = query(collection(db, GRADE_KATROL_COLLECTION), limit(250));
   return onSnapshot(
     colRef,
     (snapshot) => {
@@ -615,6 +637,11 @@ export function subscribeCloudGradeKatrol(
       callback(items);
     },
     (err) => {
+      if (isFirestoreQuotaError(err)) {
+        console.warn('[Firestore] GradeKatrol subscription quota notice:', err.message);
+        onError?.(err);
+        return;
+      }
       try {
         handleFirestoreError(err, OperationType.GET, GRADE_KATROL_COLLECTION);
       } catch (wrapped) {
@@ -1674,7 +1701,7 @@ export function subscribeCloudTeacherAttendance(
   const q = query(
     collection(db, TEACHER_ATTENDANCE_COLLECTION),
     orderBy('date', 'desc'),
-    limit(10000)
+    limit(1500)
   );
   return onSnapshot(
     q,
@@ -1783,6 +1810,63 @@ export async function saveCloudTeacherHolidays(
 }
 
 // ==========================================
+// EKSTRAKURIKULER WORKSPACE (PER TAHUN AJARAN)
+// ==========================================
+export function getEkstraWorkspaceDocId(academicYear: string): string {
+  return sanitizeFirestoreDocId(`ekstra_${academicYear || '2026_2027'}`, 'ekstra_default');
+}
+
+export function subscribeCloudEkstrakurikuler(
+  academicYear: string,
+  callback: (workspace: EkstrakurikulerWorkspace | null) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const safeId = getEkstraWorkspaceDocId(academicYear);
+  const docRef = doc(db, EKSTRA_WORKSPACES_COLLECTION, safeId);
+  return onSnapshot(
+    docRef,
+    (snap) => {
+      if (snap.exists()) {
+        callback({ ...(snap.data() as EkstrakurikulerWorkspace), id: snap.id });
+      } else {
+        callback(null);
+      }
+    },
+    (err) => {
+      console.warn('[Firestore] Ekstrakurikuler subscription notice:', err.message);
+      onError?.(err);
+    }
+  );
+}
+
+export async function saveCloudEkstrakurikuler(
+  workspace: EkstrakurikulerWorkspace
+): Promise<boolean> {
+  const safeId = getEkstraWorkspaceDocId(workspace.academicYear);
+  const payload: EkstrakurikulerWorkspace = stripUndefined({
+    id: safeId,
+    academicYear: (workspace.academicYear || '2026/2027').slice(0, 32),
+    penanggungjawab: (workspace.penanggungjawab || []).slice(0, 100),
+    schedules: (workspace.schedules || []).slice(0, 150),
+    teacherAttendance: (workspace.teacherAttendance || []).slice(0, 600),
+    rosters: workspace.rosters || {},
+    studentAttendance: (workspace.studentAttendance || []).slice(0, 2000),
+    minutes: workspace.minutes,
+    meetingMeta: workspace.meetingMeta,
+    meetingAttendees: (workspace.meetingAttendees || []).slice(0, 150),
+    skData: workspace.skData,
+    updatedAt: workspace.updatedAt || Date.now(),
+  });
+  try {
+    await setDoc(doc(db, EKSTRA_WORKSPACES_COLLECTION, safeId), payload);
+    return true;
+  } catch (err) {
+    console.warn('[Firestore] Ekstrakurikuler save deferred to local storage:', err);
+    return false;
+  }
+}
+
+// ==========================================
 // SEED & INITIAL SYNC
 // ==========================================
 export async function seedInitialFirestoreData(data: {
@@ -1794,58 +1878,70 @@ export async function seedInitialFirestoreData(data: {
   attendance: AttendanceRecord[];
 }): Promise<boolean> {
   try {
-    // Check if students collection is empty
-    const studentsSnap = await getDocs(query(collection(db, STUDENTS_COLLECTION), limit(1)));
-    if (!studentsSnap.empty) {
-      // Data already seeded
-      return false;
+    try {
+      const studentsSnap = await getDocs(query(collection(db, STUDENTS_COLLECTION), limit(1)));
+      if (!studentsSnap.empty) {
+        return false;
+      }
+    } catch (checkErr) {
+      if (isFirestoreQuotaError(checkErr)) {
+        console.warn('[Firestore] Quota reached during seed check; using local storage mode.');
+        return false;
+      }
+      throw checkErr;
     }
 
     console.log('[Firestore] Seeding initial data to Cloud Firestore...');
 
-    // 1. Settings
-    await setDoc(doc(db, SETTINGS_COLLECTION, 'general'), stripUndefined(data.settings));
+    try {
+      await setDoc(doc(db, SETTINGS_COLLECTION, 'general'), stripUndefined(data.settings));
 
-    // 2. Classes
-    const classBatch = writeBatch(db);
-    data.classes.forEach((cls) => {
-      classBatch.set(doc(db, CLASSES_COLLECTION, cls.id), stripUndefined(cls));
-    });
-    await classBatch.commit();
-
-    // 3. Teachers
-    const teacherBatch = writeBatch(db);
-    data.teachers.forEach((t) => {
-      teacherBatch.set(doc(db, TEACHERS_COLLECTION, t.id), stripUndefined(t));
-    });
-    await teacherBatch.commit();
-
-    // 4. Users
-    const userBatch = writeBatch(db);
-    data.users.forEach((u) => {
-      userBatch.set(doc(db, USERS_COLLECTION, u.id), stripUndefined(u));
-    });
-    await userBatch.commit();
-
-    // 5. Students
-    const studentBatch = writeBatch(db);
-    data.students.forEach((s) => {
-      studentBatch.set(doc(db, STUDENTS_COLLECTION, s.id), stripUndefined(s));
-    });
-    await studentBatch.commit();
-
-    // 6. Attendance
-    if (data.attendance.length > 0) {
-      const attBatch = writeBatch(db);
-      data.attendance.forEach((a) => {
-        attBatch.set(doc(db, ATTENDANCE_COLLECTION, a.id), stripUndefined(a));
+      const classBatch = writeBatch(db);
+      data.classes.forEach((cls) => {
+        classBatch.set(doc(db, CLASSES_COLLECTION, cls.id), stripUndefined(cls));
       });
-      await attBatch.commit();
+      await classBatch.commit();
+
+      const teacherBatch = writeBatch(db);
+      data.teachers.forEach((t) => {
+        teacherBatch.set(doc(db, TEACHERS_COLLECTION, t.id), stripUndefined(t));
+      });
+      await teacherBatch.commit();
+
+      const userBatch = writeBatch(db);
+      data.users.forEach((u) => {
+        userBatch.set(doc(db, USERS_COLLECTION, u.id), stripUndefined(u));
+      });
+      await userBatch.commit();
+
+      const studentBatch = writeBatch(db);
+      data.students.forEach((s) => {
+        studentBatch.set(doc(db, STUDENTS_COLLECTION, s.id), stripUndefined(s));
+      });
+      await studentBatch.commit();
+
+      if (data.attendance.length > 0) {
+        const attBatch = writeBatch(db);
+        data.attendance.forEach((a) => {
+          attBatch.set(doc(db, ATTENDANCE_COLLECTION, a.id), stripUndefined(a));
+        });
+        await attBatch.commit();
+      }
+    } catch (writeErr) {
+      if (isFirestoreQuotaError(writeErr)) {
+        console.warn('[Firestore] Quota limit exceeded during seed writes; operating in local storage fallback mode.');
+        return false;
+      }
+      throw writeErr;
     }
 
     console.log('[Firestore] Initial seeding completed successfully.');
     return true;
   } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      console.warn('[Firestore] Seed notice: Quota limit reached.');
+      return false;
+    }
     console.error('[Firestore] Error seeding initial data:', err);
     return false;
   }

@@ -27,6 +27,7 @@ import {
   FolderOpen,
   BookOpen,
   Layers,
+  Compass,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { ActiveTab } from '../types';
@@ -121,6 +122,12 @@ export const Sidebar: React.FC = () => {
           label: 'Jadwal Pelajaran',
           subLabel: 'Jadwal Rombel (Tambah/Edit/Cetak)',
           icon: CalendarDays,
+        },
+        {
+          id: 'ekstrakurikuler',
+          label: 'Ekstrakurikuler',
+          subLabel: 'Jadwal, Absen, Notulen & SK Tugas',
+          icon: Compass,
         },
         {
           id: 'teachers',
@@ -225,6 +232,12 @@ export const Sidebar: React.FC = () => {
           label: 'Jadwal Pelajaran',
           subLabel: 'Per Rombel (Tambah/Edit/Hapus/Cetak)',
           icon: CalendarDays,
+        },
+        {
+          id: 'ekstrakurikuler',
+          label: 'Ekstrakurikuler',
+          subLabel: 'Jadwal, Absen, Notulen & SK Tugas',
+          icon: Compass,
         },
         {
           id: 'teachers',

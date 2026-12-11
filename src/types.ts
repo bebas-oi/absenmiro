@@ -858,6 +858,145 @@ export interface TeacherHolidayEntry {
   category?: 'hari_besar' | 'cuti_bersama' | 'libur_madrasah' | 'agenda_khusus';
 }
 
+export interface EkstraPersonInCharge {
+  id: string;
+  ekskulName: string;
+  subjectCategory: string;
+  coordinatorName: string;
+  coordinatorNip?: string;
+  assistantNames?: string;
+  targetClasses: string;
+  scheduleDay: string;
+  room: string;
+  duties: string;
+  status: 'Aktif' | 'Nonaktif';
+}
+
+export interface EkstraScheduleEntry {
+  id: string;
+  day: 'Senin' | 'Selasa' | 'Rabu' | 'Kamis' | 'Jumat' | 'Sabtu';
+  timeStart: string;
+  timeEnd: string;
+  ekskulName: string;
+  coordinatorName: string;
+  targetClasses: string;
+  location: string;
+  notes?: string;
+}
+
+export type EkstraTeacherAttendanceStatus = 'HADIR' | 'IZIN' | 'SAKIT' | 'ALPA' | 'TUGAS';
+
+export interface EkstraTeacherAttendanceEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  ekskulName: string;
+  teacherId: string;
+  teacherName: string;
+  teacherNip?: string;
+  roleLabel: string;
+  status: EkstraTeacherAttendanceStatus;
+  timeIn?: string;
+  timeOut?: string;
+  topic?: string;
+  notes?: string;
+}
+
+export type EkstraStudentAttendanceStatus = 'HADIR' | 'IZIN' | 'SAKIT' | 'ALPA';
+
+export interface EkstraStudentAttendanceEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  ekskulName: string;
+  studentId: string;
+  studentName: string;
+  nis?: string;
+  className: string;
+  status: EkstraStudentAttendanceStatus;
+  notes?: string;
+}
+
+export interface EkstraMeetingMinutes {
+  id: string;
+  title: string;
+  docNumber: string;
+  dayDate: string;
+  timeRange: string;
+  location: string;
+  leaderName: string;
+  notulisName: string;
+  meetingNature: string;
+  agendas: string[];
+  discussionNotes: string;
+  decisions: string[];
+  closingNote: string;
+  city: string;
+  signDate: string;
+}
+
+export interface EkstraMeetingAttendee {
+  id: string;
+  name: string;
+  nip?: string;
+  roleOrElement: string;
+  status: 'Hadir' | 'Izin' | 'Sakit';
+  notes?: string;
+}
+
+export interface EkstraMeetingAttendanceMeta {
+  meetingTitle: string;
+  meetingDate: string;
+  meetingTime: string;
+  meetingPlace: string;
+  leaderName: string;
+  notulisName: string;
+}
+
+export interface EkstraSkDiktum {
+  label: string;
+  text: string;
+}
+
+export interface EkstraSkAssignment {
+  id: string;
+  teacherName: string;
+  nip?: string;
+  roleTitle: string;
+  activityOrSubject: string;
+  scheduleNote: string;
+  remarks?: string;
+}
+
+export interface EkstraSkData {
+  skNumber: string;
+  skTitle: string;
+  academicYearLabel: string;
+  city: string;
+  skDate: string;
+  menimbang: string[];
+  mengingat: string[];
+  memperhatikan: string[];
+  diktum: EkstraSkDiktum[];
+  attachmentTitle: string;
+  assignments: EkstraSkAssignment[];
+  headmasterName: string;
+  headmasterNip: string;
+}
+
+export interface EkstrakurikulerWorkspace {
+  id: string;
+  academicYear: string;
+  penanggungjawab: EkstraPersonInCharge[];
+  schedules: EkstraScheduleEntry[];
+  teacherAttendance: EkstraTeacherAttendanceEntry[];
+  rosters: Record<string, string[]>;
+  studentAttendance: EkstraStudentAttendanceEntry[];
+  minutes: EkstraMeetingMinutes;
+  meetingMeta: EkstraMeetingAttendanceMeta;
+  meetingAttendees: EkstraMeetingAttendee[];
+  skData: EkstraSkData;
+  updatedAt: number;
+}
+
 export type ActiveTab =
   | 'kiosk'
   | 'dashboard'
@@ -865,6 +1004,7 @@ export type ActiveTab =
   | 'students'
   | 'rombel'
   | 'schedules'
+  | 'ekstrakurikuler'
   | 'teachers'
   | 'users'
   | 'reports'
@@ -879,5 +1019,6 @@ export type ActiveTab =
   | 'letters'
   | 'files'
   | 'settings';
+
 
 

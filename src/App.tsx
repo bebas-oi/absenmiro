@@ -66,6 +66,9 @@ const LessonSchedulesView = lazy(() =>
 const RombelWorkspaceView = lazy(() =>
   import('./components/RombelWorkspaceView').then((m) => ({ default: m.RombelWorkspaceView }))
 );
+const EkstrakurikulerView = lazy(() =>
+  import('./components/EkstrakurikulerView').then((m) => ({ default: m.EkstrakurikulerView }))
+);
 
 const ViewLoadingFallback: React.FC = () => (
   <div className="flex items-center justify-center h-64 w-full">
@@ -109,6 +112,7 @@ const MainLayout: React.FC = () => {
               {activeTab === 'students' && <StudentsClassesView />}
               {activeTab === 'rombel' && <RombelWorkspaceView />}
               {activeTab === 'schedules' && <LessonSchedulesView />}
+              {activeTab === 'ekstrakurikuler' && <EkstrakurikulerView />}
               {activeTab === 'teachers' && <TeachersView />}
               {activeTab === 'users' && !isGuru && <UserManagementView />}
               {activeTab === 'users' && isGuru && <DashboardView />}

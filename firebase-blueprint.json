@@ -495,6 +495,26 @@
         "updatedAt": { "type": "number" }
       },
       "required": ["id", "teacherId", "teacherName", "date", "status", "updatedAt"]
+    },
+    "ekstrakurikuler_workspaces": {
+      "title": "EkstrakurikulerWorkspace",
+      "description": "Complete Ekstrakurikuler workspace per academic year (jadwal, penanggungjawab, daftar hadir guru/siswa, notulen rapat, daftar hadir rapat, dan SK pembagian tugas)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academicYear": { "type": "string", "maxLength": 32 },
+        "penanggungjawab": { "type": "array" },
+        "schedules": { "type": "array" },
+        "teacherAttendance": { "type": "array" },
+        "rosters": { "type": "object" },
+        "studentAttendance": { "type": "array" },
+        "minutes": { "type": "object" },
+        "meetingMeta": { "type": "object" },
+        "meetingAttendees": { "type": "array" },
+        "skData": { "type": "object" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "academicYear", "penanggungjawab", "schedules", "minutes", "skData", "updatedAt"]
     }
   },
   "firestore": {
@@ -602,6 +622,10 @@
       "teacher_attendance": {
         "entity": "teacher_attendance",
         "description": "Manual daily teacher attendance logs"
+      },
+      "ekstrakurikuler_workspaces": {
+        "entity": "ekstrakurikuler_workspaces",
+        "description": "Ekstrakurikuler administration workspace per academic year"
       }
     }
   }

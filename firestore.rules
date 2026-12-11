@@ -468,5 +468,37 @@ service cloud.firestore {
       allow create, update: if isValidBerkasId(recordId) && isValidTeacherAttendance(request.resource.data, recordId);
       allow delete: if isValidBerkasId(recordId);
     }
+
+    function isValidEkstraWorkspace(data, workspaceId) {
+      return data.keys().hasAll([
+          'id', 'academicYear', 'penanggungjawab', 'schedules',
+          'teacherAttendance', 'rosters', 'studentAttendance',
+          'minutes', 'meetingMeta', 'meetingAttendees', 'skData', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'academicYear', 'penanggungjawab', 'schedules',
+          'teacherAttendance', 'rosters', 'studentAttendance',
+          'minutes', 'meetingMeta', 'meetingAttendees', 'skData', 'updatedAt'
+        ])
+        && data.id == workspaceId
+        && data.academicYear is string && data.academicYear.size() > 0 && data.academicYear.size() <= 32
+        && data.penanggungjawab is list && data.penanggungjawab.size() <= 100
+        && data.schedules is list && data.schedules.size() <= 150
+        && data.teacherAttendance is list && data.teacherAttendance.size() <= 600
+        && data.rosters is map
+        && data.studentAttendance is list && data.studentAttendance.size() <= 2000
+        && data.minutes is map
+        && data.meetingMeta is map
+        && data.meetingAttendees is list && data.meetingAttendees.size() <= 150
+        && data.skData is map
+        && data.updatedAt is number && data.updatedAt > 0;
+    }
+
+    // Ekstrakurikuler Workspaces (1 compact document per academic year)
+    match /ekstrakurikuler_workspaces/{workspaceId} {
+      allow read: if true;
+      allow create, update: if isValidBerkasId(workspaceId) && isValidEkstraWorkspace(request.resource.data, workspaceId);
+      allow delete: if isValidBerkasId(workspaceId);
+    }
   }
 }

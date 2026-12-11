@@ -2,6 +2,8 @@ import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   initializeFirestore,
   getFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   Firestore,
 } from 'firebase/firestore';
 import { getAuth, Auth } from 'firebase/auth';
@@ -24,20 +26,24 @@ const databaseId =
     ? firebaseConfigJson.firestoreDatabaseId
     : undefined;
 
-// Initialize Firestore with forced long-polling so embedded iframes / proxies never stall on WebChannel
+// Initialize Firestore with persistent IndexedDB cache + long-polling to minimize repeat reads and prevent proxy stalls
 let firestoreInstance: Firestore;
 try {
   firestoreInstance = initializeFirestore(
     app,
     {
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager(),
+      }),
       experimentalForceLongPolling: true,
     },
     databaseId
   );
 } catch {
-  // Fallback if Firestore instance was already initialized (e.g., hot reload)
+  // Fallback if Firestore instance was already initialized (e.g., hot reload) or IndexedDB unavailable
   firestoreInstance = databaseId ? getFirestore(app, databaseId) : getFirestore(app);
 }
 
 export const db: Firestore = firestoreInstance;
 export const auth: Auth = getAuth(app);
+
