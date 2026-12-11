@@ -1329,15 +1329,6 @@ export const RombelWorkspaceView: React.FC = () => {
             )}&rdquo;</div>`
           : ''
       }
-
-      ${buildSignatureBlockHtml({
-        headmaster: idn.headmaster,
-        headmasterNip: idn.headmasterNip,
-        waliName: st.waliKelas || idn.waliName,
-        waliNip: idn.waliNip,
-        roleLabel: `Wali ${selectedClass.name}`,
-        sharedAssets,
-      })}
     `;
 
     printHtmlDocument(

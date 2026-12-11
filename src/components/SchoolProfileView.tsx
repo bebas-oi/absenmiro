@@ -107,10 +107,15 @@ function createDefaultProfileData(
     shortHistory:
       'MI Islamiyah Rowosari didirikan oleh para tokoh masyarakat dan ulama Nahdlatul Ulama Desa Rowosari pada tahun 1968 di bawah naungan Lembaga Pendidikan Ma’arif NU sebagai wujud kepedulian terhadap pendidikan dasar Islam yang memadukan ilmu pengetahuan umum dan ajaran agama Islam.',
     orgNodes: createDefaultOrgNodes(),
-    orgChartDecreeNo: 'SK/014/MI.075/LPMNU/VII/2026',
-    orgChartAcademicYear: settings.activeAcademicYear || '2026/2027',
+    orgChartDecreeNo: '',
+    orgChartAcademicYear: '2025 - 2029',
     updatedAt: 0,
   };
+}
+
+function formatOrgChartPeriodLabel(rawPeriod?: string): string {
+  const trimmed = (rawPeriod || '').trim() || '2025 - 2029';
+  return /^periode\b/i.test(trimmed) ? trimmed : `Periode ${trimmed}`;
 }
 
 const LEGACY_DEFAULT_COMMITTEE_CHAIRS = new Set(['', 'H. Abdul Ghofur']);
@@ -260,9 +265,28 @@ function normalizeLoadedProfile(
     }
   }
 
+  const LEGACY_ORG_DECREE = 'SK/014/MI.075/LPMNU/VII/2026';
+  const rawDecree =
+    typeof parsed.orgChartDecreeNo === 'string'
+      ? parsed.orgChartDecreeNo.trim()
+      : defaults.orgChartDecreeNo;
+  const isLegacyDecree = rawDecree === LEGACY_ORG_DECREE;
+  const orgChartDecreeNo = isLegacyDecree ? '' : rawDecree;
+
+  const rawPeriod =
+    typeof parsed.orgChartAcademicYear === 'string'
+      ? parsed.orgChartAcademicYear.trim()
+      : '';
+  const orgChartAcademicYear =
+    !rawPeriod || (isLegacyDecree && /^\d{4}\/\d{4}$/.test(rawPeriod))
+      ? '2025 - 2029'
+      : rawPeriod;
+
   return {
     ...defaults,
     ...parsed,
+    orgChartDecreeNo,
+    orgChartAcademicYear,
     committeeChairName,
     foundationChairName,
     visionIndicators:
@@ -706,12 +730,6 @@ export const SchoolProfileView: React.FC = () => {
   // =========================================================================
   const handlePrintOrgChart = () => {
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    const todayFormatted = new Intl.DateTimeFormat('id-ID', {
-      day: 'numeric',
-      month: 'long',
-      year: 'numeric',
-    }).format(new Date());
-
     const pageSizeCss = orgPaperSize === 'F4' ? '330mm 215mm' : 'A4 landscape';
 
     const renderPrintBox = (node: OrgChartNode, variant: string) => `
@@ -964,16 +982,6 @@ export const SchoolProfileView: React.FC = () => {
             }
             .line-solid { width: 24px; height: 0; border-top: 1.8px solid #1e293b; }
             .line-dash { width: 24px; height: 0; border-top: 1.8px dashed #475569; }
-            .signs-wrap {
-              display: flex;
-              gap: 48px;
-              font-size: 9.5px;
-            }
-            .sign-col {
-              text-align: center;
-              width: 210px;
-            }
-            .sign-space { height: 38px; }
           </style>
         </head>
         <body>
@@ -982,7 +990,13 @@ export const SchoolProfileView: React.FC = () => {
 
             <div class="chart-header">
               <h2>BAGAN STRUKTUR ORGANISASI ${escapeHtml(coreForm.schoolName.toUpperCase())}</h2>
-              <p>TAHUN AJARAN ${escapeHtml(profile.orgChartAcademicYear || settings.activeAcademicYear)} &bull; NOMOR SK: ${escapeHtml(profile.orgChartDecreeNo || '-')}</p>
+              <p>${escapeHtml(
+                formatOrgChartPeriodLabel(profile.orgChartAcademicYear).toUpperCase()
+              )}${
+                profile.orgChartDecreeNo?.trim()
+                  ? ` &bull; NOMOR SK: ${escapeHtml(profile.orgChartDecreeNo.trim())}`
+                  : ''
+              }</p>
             </div>
 
             <div class="org-canvas">
@@ -1048,28 +1062,6 @@ export const SchoolProfileView: React.FC = () => {
                 <div style="font-weight:800;margin-bottom:3px;text-transform:uppercase;">Keterangan Garis:</div>
                 <div class="legend-item"><span class="line-solid"></span><span>Garis Komando / Instruksi Langsung</span></div>
                 <div class="legend-item"><span class="line-dash"></span><span>Garis Koordinasi &amp; Pembinaan</span></div>
-              </div>
-
-              <div class="signs-wrap">
-                <div class="sign-col">
-                  <p style="margin:0;">Mengetahui,</p>
-                  <p style="margin:2px 0 0 0;font-weight:700;">${escapeHtml(committeeSigner.title)}</p>
-                  <div class="sign-space"></div>
-                  <p style="margin:0;font-weight:800;text-decoration:underline;">${escapeHtml(committeeSigner.name || '-')}</p>
-                  ${
-                    showOrgNip && committeeSigner.nip
-                      ? `<p style="margin:2px 0 0 0;font-size:8.8px;color:#334155;">NIP. ${escapeHtml(committeeSigner.nip)}</p>`
-                      : ''
-                  }
-                </div>
-
-                <div class="sign-col">
-                  <p style="margin:0;">${escapeHtml(coreForm.village || 'Rowosari')}, ${escapeHtml(todayFormatted)}</p>
-                  <p style="margin:2px 0 0 0;font-weight:700;">Kepala Madrasah</p>
-                  <div class="sign-space"></div>
-                  <p style="margin:0;font-weight:800;text-decoration:underline;">${escapeHtml(headmasterSigner.name)}</p>
-                  <p style="margin:2px 0 0 0;font-size:8.8px;color:#334155;">NIP. ${escapeHtml(headmasterSigner.nip || '-')}</p>
-                </div>
               </div>
             </div>
           </div>
@@ -2366,18 +2358,7 @@ export const SchoolProfileView: React.FC = () => {
           <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 flex-1 text-xs">
               <div>
-                <label className="block font-bold text-slate-600 mb-1">No. SK Struktur Organisasi</label>
-                <input
-                  type="text"
-                  disabled={isGuru}
-                  value={profile.orgChartDecreeNo}
-                  onChange={(e) => setProfile({ ...profile, orgChartDecreeNo: e.target.value })}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono font-bold text-slate-900 disabled:opacity-80"
-                />
-              </div>
-
-              <div>
-                <label className="block font-bold text-slate-600 mb-1">Tahun Ajaran Bagan</label>
+                <label className="block font-bold text-slate-600 mb-1">Periode Bagan Struktur</label>
                 <input
                   type="text"
                   disabled={isGuru}
@@ -2385,7 +2366,22 @@ export const SchoolProfileView: React.FC = () => {
                   onChange={(e) =>
                     setProfile({ ...profile, orgChartAcademicYear: e.target.value })
                   }
+                  placeholder="Contoh: 2025 - 2029"
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono tabular-nums font-bold text-slate-900 disabled:opacity-80"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-600 mb-1">
+                  No. SK Struktur (Opsional)
+                </label>
+                <input
+                  type="text"
+                  disabled={isGuru}
+                  value={profile.orgChartDecreeNo}
+                  onChange={(e) => setProfile({ ...profile, orgChartDecreeNo: e.target.value })}
+                  placeholder="Kosongkan jika hanya tampil Periode"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono font-bold text-slate-900 disabled:opacity-80"
                 />
               </div>
 
@@ -2457,8 +2453,10 @@ export const SchoolProfileView: React.FC = () => {
                   Bagan Struktur Organisasi {coreForm.schoolName}
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
-                  Tahun Ajaran {profile.orgChartAcademicYear || settings.activeAcademicYear} · SK:{' '}
-                  {profile.orgChartDecreeNo || '-'}
+                  {formatOrgChartPeriodLabel(profile.orgChartAcademicYear)}
+                  {profile.orgChartDecreeNo?.trim()
+                    ? ` · SK: ${profile.orgChartDecreeNo.trim()}`
+                    : ''}
                 </p>
               </div>
 
@@ -2561,44 +2559,6 @@ export const SchoolProfileView: React.FC = () => {
                   {groupedNodes.siswa.map((n) => renderOrgNodeCard(n, 'siswa'))}
                 </div>
               )}
-
-              {/* Preview Tanda Tangan Bawah Bagan (Sesuai Hasil Cetak) */}
-              <div className="mt-8 pt-6 border-t border-dashed border-slate-300 w-full flex flex-wrap items-start justify-between gap-8 px-4 sm:px-10">
-                <div className="text-center min-w-[210px]">
-                  <p className="text-xs text-slate-600">Mengetahui,</p>
-                  <p className="text-xs font-bold text-slate-900 mt-0.5">
-                    {committeeSigner.title}
-                  </p>
-                  <div className="h-12" />
-                  <p className="text-xs sm:text-sm font-extrabold text-slate-900 underline underline-offset-2">
-                    {committeeSigner.name || '-'}
-                  </p>
-                  {showOrgNip && committeeSigner.nip && (
-                    <p className="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5">
-                      NIP. {committeeSigner.nip}
-                    </p>
-                  )}
-                </div>
-
-                <div className="text-center min-w-[210px]">
-                  <p className="text-xs text-slate-600">
-                    {coreForm.village || 'Rowosari'},{' '}
-                    {new Intl.DateTimeFormat('id-ID', {
-                      day: 'numeric',
-                      month: 'long',
-                      year: 'numeric',
-                    }).format(new Date())}
-                  </p>
-                  <p className="text-xs font-bold text-slate-900 mt-0.5">Kepala Madrasah</p>
-                  <div className="h-12" />
-                  <p className="text-xs sm:text-sm font-extrabold text-slate-900 underline underline-offset-2">
-                    {headmasterSigner.name}
-                  </p>
-                  <p className="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5">
-                    NIP. {headmasterSigner.nip || '-'}
-                  </p>
-                </div>
-              </div>
 
               {/* Legend */}
               <div className="mt-6 pt-4 border-t border-slate-200 w-full flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
