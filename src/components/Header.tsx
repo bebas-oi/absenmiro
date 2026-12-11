@@ -19,7 +19,8 @@ export const Header: React.FC = () => {
     isCloudConnected,
     isSyncing,
     cloudProvider,
-    syncWithCloud,
+    firestoreQuotaError,
+    retryFirestoreSync,
   } = useApp();
 
   return (
@@ -73,16 +74,34 @@ export const Header: React.FC = () => {
 
         {/* Sebelah Kanan: Status Cloud DB + Profil User */}
         <div className="flex items-center space-x-2 sm:space-x-3">
-          {/* Cloud Status Badge */}
+          {/* Cloud Status Badge (Read-only refresh) */}
           <button
             type="button"
-            onClick={() => syncWithCloud()}
-            title="Klik untuk sinkronkan ulang database cloud"
-            className="hidden sm:inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl border border-emerald-200 bg-emerald-50/80 hover:bg-emerald-100 text-emerald-800 text-[11px] font-black transition-all cursor-pointer"
+            onClick={() => retryFirestoreSync()}
+            title="Klik untuk memuat ulang data dari cloud tanpa menimpa data lokal"
+            className={`hidden sm:inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl border text-[11px] font-black transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+              firestoreQuotaError || !isCloudConnected
+                ? 'border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800'
+                : 'border-emerald-200 bg-emerald-50/80 hover:bg-emerald-100 text-emerald-800'
+            }`}
           >
-            <Cloud className="w-3.5 h-3.5 text-emerald-600" />
-            <span>{cloudProvider === 'supabase' ? 'Supabase Sync' : 'Cloud Sync'}</span>
-            <RefreshCw className={`w-3 h-3 text-emerald-600 ${isSyncing ? 'animate-spin' : ''}`} />
+            <Cloud
+              className={`w-3.5 h-3.5 ${
+                firestoreQuotaError || !isCloudConnected ? 'text-amber-600' : 'text-emerald-600'
+              }`}
+            />
+            <span>
+              {firestoreQuotaError
+                ? 'Cache Lokal'
+                : cloudProvider === 'supabase'
+                ? 'Supabase Sync'
+                : 'Cloud Sync'}
+            </span>
+            <RefreshCw
+              className={`w-3 h-3 ${
+                firestoreQuotaError || !isCloudConnected ? 'text-amber-600' : 'text-emerald-600'
+              } ${isSyncing ? 'animate-spin' : ''}`}
+            />
           </button>
 
           <div className="flex items-center space-x-2.5 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-2xl">

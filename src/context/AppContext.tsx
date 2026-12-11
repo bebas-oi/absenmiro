@@ -42,7 +42,6 @@ import {
   showWarningAlert,
 } from '../utils/alerts';
 import {
-  batchSaveCloudAchievements,
   batchSaveCloudExamSchedules,
   batchSaveCloudStudents,
   deleteCloudAchievement,
@@ -53,9 +52,7 @@ import {
   deleteCloudStudent,
   deleteCloudTeacher,
   deleteCloudUser,
-  fetchCloudExamConfigs,
-  fetchCloudExamInstruments,
-  fetchCloudSettings,
+  isFirestoreQuotaError,
   saveCloudAchievement,
   saveCloudAttendance,
   saveCloudClass,
@@ -69,7 +66,6 @@ import {
   saveCloudStudent,
   saveCloudTeacher,
   saveCloudUser,
-  seedInitialFirestoreData,
   subscribeCloudAchievements,
   subscribeCloudAttendance,
   subscribeCloudClasses,
@@ -83,7 +79,6 @@ import {
   subscribeCloudStudents,
   subscribeCloudTeachers,
   subscribeCloudUsers,
-  testFirestoreConnection,
 } from '../services/firestoreService';
 import {
   isSupabaseConfigured,
@@ -118,7 +113,6 @@ import {
   saveSupabaseStudent,
   saveSupabaseTeacher,
   saveSupabaseUser,
-  seedInitialSupabaseData,
   subscribeSupabaseChanges,
 } from '../services/supabaseService';
 
@@ -214,6 +208,9 @@ interface AppContextType {
   isCloudConnected: boolean;
   isSyncing: boolean;
   cloudProvider: 'supabase' | 'firestore' | 'offline';
+  firestoreQuotaError: string | null;
+  dismissFirestoreQuotaError: () => void;
+  retryFirestoreSync: () => Promise<void>;
   syncWithCloud: () => Promise<void>;
   updateSupabaseConfig: (url: string, key: string) => void;
 
@@ -586,14 +583,12 @@ const normalizeSchoolName = (name?: string): string => {
   });
 
   // 6.5 Achievements state
-  const hadLocalAchievementsRef = useRef(false);
   const [achievements, setAchievements] = useState<SchoolAchievement[]>(() => {
     try {
       const saved = localStorage.getItem('mi_rowosari_achievements_v1');
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) {
-          hadLocalAchievementsRef.current = true;
           return parsed;
         }
       }
@@ -602,8 +597,6 @@ const normalizeSchoolName = (name?: string): string => {
       return initialAchievements;
     }
   });
-  const achievementsRef = useRef<SchoolAchievement[]>(achievements);
-  achievementsRef.current = achievements;
 
   useEffect(() => {
     try {
@@ -614,14 +607,12 @@ const normalizeSchoolName = (name?: string): string => {
   }, [achievements]);
 
   // 6.6 EDM & PKKM state (keyed by academicYear)
-  const hadLocalEdmRef = useRef(false);
   const [edmDocuments, setEdmDocuments] = useState<Record<string, EdmDocument>>(() => {
     try {
       const saved = localStorage.getItem('mi_rowosari_edm_v1');
       if (saved) {
         const parsed = JSON.parse(saved);
         if (parsed && typeof parsed === 'object') {
-          hadLocalEdmRef.current = Object.keys(parsed).length > 0;
           return parsed;
         }
       }
@@ -630,8 +621,6 @@ const normalizeSchoolName = (name?: string): string => {
       return {};
     }
   });
-  const edmDocumentsRef = useRef<Record<string, EdmDocument>>(edmDocuments);
-  edmDocumentsRef.current = edmDocuments;
 
   useEffect(() => {
     try {
@@ -641,14 +630,12 @@ const normalizeSchoolName = (name?: string): string => {
     }
   }, [edmDocuments]);
 
-  const hadLocalPkkmRef = useRef(false);
   const [pkkmDocuments, setPkkmDocuments] = useState<Record<string, PkkmDocument>>(() => {
     try {
       const saved = localStorage.getItem('mi_rowosari_pkkm_v1');
       if (saved) {
         const parsed = JSON.parse(saved);
         if (parsed && typeof parsed === 'object') {
-          hadLocalPkkmRef.current = Object.keys(parsed).length > 0;
           return parsed;
         }
       }
@@ -657,8 +644,6 @@ const normalizeSchoolName = (name?: string): string => {
       return {};
     }
   });
-  const pkkmDocumentsRef = useRef<Record<string, PkkmDocument>>(pkkmDocuments);
-  pkkmDocumentsRef.current = pkkmDocuments;
 
   useEffect(() => {
     try {
@@ -722,9 +707,15 @@ const normalizeSchoolName = (name?: string): string => {
   // Cloud Database Status
   const [isCloudConnected, setIsCloudConnected] = useState(true);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [firestoreQuotaError, setFirestoreQuotaError] = useState<string | null>(null);
+  const [firestoreRetryKey, setFirestoreRetryKey] = useState(0);
   const [cloudProvider, setCloudProvider] = useState<'supabase' | 'firestore' | 'offline'>(() => {
     return isSupabaseConfigured ? 'supabase' : 'firestore';
   });
+
+  const dismissFirestoreQuotaError = useCallback(() => {
+    setFirestoreQuotaError(null);
+  }, []);
 
   const updateSupabaseConfig = useCallback((url: string, key: string) => {
     saveCustomSupabaseConfig(url, key);
@@ -737,23 +728,12 @@ const normalizeSchoolName = (name?: string): string => {
     }
   }, []);
 
-  // Synchronize data from Cloud (Supabase priority, Firestore fallback)
+  // Safe read-only re-sync (never seeds or overwrites existing cloud/local data)
   const syncWithCloud = useCallback(async () => {
     setIsSyncing(true);
     try {
       if (isSupabaseConfigured) {
         setCloudProvider('supabase');
-        // 1. Seed initial data if tables are empty
-        await seedInitialSupabaseData({
-          settings,
-          classes,
-          teachers,
-          users,
-          students,
-          attendance,
-        });
-
-        // 2. Fetch all latest tables from Supabase
         const [
           cloudSettings,
           cloudStudents,
@@ -785,7 +765,7 @@ const normalizeSchoolName = (name?: string): string => {
           }));
         }
         if (cloudStudents && cloudStudents.length > 0) setStudents(cloudStudents);
-        if (Array.isArray(cloudAttendance)) {
+        if (Array.isArray(cloudAttendance) && cloudAttendance.length > 0) {
           setAttendance(cloudAttendance.filter((rec) => rec && !isLegacyMockAttendance(rec)));
         }
         if (cloudClasses && cloudClasses.length > 0) setClasses(cloudClasses);
@@ -813,157 +793,117 @@ const normalizeSchoolName = (name?: string): string => {
         setIsCloudConnected(true);
       } else {
         setCloudProvider('firestore');
-        // Firestore sync
-        await seedInitialFirestoreData({
-          settings,
-          classes,
-          teachers,
-          users,
-          students,
-          attendance,
-        });
-
-        const [cloudSettings, cloudExamConfigs, cloudExamInstruments] = await Promise.all([
-          fetchCloudSettings(),
-          fetchCloudExamConfigs(),
-          fetchCloudExamInstruments(),
-        ]);
-        if (cloudSettings) {
-          setSettings((prev) => ({
-            ...initialSettings,
-            ...prev,
-            ...cloudSettings,
-            schoolName: normalizeSchoolName(cloudSettings.schoolName || prev.schoolName),
-          }));
-        }
-        if (cloudExamConfigs) {
-          setExamConfigs((prev) => ({ ...prev, ...cloudExamConfigs }));
-        }
-        if (cloudExamInstruments) {
-          setExamInstruments((prev) => ({
-            ASAS: {
-              ...prev.ASAS,
-              ...(cloudExamInstruments.ASAS || {}),
-              madrasahName: normalizeSchoolName(cloudExamInstruments.ASAS?.madrasahName || prev.ASAS.madrasahName),
-            },
-            ASAT: {
-              ...prev.ASAT,
-              ...(cloudExamInstruments.ASAT || {}),
-              madrasahName: normalizeSchoolName(cloudExamInstruments.ASAT?.madrasahName || prev.ASAT.madrasahName),
-            },
-          }));
-        }
-        setIsCloudConnected(true);
+        setFirestoreQuotaError(null);
+        // Read-only listener refresh: tears down and re-attaches subscriptions without any writes/seeding
+        setFirestoreRetryKey((k) => k + 1);
       }
     } catch (err) {
       console.warn('[Cloud Sync] Sync warning:', err);
     } finally {
-      setIsSyncing(false);
+      window.setTimeout(() => setIsSyncing(false), 500);
     }
-  }, [settings, classes, teachers, users, students, attendance]);
+  }, []);
+
+  const retryFirestoreSync = useCallback(async () => {
+    await syncWithCloud();
+  }, [syncWithCloud]);
 
   useEffect(() => {
     let unsubs: (() => void)[] = [];
 
+    const handleFirestoreReadError = (err: Error) => {
+      if (isFirestoreQuotaError(err)) {
+        setFirestoreQuotaError(
+          'Kuota harian pembacaan Firestore tercapai. Data terakhir dari cache lokal tetap ditampilkan dan TIDAK terhapus.'
+        );
+        setIsCloudConnected(false);
+      }
+    };
+
     const setupSubscriptions = async () => {
       try {
-        await syncWithCloud();
-
         if (isSupabaseConfigured) {
-          // Supabase Real-time Channel
+          setCloudProvider('supabase');
+          await syncWithCloud();
+
           const unsubSupabase = subscribeSupabaseChanges({
             onSettingsChange: (newSet) => setSettings(newSet),
             onStudentChange: async () => {
               const res = await fetchSupabaseStudents();
-              if (res) setStudents(res);
+              if (res && res.length > 0) setStudents(res);
             },
             onAttendanceChange: async () => {
               const res = await fetchSupabaseAttendance();
-              if (Array.isArray(res)) {
+              if (Array.isArray(res) && res.length > 0) {
                 setAttendance(res.filter((rec) => rec && !isLegacyMockAttendance(rec)));
               }
             },
             onClassChange: async () => {
               const res = await fetchSupabaseClasses();
-              if (res) setClasses(res);
+              if (res && res.length > 0) setClasses(res);
             },
             onTeacherChange: async () => {
               const res = await fetchSupabaseTeachers();
-              if (res) setTeachers(res);
+              if (res && res.length > 0) setTeachers(res);
             },
             onUserChange: async () => {
               const res = await fetchSupabaseUsers();
-              if (res) setUsers(res);
+              if (res && res.length > 0) setUsers(res);
             },
             onExamScheduleChange: async () => {
               const res = await fetchSupabaseExamSchedules();
-              if (res) setExamSchedules(res);
+              if (res && res.length > 0) setExamSchedules(res);
             },
           });
           unsubs.push(unsubSupabase);
         } else {
-          // Firestore Subscriptions
-          const unsubStudents = subscribeCloudStudents((cloudStudents) => {
-            if (cloudStudents) setStudents(cloudStudents);
-            setIsCloudConnected(true);
-          }, () => setIsCloudConnected(false));
+          setCloudProvider('firestore');
+
+          // Read-only Firestore Subscriptions (protected against empty cache / quota overwrites)
+          const unsubStudents = subscribeCloudStudents(
+            (cloudStudents) => {
+              if (cloudStudents && cloudStudents.length > 0) {
+                setStudents(cloudStudents);
+                setFirestoreQuotaError(null);
+              }
+              setIsCloudConnected(true);
+            },
+            (err) => {
+              setIsCloudConnected(false);
+              handleFirestoreReadError(err);
+            }
+          );
           unsubs.push(unsubStudents);
 
           const unsubClasses = subscribeCloudClasses((cloudClasses) => {
-            if (cloudClasses) setClasses(cloudClasses);
-          });
+            if (cloudClasses && cloudClasses.length > 0) setClasses(cloudClasses);
+          }, handleFirestoreReadError);
           unsubs.push(unsubClasses);
 
           const unsubTeachers = subscribeCloudTeachers((cloudTeachers) => {
-            if (cloudTeachers) {
-              if (!safeGetLocalStorage(MAPEL_TEACHERS_SEED_KEY)) {
-                const existingIds = new Set(cloudTeachers.map((t) => t.id));
-                const missingPresets = initialTeachers.filter(
-                  (t) => PRESET_SUBJECT_TEACHER_IDS.has(t.id) && !existingIds.has(t.id)
-                );
-                safeSetLocalStorage(MAPEL_TEACHERS_SEED_KEY, 'true');
-                if (missingPresets.length > 0) {
-                  missingPresets.forEach((t) => saveCloudTeacher(t));
-                  setTeachers([...cloudTeachers, ...missingPresets]);
-                  return;
-                }
-              }
+            if (cloudTeachers && cloudTeachers.length > 0) {
               setTeachers(cloudTeachers);
             }
-          });
+          }, handleFirestoreReadError);
           unsubs.push(unsubTeachers);
 
           const unsubUsers = subscribeCloudUsers((cloudUsers) => {
-            if (cloudUsers) {
-              if (!safeGetLocalStorage(MAPEL_USERS_SEED_KEY)) {
-                const existingIds = new Set(cloudUsers.map((u) => u.id));
-                const missingPresets = initialUsers.filter(
-                  (u) => PRESET_SUBJECT_USER_IDS.has(u.id) && !existingIds.has(u.id)
-                );
-                safeSetLocalStorage(MAPEL_USERS_SEED_KEY, 'true');
-                if (missingPresets.length > 0) {
-                  missingPresets.forEach((u) => saveCloudUser(u));
-                  setUsers([...cloudUsers, ...missingPresets]);
-                  return;
-                }
-              }
+            if (cloudUsers && cloudUsers.length > 0) {
               setUsers(cloudUsers);
             }
-          });
+          }, handleFirestoreReadError);
           unsubs.push(unsubUsers);
 
           const unsubAttendance = subscribeCloudAttendance((cloudAttendance) => {
-            if (Array.isArray(cloudAttendance)) {
+            if (Array.isArray(cloudAttendance) && cloudAttendance.length > 0) {
               setAttendance(cloudAttendance.filter((rec) => rec && !isLegacyMockAttendance(rec)));
             }
-          });
+          }, handleFirestoreReadError);
           unsubs.push(unsubAttendance);
 
-          testFirestoreConnection();
-
           const unsubExamSchedules = subscribeCloudExamSchedules((cloudSchedules) => {
-            if (cloudSchedules) setExamSchedules(cloudSchedules);
-          });
+            if (cloudSchedules && cloudSchedules.length > 0) setExamSchedules(cloudSchedules);
+          }, handleFirestoreReadError);
           unsubs.push(unsubExamSchedules);
 
           const unsubSettings = subscribeCloudSettings((cloudSettings) => {
@@ -973,14 +913,14 @@ const normalizeSchoolName = (name?: string): string => {
               ...cloudSettings,
               schoolName: normalizeSchoolName(cloudSettings.schoolName || prev.schoolName),
             }));
-          });
+          }, handleFirestoreReadError);
           unsubs.push(unsubSettings);
 
           const unsubExamConfigs = subscribeCloudExamConfigs((cloudConfigs) => {
             if (cloudConfigs && Object.keys(cloudConfigs).length > 0) {
               setExamConfigs((prev) => ({ ...prev, ...cloudConfigs }));
             }
-          });
+          }, handleFirestoreReadError);
           unsubs.push(unsubExamConfigs);
 
           const unsubExamInstruments = subscribeCloudExamInstruments((cloudInstruments) => {
@@ -1002,54 +942,42 @@ const normalizeSchoolName = (name?: string): string => {
                 },
               }));
             }
-          });
+          }, handleFirestoreReadError);
           unsubs.push(unsubExamInstruments);
 
           const unsubGradeKatrol = subscribeCloudGradeKatrol(
             (cloudSheets) => {
-              setGradeKatrolSheets(cloudSheets || []);
+              if (Array.isArray(cloudSheets) && cloudSheets.length > 0) {
+                setGradeKatrolSheets((prev) => {
+                  const byId = new Map<string, GradeKatrolSheet>();
+                  prev.forEach((item) => {
+                    if (item?.id) byId.set(item.id, item);
+                  });
+                  cloudSheets.forEach((item) => {
+                    if (!item?.id) return;
+                    const existing = byId.get(item.id);
+                    if (!existing || (item.updatedAt || 0) >= (existing.updatedAt || 0)) {
+                      byId.set(item.id, item);
+                    }
+                  });
+                  return Array.from(byId.values()).sort(
+                    (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
+                  );
+                });
+              }
             },
-            (err) => {
-              console.warn('[Firestore] Katrol subscription notice:', err.message);
-            }
+            handleFirestoreReadError
           );
           unsubs.push(unsubGradeKatrol);
 
-          let seededAchievementsOnce = false;
           const unsubAchievements = subscribeCloudAchievements((cloudItems) => {
-            if (cloudItems.length === 0 && !seededAchievementsOnce) {
-              seededAchievementsOnce = true;
-              const toSeed =
-                hadLocalAchievementsRef.current && achievementsRef.current.length > 0
-                  ? achievementsRef.current
-                  : initialAchievements;
-              if (toSeed.length > 0) {
-                batchSaveCloudAchievements(toSeed).catch((err) => {
-                  console.warn('[Firestore] Achievements initial seed warning:', err);
-                });
-              }
-              return;
+            if (Array.isArray(cloudItems) && cloudItems.length > 0) {
+              setAchievements(cloudItems);
             }
-            seededAchievementsOnce = true;
-            setAchievements(cloudItems);
-          });
+          }, handleFirestoreReadError);
           unsubs.push(unsubAchievements);
 
-          let syncedEdmOnce = false;
           const unsubEdm = subscribeCloudEdmDocuments((cloudMap) => {
-            if (!syncedEdmOnce && hadLocalEdmRef.current) {
-              syncedEdmOnce = true;
-              Object.keys(edmDocumentsRef.current).forEach((yr) => {
-                const localDoc = edmDocumentsRef.current[yr];
-                const cloudDoc = cloudMap[yr];
-                if (localDoc && (!cloudDoc || (localDoc.updatedAt || 0) > (cloudDoc.updatedAt || 0))) {
-                  saveCloudEdmDocument(localDoc).catch((err) => {
-                    console.warn('[Firestore] EDM initial push warning:', err);
-                  });
-                }
-              });
-            }
-            syncedEdmOnce = true;
             if (Object.keys(cloudMap).length > 0) {
               setEdmDocuments((prev) => {
                 const merged = { ...prev };
@@ -1063,24 +991,10 @@ const normalizeSchoolName = (name?: string): string => {
                 return merged;
               });
             }
-          });
+          }, handleFirestoreReadError);
           unsubs.push(unsubEdm);
 
-          let syncedPkkmOnce = false;
           const unsubPkkm = subscribeCloudPkkmDocuments((cloudMap) => {
-            if (!syncedPkkmOnce && hadLocalPkkmRef.current) {
-              syncedPkkmOnce = true;
-              Object.keys(pkkmDocumentsRef.current).forEach((yr) => {
-                const localDoc = pkkmDocumentsRef.current[yr];
-                const cloudDoc = cloudMap[yr];
-                if (localDoc && (!cloudDoc || (localDoc.updatedAt || 0) > (cloudDoc.updatedAt || 0))) {
-                  saveCloudPkkmDocument(localDoc).catch((err) => {
-                    console.warn('[Firestore] PKKM initial push warning:', err);
-                  });
-                }
-              });
-            }
-            syncedPkkmOnce = true;
             if (Object.keys(cloudMap).length > 0) {
               setPkkmDocuments((prev) => {
                 const merged = { ...prev };
@@ -1094,11 +1008,11 @@ const normalizeSchoolName = (name?: string): string => {
                 return merged;
               });
             }
-          });
+          }, handleFirestoreReadError);
           unsubs.push(unsubPkkm);
         }
       } catch (err) {
-        console.warn('[Cloud Sync] Real-time subscription error:', err);
+        console.warn('[Cloud Sync] Real-time subscription notice:', err);
       }
     };
 
@@ -1113,7 +1027,7 @@ const normalizeSchoolName = (name?: string): string => {
         }
       });
     };
-  }, []);
+  }, [firestoreRetryKey]);
 
   // Authentication Logic (Supports both ADMIN & GURU / Wali Kelas)
   const login = (username: string, password: string) => {
@@ -2480,7 +2394,12 @@ const normalizeSchoolName = (name?: string): string => {
       if (!silent) {
         showSuccessToast(`Data Katrol Nilai ${sheet.subject} (${sheet.className}) berhasil disimpan.`);
       }
-    } catch {
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        setFirestoreQuotaError(
+          'Kuota harian Firestore tercapai. Data Katrol Nilai tersimpan aman di cache perangkat ini.'
+        );
+      }
       if (!silent) {
         showWarningToast('Disimpan di perangkat lokal; sinkronisasi cloud tertunda.');
       }
@@ -2702,6 +2621,9 @@ const normalizeSchoolName = (name?: string): string => {
         isCloudConnected,
         isSyncing,
         cloudProvider,
+        firestoreQuotaError,
+        dismissFirestoreQuotaError,
+        retryFirestoreSync,
         syncWithCloud,
         updateSupabaseConfig,
         students: sortedStudents,

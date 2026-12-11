@@ -35,6 +35,7 @@ import {
 } from '../types';
 import {
   batchSaveCloudTahfidzRecords,
+  isFirestoreQuotaError,
   saveCloudSchoolAssets,
   saveCloudTahfidzConfig,
   saveCloudTahfidzRecord,
@@ -42,10 +43,7 @@ import {
   subscribeCloudTahfidzConfig,
   subscribeCloudTahfidzRecords,
 } from '../services/firestoreService';
-import {
-  compressDataUrlForCloud,
-  compressStampOrSignatureFile,
-} from '../utils/imageCompression';
+import { compressStampOrSignatureFile } from '../utils/imageCompression';
 import { buildOfficialKopHtml, printHtmlDocument } from '../utils/printUtils';
 import { showConfirmDialog, showSuccessToast, showWarningToast } from '../utils/alerts';
 
@@ -365,105 +363,21 @@ export const TahfidzReportView: React.FC = () => {
 
   const configRef = useRef<TahfidzConfig>(config);
   configRef.current = config;
-  const recordsMapRef = useRef<Record<string, TahfidzStudentRecord>>(recordsMap);
-  recordsMapRef.current = recordsMap;
-  const hasHandledInitialCloudConfigRef = useRef(false);
-  const hasPushedInitialLocalRecordsRef = useRef(false);
+  const [cloudNotice, setCloudNotice] = useState<string | null>(null);
 
-  // Sync Firestore in real time across all devices
+  // Sync Firestore in real time across devices (strictly read-only on subscribe; never auto-write/seed on mount)
   useEffect(() => {
-    const normalizeConfigAssets = async (cfg: TahfidzConfig): Promise<TahfidzConfig> => {
-      const next = { ...cfg };
-      if (next.customStampUrl && next.customStampUrl.length > 160000) {
-        next.customStampUrl = await compressDataUrlForCloud(next.customStampUrl, {
-          maxDim: 300,
-          maxChars: 155000,
-        });
+    const handleSubError = (err: Error) => {
+      if (isFirestoreQuotaError(err)) {
+        setCloudNotice(
+          'Kuota harian Firestore tercapai. Data Raport Tahfidz terakhir dari cache lokal tetap ditampilkan aman dan tidak terhapus.'
+        );
       }
-      if (next.customSignatureUrl && next.customSignatureUrl.length > 160000) {
-        next.customSignatureUrl = await compressDataUrlForCloud(next.customSignatureUrl, {
-          maxDim: 300,
-          maxChars: 155000,
-        });
-      }
-      if (next.customGuruSignatureUrl && next.customGuruSignatureUrl.length > 160000) {
-        next.customGuruSignatureUrl = await compressDataUrlForCloud(next.customGuruSignatureUrl, {
-          maxDim: 300,
-          maxChars: 155000,
-        });
-      }
-      return next;
     };
 
     const unsubConfig = subscribeCloudTahfidzConfig((cloudConfig) => {
-      const localCurrent = configRef.current;
-      const isInitial = !hasHandledInitialCloudConfigRef.current;
-      hasHandledInitialCloudConfigRef.current = true;
-
-      if (!cloudConfig) {
-        // First time cloud doc is empty: if this device already had saved uploads/settings locally, push to cloud
-        const hasLocalData =
-          hadLocalSavedConfigRef.current &&
-          (localCurrent.updatedAt > 0 ||
-            Boolean(
-              localCurrent.customStampUrl ||
-                localCurrent.customSignatureUrl ||
-                localCurrent.customGuruSignatureUrl
-            ));
-        if (isInitial && hasLocalData) {
-          const pushStamped = { ...localCurrent, updatedAt: localCurrent.updatedAt || Date.now() };
-          normalizeConfigAssets(pushStamped)
-            .then((safeCfg) => {
-              setConfig(safeCfg);
-              configRef.current = safeCfg;
-              return Promise.all([
-                saveCloudTahfidzConfig(safeCfg),
-                saveCloudSchoolAssets({
-                  customStampUrl: safeCfg.customStampUrl,
-                  customSignatureUrl: safeCfg.customSignatureUrl,
-                  customGuruSignatureUrl: safeCfg.customGuruSignatureUrl,
-                  updatedAt: safeCfg.updatedAt,
-                }),
-              ]);
-            })
-            .catch((err) => {
-              console.warn('[Tahfidz] Initial cloud config push failed:', err);
-            });
-        }
-        return;
-      }
-
-      const localHasCustomImages = Boolean(
-        localCurrent.customStampUrl ||
-          localCurrent.customSignatureUrl ||
-          localCurrent.customGuruSignatureUrl
-      );
-      const localIsNewerUnpushed =
-        isInitial &&
-        hadLocalSavedConfigRef.current &&
-        localHasCustomImages &&
-        (localCurrent.updatedAt || 0) > (cloudConfig.updatedAt || 0);
-
-      if (localIsNewerUnpushed) {
-        normalizeConfigAssets(localCurrent)
-          .then((safeCfg) => {
-            setConfig(safeCfg);
-            configRef.current = safeCfg;
-            return Promise.all([
-              saveCloudTahfidzConfig(safeCfg),
-              saveCloudSchoolAssets({
-                customStampUrl: safeCfg.customStampUrl,
-                customSignatureUrl: safeCfg.customSignatureUrl,
-                customGuruSignatureUrl: safeCfg.customGuruSignatureUrl,
-                updatedAt: safeCfg.updatedAt,
-              }),
-            ]);
-          })
-          .catch((err) => {
-            console.warn('[Tahfidz] Sync local uploads to cloud failed:', err);
-          });
-        return;
-      }
+      setCloudNotice(null);
+      if (!cloudConfig) return;
 
       let resolvedCloud = cloudConfig;
       if (Array.isArray(cloudConfig.surahList) && cloudConfig.surahList.length > 0) {
@@ -472,11 +386,7 @@ export const TahfidzReportView: React.FC = () => {
           resolvedCloud = {
             ...cloudConfig,
             surahList: ensured.list,
-            updatedAt: Date.now(),
           };
-          saveCloudTahfidzConfig(resolvedCloud).catch((err) => {
-            console.warn('[Tahfidz] Failed syncing AL-MULK migration to cloud:', err);
-          });
         }
       }
 
@@ -486,7 +396,7 @@ export const TahfidzReportView: React.FC = () => {
         }
         return prev;
       });
-    });
+    }, handleSubError);
 
     const unsubAssets = subscribeCloudSchoolAssets((assets) => {
       if (!assets) return;
@@ -506,27 +416,11 @@ export const TahfidzReportView: React.FC = () => {
         }
         return prev;
       });
-    });
+    }, handleSubError);
 
     const unsubRecords = subscribeCloudTahfidzRecords((cloudRecords) => {
-      const cloudMap = new Map<string, TahfidzStudentRecord>();
-      cloudRecords.forEach((r) => cloudMap.set(r.id, r));
-
-      if (!hasPushedInitialLocalRecordsRef.current) {
-        hasPushedInitialLocalRecordsRef.current = true;
-        const localRecs = Object.values(recordsMapRef.current) as TahfidzStudentRecord[];
-        const unsyncedNewer = localRecs.filter((lr) => {
-          const cr = cloudMap.get(lr.id);
-          return !cr || (lr.updatedAt || 0) > (cr.updatedAt || 0);
-        });
-        if (unsyncedNewer.length > 0) {
-          batchSaveCloudTahfidzRecords(unsyncedNewer).catch((err) => {
-            console.warn('[Tahfidz] Failed pushing unsynced local records:', err);
-          });
-        }
-      }
-
-      if (cloudRecords.length > 0) {
+      setCloudNotice(null);
+      if (Array.isArray(cloudRecords) && cloudRecords.length > 0) {
         setRecordsMap((prev) => {
           const next = { ...prev };
           cloudRecords.forEach((rec) => {
@@ -538,7 +432,7 @@ export const TahfidzReportView: React.FC = () => {
           return next;
         });
       }
-    });
+    }, handleSubError);
 
     return () => {
       unsubConfig();
@@ -613,7 +507,14 @@ export const TahfidzReportView: React.FC = () => {
     configSaveTimerRef.current = window.setTimeout(() => {
       saveCloudTahfidzConfig(nextConfig).catch((err) => {
         console.warn('[Tahfidz] Cloud config save failed:', err);
-        showWarningToast('Gagal menyinkronkan pengaturan ke Cloud. Periksa koneksi internet Anda.');
+        if (isFirestoreQuotaError(err)) {
+          setCloudNotice(
+            'Kuota harian Firestore tercapai. Pengaturan Raport Tahfidz tersimpan aman di perangkat ini.'
+          );
+          showWarningToast('Tersimpan lokal; sinkronisasi cloud tertunda karena kuota harian Firestore habis.');
+        } else {
+          showWarningToast('Tersimpan lokal; gagal menyinkronkan pengaturan ke Cloud.');
+        }
       });
     }, 450);
     if (showToast) {
@@ -927,9 +828,15 @@ export const TahfidzReportView: React.FC = () => {
         updatedAt: Date.now(),
       };
       await saveCloudTahfidzRecord(rec);
+      setCloudNotice(null);
       showSuccessToast(`Nilai Raport Tahfidz ${activeStudent.name} berhasil disimpan.`);
-    } catch {
-      showWarningToast('Tersimpan di perangkat lokal (koneksi cloud tertunda).');
+    } catch (err) {
+      if (isFirestoreQuotaError(err)) {
+        setCloudNotice(
+          'Kuota harian Firestore tercapai. Nilai Tahfidz siswa tersimpan aman di cache perangkat ini.'
+        );
+      }
+      showWarningToast('Tersimpan di perangkat lokal (sinkronisasi cloud tertunda).');
     } finally {
       setIsSavingRecord(false);
     }
@@ -1774,6 +1681,22 @@ export const TahfidzReportView: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {cloudNotice && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900 flex items-center justify-between gap-3"
+        >
+          <span>{cloudNotice}</span>
+          <button
+            type="button"
+            onClick={() => setCloudNotice(null)}
+            className="text-amber-800 hover:text-amber-950 font-bold shrink-0 cursor-pointer"
+          >
+            Tutup
+          </button>
+        </div>
+      )}
 
       {/* Collapsible Configuration Panel */}
       {showSettingsDrawer && (

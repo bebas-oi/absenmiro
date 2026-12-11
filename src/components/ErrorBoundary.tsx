@@ -39,20 +39,21 @@ export class ErrorBoundary extends React.Component<
     window.location.reload();
   };
 
-  handleResetLocalCache = (): void => {
+  handleResetLocalCache = async (): Promise<void> => {
     try {
-      const keysToRemove: string[] = [];
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        if (key && key.startsWith('mi_rowosari_')) {
-          keysToRemove.push(key);
-        }
+      if ('caches' in window) {
+        const names = await window.caches.keys();
+        await Promise.all(names.map((name) => window.caches.delete(name)));
       }
-      keysToRemove.forEach((k) => localStorage.removeItem(k));
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.unregister()));
+      }
+      sessionStorage.clear();
     } catch {
-      // ignore storage errors
+      // ignore cache cleanup errors
     }
-    window.location.href = '/';
+    window.location.replace(`/?v=${Date.now()}`);
   };
 
   render() {

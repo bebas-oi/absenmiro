@@ -9,7 +9,7 @@ import {
   GraduationCap,
   Plus,
   Printer,
-  RotateCcw,
+  Save,
   ScrollText,
   Search,
   Stamp,
@@ -37,7 +37,8 @@ import {
   SharedSchoolAssets,
 } from '../types';
 import {
-  saveCloudEkstrakurikuler,
+  isFirestoreQuotaError,
+  saveCloudEkstrakurikulerWithStatus,
   subscribeCloudEkstrakurikuler,
   subscribeCloudSchoolAssets,
 } from '../services/firestoreService';
@@ -62,6 +63,14 @@ function escHtml(value: string | undefined | null): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+function formatNip(nip?: string | null): string {
+  const clean = String(nip ?? '').trim();
+  if (!clean || clean === '-' || clean === '—' || /^0+$/.test(clean)) {
+    return '-';
+  }
+  return clean;
 }
 
 function getTodayIso(): string {
@@ -108,6 +117,7 @@ function buildSignatureBlockHtml(options: {
   includeHeadmasterAssets: boolean;
   assets: SharedSchoolAssets | null;
   headmasterOnLeft?: boolean;
+  compact?: boolean;
 }): string {
   const {
     city,
@@ -123,59 +133,71 @@ function buildSignatureBlockHtml(options: {
     includeHeadmasterAssets,
     assets,
     headmasterOnLeft = false,
+    compact = false,
   } = options;
+
+  const formattedLeftNip = formatNip(leftNip);
+  const formattedRightNip = formatNip(rightNip);
 
   const stampOverlay =
     includeHeadmasterAssets && assets?.customStampUrl
-      ? `<img src="${assets.customStampUrl}" alt="Stempel" style="position:absolute;left:50%;top:50%;transform:translate(-95%,-50%);width:96px;height:96px;object-fit:contain;opacity:0.86;pointer-events:none;" />`
+      ? `<img src="${assets.customStampUrl}" alt="Stempel" style="position:absolute;left:50%;top:50%;transform:translate(-95%,-50%);width:${compact ? 82 : 96}px;height:${compact ? 82 : 96}px;object-fit:contain;opacity:0.86;pointer-events:none;" />`
       : '';
   const signOverlay =
     includeHeadmasterAssets && assets?.customSignatureUrl
-      ? `<img src="${assets.customSignatureUrl}" alt="TTD Kepala Madrasah" style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);max-width:130px;max-height:66px;object-fit:contain;pointer-events:none;" />`
+      ? `<img src="${assets.customSignatureUrl}" alt="TTD Kepala Madrasah" style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);max-width:${compact ? 116 : 130}px;max-height:${compact ? 54 : 66}px;object-fit:contain;pointer-events:none;" />`
       : '';
 
   const renderHeadVisual = (isHead: boolean) =>
-    `<div style="position:relative;height:72px;margin:4px 0;">${
+    `<div style="position:relative;height:${compact ? 54 : 72}px;margin:${compact ? '2px' : '4px'} 0;">${
       isHead ? `${stampOverlay}${signOverlay}` : ''
     }</div>`;
 
+  const blockMarginTop = compact ? '10px' : '22px';
+  const blockFontSize = compact ? '10.8px' : '11.5px';
+
   if (!leftTitle) {
     return `
-      <div style="margin-top:22px;display:flex;justify-content:flex-end;page-break-inside:avoid;">
-        <div style="width:270px;text-align:center;font-size:11.5px;line-height:1.4;">
+      <div style="margin-top:${blockMarginTop};display:flex;justify-content:flex-end;page-break-inside:avoid;">
+        <div style="width:270px;text-align:center;font-size:${blockFontSize};line-height:1.35;">
           <div>${escHtml(city)}, ${escHtml(dateLabel)}</div>
           <div style="font-weight:700;">${escHtml(rightTitle)}</div>
           ${rightSubtitle ? `<div>${escHtml(rightSubtitle)}</div>` : ''}
           ${renderHeadVisual(true)}
           <div style="font-weight:700;text-decoration:underline;">${escHtml(rightName)}</div>
-          ${rightNip ? `<div>NIP. ${escHtml(rightNip)}</div>` : ''}
+          ${formattedRightNip !== '-' ? `<div>NIP. ${escHtml(formattedRightNip)}</div>` : ''}
         </div>
       </div>
     `;
   }
 
   return `
-    <div style="margin-top:22px;display:flex;justify-content:space-between;align-items:flex-start;gap:24px;page-break-inside:avoid;">
-      <div style="width:265px;text-align:center;font-size:11.5px;line-height:1.4;">
+    <div style="margin-top:${blockMarginTop};display:flex;justify-content:space-between;align-items:flex-start;gap:24px;page-break-inside:avoid;">
+      <div style="width:265px;text-align:center;font-size:${blockFontSize};line-height:1.35;">
         <div>${escHtml(leftTitle)}</div>
         ${leftSubtitle ? `<div style="font-weight:700;">${escHtml(leftSubtitle)}</div>` : ''}
         ${renderHeadVisual(headmasterOnLeft)}
         <div style="font-weight:700;text-decoration:underline;">${escHtml(leftName || '')}</div>
-        ${leftNip ? `<div>NIP. ${escHtml(leftNip)}</div>` : ''}
+        ${formattedLeftNip !== '-' ? `<div>NIP. ${escHtml(formattedLeftNip)}</div>` : ''}
       </div>
-      <div style="width:265px;text-align:center;font-size:11.5px;line-height:1.4;">
+      <div style="width:265px;text-align:center;font-size:${blockFontSize};line-height:1.35;">
         <div>${escHtml(city)}, ${escHtml(dateLabel)}</div>
         <div style="font-weight:700;">${escHtml(rightTitle)}</div>
         ${rightSubtitle ? `<div>${escHtml(rightSubtitle)}</div>` : ''}
         ${renderHeadVisual(!headmasterOnLeft)}
         <div style="font-weight:700;text-decoration:underline;">${escHtml(rightName)}</div>
-        ${rightNip ? `<div>NIP. ${escHtml(rightNip)}</div>` : ''}
+        ${formattedRightNip !== '-' ? `<div>NIP. ${escHtml(formattedRightNip)}</div>` : ''}
       </div>
     </div>
   `;
 }
 
-function buildPrintDocumentShell(title: string, bodyHtml: string, kopHtml: string): string {
+function buildPrintDocumentShell(
+  title: string,
+  bodyHtml: string,
+  kopHtml: string,
+  extraStyles = ''
+): string {
   return `<!DOCTYPE html>
 <html lang="id">
 <head>
@@ -238,6 +260,7 @@ function buildPrintDocumentShell(title: string, bodyHtml: string, kopHtml: strin
       page-break-before: always;
       padding-top: 4px;
     }
+    ${extraStyles}
   </style>
 </head>
 <body>
@@ -282,6 +305,10 @@ export const EkstrakurikulerView: React.FC = () => {
   const [schoolAssets, setSchoolAssets] = useState<SharedSchoolAssets | null>(null);
   const [includeSignStamp, setIncludeSignStamp] = useState(true);
   const [cloudNotice, setCloudNotice] = useState<string | null>(null);
+  const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'local_only'>('saved');
+  const [lastSavedAt, setLastSavedAt] = useState<number>(() => workspace.updatedAt || Date.now());
+  const workspaceRef = useRef<EkstrakurikulerWorkspace>(workspace);
+  workspaceRef.current = workspace;
   const saveTimerRef = useRef<number | null>(null);
   const skipCloudSaveRef = useRef(false);
 
@@ -403,8 +430,9 @@ export const EkstrakurikulerView: React.FC = () => {
         });
       },
       (err) => {
-        if (err.message.toLowerCase().includes('quota') || err.message.toLowerCase().includes('resource-exhausted')) {
-          setCloudNotice('Sinkronisasi cloud tertunda (kuota harian tercapai); perubahan tersimpan aman di perangkat ini.');
+        if (isFirestoreQuotaError(err)) {
+          setSaveStatus('local_only');
+          setCloudNotice('Kuota harian Firestore tercapai. Data Ekstrakurikuler tersimpan aman di perangkat ini dan tidak terhapus.');
         }
       }
     );
@@ -417,7 +445,11 @@ export const EkstrakurikulerView: React.FC = () => {
 
   const updateWorkspace = (updater: (prev: EkstrakurikulerWorkspace) => EkstrakurikulerWorkspace) => {
     setWorkspace((prev) => {
-      const next = { ...updater(prev), updatedAt: Date.now() };
+      const now = Date.now();
+      const next = { ...updater(prev), updatedAt: now };
+      workspaceRef.current = next;
+      setLastSavedAt(now);
+      setSaveStatus('saving');
       try {
         localStorage.setItem(storageKey, JSON.stringify(next));
       } catch {
@@ -429,19 +461,73 @@ export const EkstrakurikulerView: React.FC = () => {
       saveTimerRef.current = window.setTimeout(() => {
         if (skipCloudSaveRef.current) {
           skipCloudSaveRef.current = false;
+          setSaveStatus('saved');
           return;
         }
-        saveCloudEkstrakurikuler(next).then((ok) => {
-          if (!ok) {
-            setCloudNotice('Disimpan secara lokal (sinkronisasi cloud tertunda).');
-          } else {
+        saveCloudEkstrakurikulerWithStatus(next).then((res) => {
+          if (res.ok) {
+            setSaveStatus('saved');
             setCloudNotice(null);
+          } else if (res.quotaExceeded) {
+            setSaveStatus('local_only');
+            setCloudNotice('Kuota harian Firestore tercapai; perubahan tersimpan aman di perangkat lokal.');
+          } else {
+            setSaveStatus('local_only');
+            setCloudNotice('Disimpan secara lokal (sinkronisasi cloud tertunda).');
           }
         });
-      }, 900);
+      }, 650);
       return next;
     });
   };
+
+  const saveWorkspaceNow = async (successMessage?: string) => {
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    skipCloudSaveRef.current = false;
+    const now = Date.now();
+    const next: EkstrakurikulerWorkspace = {
+      ...workspaceRef.current,
+      academicYear: activeAcademicYear || workspaceRef.current.academicYear,
+      updatedAt: now,
+    };
+    workspaceRef.current = next;
+    setWorkspace(next);
+    setLastSavedAt(now);
+    setSaveStatus('saving');
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+    const res = await saveCloudEkstrakurikulerWithStatus(next);
+    if (res.ok) {
+      setSaveStatus('saved');
+      setCloudNotice(null);
+      showSuccessToast(successMessage || 'Seluruh data Ekstrakurikuler tersimpan permanen.');
+    } else {
+      setSaveStatus('local_only');
+      const notice = res.quotaExceeded
+        ? 'Kuota harian Firestore tercapai. Data tersimpan aman di cache perangkat lokal dan tidak hilang saat reload.'
+        : 'Tersimpan aman di perangkat lokal (sinkronisasi cloud tertunda).';
+      setCloudNotice(notice);
+      showWarningToast('Tersimpan aman di perangkat lokal; sinkronisasi cloud tertunda.');
+    }
+  };
+
+  const formattedLastSaved = useMemo(() => {
+    try {
+      return new Intl.DateTimeFormat('id-ID', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      }).format(new Date(lastSavedAt));
+    } catch {
+      return '-';
+    }
+  }, [lastSavedAt]);
 
   useEffect(() => {
     return () => {
@@ -461,21 +547,6 @@ export const EkstrakurikulerView: React.FC = () => {
     });
     return Array.from(names);
   }, [workspace.penanggungjawab, workspace.schedules]);
-
-  // Reset to defaults handler
-  const handleResetDefaults = async () => {
-    const confirmed = await showConfirmDialog(
-      'Muat Ulang Template Default?',
-      'Data jadwal, penanggungjawab, notulen, daftar hadir rapat, dan SK pada tahun ajaran ini akan dikembalikan ke templat awal.',
-      'Ya, Reset Templat',
-      'Batal'
-    );
-    if (!confirmed) return;
-    const fresh = createDefaultEkstrakurikulerWorkspace(activeAcademicYear, settings, teachers);
-    skipCloudSaveRef.current = false;
-    updateWorkspace(() => fresh);
-    showSuccessToast('Templat Ekstrakurikuler berhasil dimuat ulang.');
-  };
 
   // ========================
   // 1. JADWAL PELAJARAN CRUD
@@ -646,28 +717,43 @@ export const EkstrakurikulerView: React.FC = () => {
     showSuccessToast('Data penanggungjawab dihapus.');
   };
 
-  const handleSyncPjToSk = () => {
+  const handleAppendMissingPjToSk = () => {
+    let addedCount = 0;
     updateWorkspace((prev) => {
-      const mapped: EkstraSkAssignment[] = prev.penanggungjawab
+      const existingActivities = new Set(
+        prev.skData.assignments.map((a) => `${a.teacherName.trim().toLowerCase()}::${a.activityOrSubject.trim().toLowerCase()}`)
+      );
+      const additions: EkstraSkAssignment[] = prev.penanggungjawab
         .filter((p) => p.status === 'Aktif')
+        .filter((p) => {
+          const actFull = `${p.ekskulName} (${p.subjectCategory})`.trim().toLowerCase();
+          const key = `${p.coordinatorName.trim().toLowerCase()}::${actFull}`;
+          return !existingActivities.has(key);
+        })
         .map((p, idx) => ({
-          id: `sk-sync-${p.id}-${idx}`,
+          id: `sk-add-${p.id}-${Date.now()}-${idx}`,
           teacherName: p.coordinatorName,
-          nip: p.coordinatorNip || '',
+          nip: formatNip(p.coordinatorNip) === '-' ? '' : formatNip(p.coordinatorNip),
           roleTitle: 'Penanggungjawab / Pembina Ekstrakurikuler',
           activityOrSubject: `${p.ekskulName} (${p.subjectCategory})`,
           scheduleNote: `${p.scheduleDay} · ${p.targetClasses}`,
           remarks: p.assistantNames ? `Pendamping: ${p.assistantNames}` : p.room,
         }));
+      addedCount = additions.length;
+      if (addedCount === 0) return prev;
       return {
         ...prev,
         skData: {
           ...prev.skData,
-          assignments: mapped,
+          assignments: [...prev.skData.assignments, ...additions],
         },
       };
     });
-    showSuccessToast('Lampiran SK Pembagian Tugas disinkronkan dari Penanggungjawab aktif.');
+    if (addedCount > 0) {
+      showSuccessToast(`${addedCount} pembina aktif baru ditambahkan ke Lampiran SK tanpa menimpa data lama.`);
+    } else {
+      showSuccessToast('Seluruh pembina aktif sudah ada di dalam Lampiran SK.');
+    }
   };
 
   // ========================
@@ -1046,6 +1132,7 @@ export const EkstrakurikulerView: React.FC = () => {
   // ========================
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const kopHtml = useMemo(() => buildOfficialKopHtml(origin, { compact: false }), [origin]);
+  const compactKopHtml = useMemo(() => buildOfficialKopHtml(origin, { compact: true }), [origin]);
 
   const handlePrintJadwal = () => {
     const sorted = [...workspace.schedules].sort(
@@ -1110,7 +1197,7 @@ export const EkstrakurikulerView: React.FC = () => {
         <td style="font-weight:700;">${escHtml(p.ekskulName)}</td>
         <td>${escHtml(p.subjectCategory)}</td>
         <td style="font-weight:700;">${escHtml(p.coordinatorName)}${
-          p.coordinatorNip ? `<br/><span style="font-size:10px;font-weight:400;">NIP. ${escHtml(p.coordinatorNip)}</span>` : ''
+          formatNip(p.coordinatorNip) !== '-' ? `<br/><span style="font-size:10px;font-weight:400;">NIP. ${escHtml(formatNip(p.coordinatorNip))}</span>` : ''
         }</td>
         <td>${escHtml(p.assistantNames || '-')}</td>
         <td style="text-align:center;">${escHtml(p.targetClasses)}</td>
@@ -1291,7 +1378,7 @@ export const EkstrakurikulerView: React.FC = () => {
         leftNip: headmasterNip,
         rightTitle: 'Pembina Ekstrakurikuler',
         rightName: pj?.coordinatorName || currentUser?.name || 'Pembina Ekstra',
-        rightNip: pj?.coordinatorNip || '',
+        rightNip: formatNip(pj?.coordinatorNip) !== '-' ? formatNip(pj?.coordinatorNip) : '',
         includeHeadmasterAssets: includeSignStamp,
         assets: schoolAssets,
         headmasterOnLeft: true,
@@ -1361,7 +1448,7 @@ export const EkstrakurikulerView: React.FC = () => {
       <tr>
         <td style="text-align:center;">${i + 1}</td>
         <td style="font-weight:700;">${escHtml(att.name)}</td>
-        <td>${escHtml(att.nip || '-')}</td>
+        <td>${escHtml(formatNip(att.nip))}</td>
         <td>${escHtml(att.roleOrElement)}</td>
         <td style="text-align:center;">${blanko ? 'H / I / S' : escHtml(att.status)}</td>
         <td style="height:28px;font-size:10.5px;">${
@@ -1415,8 +1502,8 @@ export const EkstrakurikulerView: React.FC = () => {
         .map(
           (item, idx) => `
           <tr>
-            <td style="width:24px;vertical-align:top;">${idx + 1}.</td>
-            <td style="text-align:justify;vertical-align:top;padding-bottom:4px;">${escHtml(item)}</td>
+            <td style="width:20px;vertical-align:top;padding-bottom:2px;">${idx + 1}.</td>
+            <td style="text-align:justify;vertical-align:top;padding-bottom:2px;">${escHtml(item)}</td>
           </tr>`
         )
         .join('');
@@ -1425,9 +1512,9 @@ export const EkstrakurikulerView: React.FC = () => {
       .map(
         (d) => `
       <tr>
-        <td style="width:105px;font-weight:700;vertical-align:top;padding-bottom:6px;">${escHtml(d.label)}</td>
-        <td style="width:14px;vertical-align:top;">:</td>
-        <td style="text-align:justify;vertical-align:top;padding-bottom:6px;">${escHtml(d.text)}</td>
+        <td style="width:98px;font-weight:700;vertical-align:top;padding-bottom:3px;">${escHtml(d.label)}</td>
+        <td style="width:12px;vertical-align:top;">:</td>
+        <td style="text-align:justify;vertical-align:top;padding-bottom:3px;">${escHtml(d.text)}</td>
       </tr>`
       )
       .join('');
@@ -1438,7 +1525,7 @@ export const EkstrakurikulerView: React.FC = () => {
       <tr>
         <td style="text-align:center;">${i + 1}</td>
         <td style="font-weight:700;">${escHtml(a.teacherName)}</td>
-        <td>${escHtml(a.nip || '-')}</td>
+        <td style="text-align:center;">${escHtml(formatNip(a.nip))}</td>
         <td>${escHtml(a.roleTitle)}</td>
         <td style="font-weight:700;">${escHtml(a.activityOrSubject)}</td>
         <td>${escHtml(a.scheduleNote)}</td>
@@ -1448,74 +1535,78 @@ export const EkstrakurikulerView: React.FC = () => {
       .join('');
 
     const page1 = `
-      <div class="doc-title" style="margin-top:6px;">SURAT KEPUTUSAN</div>
-      <div class="doc-title" style="font-size:12.5px;margin:0;">KEPALA MADRASAH IBTIDAIYAH ISLAMIYAH ROWOSARI</div>
-      <div class="doc-subtitle" style="margin-bottom:8px;">Nomor : ${escHtml(sk.skNumber)}</div>
-      <div style="text-align:center;font-weight:700;font-size:11.5px;margin-bottom:2px;">TENTANG</div>
-      <div style="text-align:center;font-weight:700;font-size:12px;text-transform:uppercase;margin:0 18px 12px 18px;">
-        ${escHtml(sk.skTitle)}
+      <div class="sk-page">
+        ${compactKopHtml}
+        <div class="doc-title" style="margin-top:4px;font-size:13px;">SURAT KEPUTUSAN</div>
+        <div class="doc-title" style="font-size:11.8px;margin:0;">KEPALA MADRASAH IBTIDAIYAH ISLAMIYAH ROWOSARI</div>
+        <div class="doc-subtitle" style="margin-bottom:4px;font-size:11px;">Nomor : ${escHtml(sk.skNumber)}</div>
+        <div style="text-align:center;font-weight:700;font-size:10.8px;margin-bottom:1px;">TENTANG</div>
+        <div style="text-align:center;font-weight:700;font-size:11.2px;text-transform:uppercase;margin:0 12px 6px 12px;">
+          ${escHtml(sk.skTitle)}
+        </div>
+        <div style="text-align:center;font-weight:700;font-size:10.8px;margin-bottom:6px;">
+          KEPALA MI ISLAMIYAH ROWOSARI
+        </div>
+
+        <table class="meta-table" style="font-size:10.6px;margin-bottom:4px;line-height:1.28;">
+          <tr>
+            <td style="width:98px;font-weight:700;">Menimbang</td>
+            <td style="width:12px;">:</td>
+            <td><table style="width:100%;border-collapse:collapse;">${renderClauseList(sk.menimbang)}</table></td>
+          </tr>
+          <tr>
+            <td style="font-weight:700;">Mengingat</td>
+            <td>:</td>
+            <td><table style="width:100%;border-collapse:collapse;">${renderClauseList(sk.mengingat)}</table></td>
+          </tr>
+          <tr>
+            <td style="font-weight:700;">Memperhatikan</td>
+            <td>:</td>
+            <td><table style="width:100%;border-collapse:collapse;">${renderClauseList(sk.memperhatikan)}</table></td>
+          </tr>
+        </table>
+
+        <div style="text-align:center;font-weight:700;letter-spacing:1px;margin:6px 0 4px 0;font-size:11px;">MEMUTUSKAN</div>
+        <table class="meta-table" style="font-size:10.6px;margin-bottom:2px;line-height:1.28;">
+          <tr>
+            <td style="width:98px;font-weight:700;">Menetapkan</td>
+            <td style="width:12px;">:</td>
+            <td style="font-weight:700;">KEPUTUSAN KEPALA MI ISLAMIYAH ROWOSARI TENTANG ${escHtml(sk.skTitle)}.</td>
+          </tr>
+          ${diktumRows}
+        </table>
+
+        ${buildSignatureBlockHtml({
+          city: `Ditetapkan di ${sk.city || 'Rowosari'}`,
+          dateLabel: `Pada tanggal ${sk.skDate}`,
+          rightTitle: 'Kepala MI Islamiyah Rowosari',
+          rightName: sk.headmasterName || headmasterName,
+          rightNip: sk.headmasterNip || headmasterNip,
+          includeHeadmasterAssets: includeSignStamp,
+          assets: schoolAssets,
+          compact: true,
+        })}
       </div>
-      <div style="text-align:center;font-weight:700;font-size:11.5px;margin-bottom:10px;">
-        KEPALA MI ISLAMIYAH ROWOSARI
-      </div>
-
-      <table class="meta-table" style="font-size:11.5px;">
-        <tr>
-          <td style="width:105px;font-weight:700;">Menimbang</td>
-          <td style="width:14px;">:</td>
-          <td><table style="width:100%;border-collapse:collapse;">${renderClauseList(sk.menimbang)}</table></td>
-        </tr>
-        <tr>
-          <td style="font-weight:700;">Mengingat</td>
-          <td>:</td>
-          <td><table style="width:100%;border-collapse:collapse;">${renderClauseList(sk.mengingat)}</table></td>
-        </tr>
-        <tr>
-          <td style="font-weight:700;">Memperhatikan</td>
-          <td>:</td>
-          <td><table style="width:100%;border-collapse:collapse;">${renderClauseList(sk.memperhatikan)}</table></td>
-        </tr>
-      </table>
-
-      <div style="text-align:center;font-weight:700;letter-spacing:1.2px;margin:10px 0 8px 0;">MEMUTUSKAN</div>
-      <table class="meta-table" style="font-size:11.5px;">
-        <tr>
-          <td style="width:105px;font-weight:700;">Menetapkan</td>
-          <td style="width:14px;">:</td>
-          <td style="font-weight:700;">KEPUTUSAN KEPALA MI ISLAMIYAH ROWOSARI TENTANG ${escHtml(sk.skTitle)}.</td>
-        </tr>
-        ${diktumRows}
-      </table>
-
-      ${buildSignatureBlockHtml({
-        city: `Ditetapkan di ${sk.city || 'Rowosari'}`,
-        dateLabel: `Pada tanggal ${sk.skDate}`,
-        rightTitle: 'Kepala MI Islamiyah Rowosari',
-        rightName: sk.headmasterName || headmasterName,
-        rightNip: sk.headmasterNip || headmasterNip,
-        includeHeadmasterAssets: includeSignStamp,
-        assets: schoolAssets,
-      })}
     `;
 
     const page2 = `
-      <div class="page-break">
-        ${kopHtml}
-        <table class="meta-table" style="font-size:11px;margin-bottom:6px;">
-          <tr><td style="width:145px;font-weight:700;">LAMPIRAN SK NOMOR</td><td style="width:10px;">:</td><td>${escHtml(sk.skNumber)}</td></tr>
+      <div class="sk-page page-break">
+        ${compactKopHtml}
+        <table class="meta-table" style="font-size:10.8px;margin-top:4px;margin-bottom:6px;">
+          <tr><td style="width:140px;font-weight:700;">LAMPIRAN SK NOMOR</td><td style="width:10px;">:</td><td>${escHtml(sk.skNumber)}</td></tr>
           <tr><td style="font-weight:700;">TANGGAL</td><td>:</td><td>${escHtml(sk.skDate)}</td></tr>
           <tr><td style="font-weight:700;">TENTANG</td><td>:</td><td style="font-weight:700;">${escHtml(sk.attachmentTitle)}</td></tr>
         </table>
-        <table class="data-table">
+        <table class="data-table sk-lampiran-table">
           <thead>
             <tr>
-              <th style="width:30px;">No</th>
+              <th style="width:28px;">No</th>
               <th>Nama Guru / Pembina</th>
-              <th style="width:118px;">NIP / NUPTK</th>
+              <th style="width:112px;">NIP / NUPTK</th>
               <th>Jabatan Tugas</th>
               <th>Kegiatan Ekstra / Bidang</th>
-              <th style="width:112px;">Jadwal &amp; Sasaran</th>
-              <th style="width:95px;">Keterangan</th>
+              <th style="width:108px;">Jadwal &amp; Sasaran</th>
+              <th style="width:92px;">Keterangan</th>
             </tr>
           </thead>
           <tbody>${assignRows}</tbody>
@@ -1528,11 +1619,18 @@ export const EkstrakurikulerView: React.FC = () => {
           rightNip: sk.headmasterNip || headmasterNip,
           includeHeadmasterAssets: includeSignStamp,
           assets: schoolAssets,
+          compact: true,
         })}
       </div>
     `;
 
-    printHtmlDocument(buildPrintDocumentShell('SK Pembagian Tugas Ekstrakurikuler', page1 + page2, kopHtml));
+    const skExtraCss = `
+      @page { size: A4 portrait; margin: 9mm 13mm; }
+      .sk-page { font-size: 10.6px; line-height: 1.3; page-break-inside: avoid; }
+      .sk-lampiran-table { font-size: 10.4px !important; }
+      .sk-lampiran-table th, .sk-lampiran-table td { padding: 4px 5px !important; }
+    `;
+    printHtmlDocument(buildPrintDocumentShell('SK Pembagian Tugas Ekstrakurikuler', page1 + page2, '', skExtraCss));
   };
 
   const handlePrintCurrentSubTab = () => {
@@ -1609,6 +1707,25 @@ export const EkstrakurikulerView: React.FC = () => {
             <span>{workspace.schedules.length} Slot Jadwal</span>
             <span aria-hidden="true">·</span>
             <span>{workspace.skData.assignments.length} Pembina dalam SK</span>
+            <span aria-hidden="true">·</span>
+            <span
+              className={`inline-flex items-center gap-1 font-bold ${
+                saveStatus === 'saving'
+                  ? 'text-slate-600'
+                  : saveStatus === 'local_only'
+                  ? 'text-amber-700'
+                  : 'text-emerald-700'
+              }`}
+            >
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {saveStatus === 'saving'
+                  ? 'Menyimpan...'
+                  : saveStatus === 'local_only'
+                  ? `Tersimpan Lokal (${formattedLastSaved})`
+                  : `Tersimpan (${formattedLastSaved})`}
+              </span>
+            </span>
           </p>
           {cloudNotice && (
             <p className="text-xs text-amber-700 mt-1.5 font-medium">{cloudNotice}</p>
@@ -1632,11 +1749,11 @@ export const EkstrakurikulerView: React.FC = () => {
 
           <button
             type="button"
-            onClick={handleResetDefaults}
-            className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={() => saveWorkspaceNow()}
+            className="px-3.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-            <span>Reset Templat</span>
+            <Save className="w-4 h-4 shrink-0" />
+            <span>Simpan Data</span>
           </button>
 
           <button
@@ -1689,14 +1806,24 @@ export const EkstrakurikulerView: React.FC = () => {
                 Atur hari, waktu, pembina, kelas sasaran, dan lokasi latihan setiap kegiatan ekstrakurikuler.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => openScheduleModal()}
-              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Tambah Jadwal</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
+              <button
+                type="button"
+                onClick={() => saveWorkspaceNow('Jadwal Pelajaran Ekstrakurikuler berhasil disimpan.')}
+                className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>Simpan Jadwal</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openScheduleModal()}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Tambah Jadwal</span>
+              </button>
+            </div>
           </div>
 
           <div className="flex flex-col sm:flex-row gap-2.5">
@@ -1815,11 +1942,19 @@ export const EkstrakurikulerView: React.FC = () => {
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={handleSyncPjToSk}
+                onClick={handleAppendMissingPjToSk}
                 className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <ScrollText className="w-3.5 h-3.5" />
-                <span>Sinkron ke Lampiran SK</span>
+                <span>Tambahkan ke Lampiran SK</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => saveWorkspaceNow('Data Penanggungjawab Ekstrakurikuler berhasil disimpan.')}
+                className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>Simpan</span>
               </button>
               <button
                 type="button"
@@ -1876,11 +2011,9 @@ export const EkstrakurikulerView: React.FC = () => {
                       </td>
                       <td className="py-2.5 px-3">
                         <div className="font-bold text-emerald-800">{item.coordinatorName}</div>
-                        {item.coordinatorNip && (
-                          <div className="text-[11px] text-slate-500 tabular-nums">
-                            NIP. {item.coordinatorNip}
-                          </div>
-                        )}
+                        <div className="text-[11px] text-slate-500 tabular-nums">
+                          NIP. {formatNip(item.coordinatorNip)}
+                        </div>
                       </td>
                       <td className="py-2.5 px-3 text-slate-700">{item.assistantNames || '—'}</td>
                       <td className="py-2.5 px-3 text-slate-700">
@@ -1956,6 +2089,14 @@ export const EkstrakurikulerView: React.FC = () => {
               >
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
                 <span>Hadir Semua</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => saveWorkspaceNow('Daftar Hadir Guru Ekstrakurikuler berhasil disimpan.')}
+                className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>Simpan Presensi</span>
               </button>
               <button
                 type="button"
@@ -2177,6 +2318,16 @@ export const EkstrakurikulerView: React.FC = () => {
               </button>
               <button
                 type="button"
+                onClick={() =>
+                  saveWorkspaceNow(`Daftar Hadir Siswa ${studentAttEkskul || 'Ekstrakurikuler'} berhasil disimpan.`)
+                }
+                className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>Simpan Absen Siswa</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => handlePrintStudentAttendance(true)}
                 className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
@@ -2238,8 +2389,46 @@ export const EkstrakurikulerView: React.FC = () => {
               <tbody className="divide-y divide-slate-100">
                 {enrolledStudents.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-10 text-center text-slate-500 font-medium">
-                      Belum ada anggota siswa terdaftar pada ekstrakurikuler ini. Klik <strong>Kelola Peserta</strong> untuk memilih siswa.
+                    <td colSpan={6} className="py-8 px-4 text-center text-slate-600">
+                      <div className="max-w-2xl mx-auto space-y-3">
+                        <p className="font-semibold text-slate-800">
+                          Belum ada peserta terdaftar pada ekstrakurikuler{' '}
+                          <span className="text-emerald-700 font-bold">{studentAttEkskul}</span>.
+                        </p>
+                        <p className="text-xs text-slate-500">
+                          Tambahkan peserta langsung dari {accessibleStudents.length} siswa aktif berdasarkan rombel/kelas atau pilih secara manual:
+                        </p>
+                        <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => handleAddClassToRoster('ALL')}
+                            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                          >
+                            + Semua Siswa ({accessibleStudents.length})
+                          </button>
+                          {accessibleClasses.map((cls) => {
+                            const count = accessibleStudents.filter((s) => s.className === cls.name).length;
+                            if (count === 0) return null;
+                            return (
+                              <button
+                                key={cls.id}
+                                type="button"
+                                onClick={() => handleAddClassToRoster(cls.name)}
+                                className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-emerald-50 hover:border-emerald-200 text-slate-700 hover:text-emerald-800 text-xs font-bold cursor-pointer tabular-nums"
+                              >
+                                + {cls.name} ({count})
+                              </button>
+                            );
+                          })}
+                          <button
+                            type="button"
+                            onClick={() => setIsRosterModalOpen(true)}
+                            className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                          >
+                            Pilih Manual
+                          </button>
+                        </div>
+                      </div>
                     </td>
                   </tr>
                 ) : (
@@ -2322,14 +2511,24 @@ export const EkstrakurikulerView: React.FC = () => {
                 Dokumentasikan agenda, jalannya musyawarah, serta keputusan rapat pembentukan ekstrakurikuler.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={handlePrintNotulen}
-              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
-            >
-              <Printer className="w-4 h-4" />
-              <span>Cetak Notulen Resmi</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
+              <button
+                type="button"
+                onClick={() => saveWorkspaceNow('Notulen Rapat Pembentukan Ekstrakurikuler berhasil disimpan.')}
+                className="px-3.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Save className="w-4 h-4" />
+                <span>Simpan Notulen</span>
+              </button>
+              <button
+                type="button"
+                onClick={handlePrintNotulen}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Printer className="w-4 h-4" />
+                <span>Cetak Notulen Resmi</span>
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
@@ -2625,6 +2824,14 @@ export const EkstrakurikulerView: React.FC = () => {
               </button>
               <button
                 type="button"
+                onClick={() => saveWorkspaceNow('Daftar Hadir Rapat Pembentukan berhasil disimpan.')}
+                className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>Simpan Daftar Hadir</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => handlePrintMeetingAttendance(true)}
                 className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
@@ -2706,7 +2913,7 @@ export const EkstrakurikulerView: React.FC = () => {
                         {idx + 1}
                       </td>
                       <td className="py-2 px-3 font-bold text-slate-900">{att.name}</td>
-                      <td className="py-2 px-3 tabular-nums text-slate-600">{att.nip || '—'}</td>
+                      <td className="py-2 px-3 tabular-nums text-slate-600">{formatNip(att.nip)}</td>
                       <td className="py-2 px-3">
                         <input
                           type="text"
@@ -2805,10 +3012,18 @@ export const EkstrakurikulerView: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={handleSyncPjToSk}
+                onClick={handleAppendMissingPjToSk}
                 className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
               >
-                Sinkron dari Penanggungjawab
+                Lengkapi dari Penanggungjawab
+              </button>
+              <button
+                type="button"
+                onClick={() => saveWorkspaceNow('SK Pembagian Tugas & Lampiran berhasil disimpan.')}
+                className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>Simpan SK</span>
               </button>
               <button
                 type="button"
@@ -2816,13 +3031,13 @@ export const EkstrakurikulerView: React.FC = () => {
                 className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Printer className="w-4 h-4" />
-                <span>Cetak SK &amp; Lampiran</span>
+                <span>Cetak SK &amp; Lampiran (2 Hal)</span>
               </button>
             </div>
           </div>
 
           {showSkPreview ? (
-            <div className="border border-slate-300 rounded-xl p-6 sm:p-8 bg-white max-w-4xl mx-auto font-serif text-slate-950 text-[13px] leading-relaxed space-y-4">
+            <div className="border border-slate-300 rounded-xl p-6 sm:p-8 bg-white max-w-4xl mx-auto font-serif text-slate-950 text-[12.5px] leading-relaxed space-y-4">
               <div className="text-center font-bold">
                 <div className="text-sm uppercase">SURAT KEPUTUSAN KEPALA MI ISLAMIYAH ROWOSARI</div>
                 <div className="text-xs">Nomor : {workspace.skData.skNumber}</div>
@@ -2857,22 +3072,45 @@ export const EkstrakurikulerView: React.FC = () => {
               </div>
               <div className="text-center font-bold tracking-widest text-xs pt-2">MEMUTUSKAN</div>
               <div className="space-y-1.5 text-xs">
+                <div className="grid grid-cols-[100px_1fr] gap-2">
+                  <span className="font-bold">Menetapkan :</span>
+                  <span className="font-bold">
+                    KEPUTUSAN KEPALA MI ISLAMIYAH ROWOSARI TENTANG {workspace.skData.skTitle}.
+                  </span>
+                </div>
                 {workspace.skData.diktum.map((d, i) => (
-                  <div key={i} className="grid grid-cols-[90px_1fr] gap-2">
+                  <div key={i} className="grid grid-cols-[100px_1fr] gap-2">
                     <span className="font-bold">{d.label} :</span>
                     <span>{d.text}</span>
                   </div>
                 ))}
               </div>
+              <div className="flex justify-end pt-3 text-xs">
+                <div className="w-64 text-center space-y-1">
+                  <div>Ditetapkan di {workspace.skData.city || 'Rowosari'}</div>
+                  <div>Pada tanggal {workspace.skData.skDate}</div>
+                  <div className="font-bold">Kepala MI Islamiyah Rowosari</div>
+                  <div className="h-12" />
+                  <div className="font-bold underline">
+                    {workspace.skData.headmasterName || headmasterName}
+                  </div>
+                  {formatNip(workspace.skData.headmasterNip || headmasterNip) !== '-' && (
+                    <div className="tabular-nums">
+                      NIP. {formatNip(workspace.skData.headmasterNip || headmasterNip)}
+                    </div>
+                  )}
+                </div>
+              </div>
               <div className="pt-4 border-t border-slate-200">
                 <div className="font-bold text-xs mb-2">
-                  Lampiran SK ({workspace.skData.assignments.length} Pembina / Penanggungjawab):
+                  Halaman 2 — Lampiran SK ({workspace.skData.assignments.length} Pembina / Penanggungjawab):
                 </div>
                 <table className="w-full border-collapse border border-slate-400 text-[11px]">
                   <thead>
                     <tr className="bg-slate-100">
                       <th className="border border-slate-400 p-1.5 text-center w-8">No</th>
                       <th className="border border-slate-400 p-1.5 text-left">Nama Guru</th>
+                      <th className="border border-slate-400 p-1.5 text-center">NIP</th>
                       <th className="border border-slate-400 p-1.5 text-left">Jabatan</th>
                       <th className="border border-slate-400 p-1.5 text-left">Kegiatan Ekstra</th>
                       <th className="border border-slate-400 p-1.5 text-left">Jadwal</th>
@@ -2881,8 +3119,9 @@ export const EkstrakurikulerView: React.FC = () => {
                   <tbody>
                     {workspace.skData.assignments.map((a, idx) => (
                       <tr key={a.id}>
-                        <td className="border border-slate-400 p-1.5 text-center">{idx + 1}</td>
+                        <td className="border border-slate-400 p-1.5 text-center tabular-nums">{idx + 1}</td>
                         <td className="border border-slate-400 p-1.5 font-bold">{a.teacherName}</td>
+                        <td className="border border-slate-400 p-1.5 text-center tabular-nums">{formatNip(a.nip)}</td>
                         <td className="border border-slate-400 p-1.5">{a.roleTitle}</td>
                         <td className="border border-slate-400 p-1.5">{a.activityOrSubject}</td>
                         <td className="border border-slate-400 p-1.5">{a.scheduleNote}</td>
@@ -3132,7 +3371,7 @@ export const EkstrakurikulerView: React.FC = () => {
                             {idx + 1}
                           </td>
                           <td className="py-2 px-3 font-bold text-slate-900">{a.teacherName}</td>
-                          <td className="py-2 px-3 tabular-nums text-slate-600">{a.nip || '—'}</td>
+                          <td className="py-2 px-3 tabular-nums text-slate-600">{formatNip(a.nip)}</td>
                           <td className="py-2 px-3 text-slate-700">{a.roleTitle}</td>
                           <td className="py-2 px-3 font-semibold text-emerald-800">
                             {a.activityOrSubject}
@@ -3567,13 +3806,43 @@ export const EkstrakurikulerView: React.FC = () => {
               )}
             </div>
 
-            <div className="flex justify-end shrink-0">
+            <div className="flex items-center justify-between gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => setIsRosterModalOpen(false)}
-                className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                disabled={enrolledStudents.length === 0}
+                onClick={async () => {
+                  const ok = await showConfirmDialog(
+                    `Kosongkan Peserta ${studentAttEkskul}?`,
+                    `Seluruh ${enrolledStudents.length} siswa akan dikeluarkan dari daftar peserta ${studentAttEkskul}. Data master 153 siswa tetap aman.`,
+                    'Ya, Kosongkan',
+                    'Batal'
+                  );
+                  if (!ok) return;
+                  updateWorkspace((prev) => ({
+                    ...prev,
+                    rosters: {
+                      ...prev.rosters,
+                      [studentAttEkskul]: [],
+                    },
+                  }));
+                  showSuccessToast(`Daftar peserta ${studentAttEkskul} dikosongkan.`);
+                }}
+                className="px-3 py-2 rounded-xl border border-rose-200 text-rose-700 hover:bg-rose-50 disabled:opacity-40 text-xs font-bold cursor-pointer"
               >
-                Selesai
+                Kosongkan Daftar
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setIsRosterModalOpen(false);
+                  await saveWorkspaceNow(
+                    `Daftar peserta ${studentAttEkskul} (${enrolledStudents.length} siswa) tersimpan.`
+                  );
+                }}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>Simpan Peserta ({enrolledStudents.length})</span>
               </button>
             </div>
           </div>

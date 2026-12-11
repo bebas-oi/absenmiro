@@ -32,6 +32,7 @@ import {
 import {
   batchSaveCloudTeacherAttendance,
   deleteCloudTeacherAttendance,
+  isFirestoreQuotaError,
   saveCloudSchoolAssets,
   saveCloudTeacherAttendance,
   saveCloudTeacherHolidays,
@@ -400,6 +401,7 @@ export const TeacherAttendanceTab: React.FC = () => {
 
   const [records, setRecords] = useState<TeacherAttendanceRecord[]>(() => loadLocalRecords());
   const [cloudSynced, setCloudSynced] = useState(false);
+  const [quotaNotice, setQuotaNotice] = useState<string | null>(null);
   const [sharedAssets, setSharedAssets] = useState<SharedSchoolAssets | null>(null);
   const [isSavingBatch, setIsSavingBatch] = useState(false);
 
@@ -544,25 +546,57 @@ export const TeacherAttendanceTab: React.FC = () => {
     setDraggingAsset({ mode, target });
   };
 
-  // Subscribe to Firestore teacher_attendance, shared assets, & custom holiday notes
+  // Subscribe to Firestore teacher_attendance, shared assets, & custom holiday notes (read-only merge, never wipe local cache)
   useEffect(() => {
+    const handleSubError = (err: Error) => {
+      setCloudSynced(false);
+      if (isFirestoreQuotaError(err)) {
+        setQuotaNotice(
+          'Kuota baca/tulis Firestore harian tercapai. Data absensi guru terakhir dari cache lokal tetap ditampilkan dan tidak terhapus.'
+        );
+      }
+    };
+
     const unsubAtt = subscribeCloudTeacherAttendance(
       (cloudItems) => {
-        setRecords(cloudItems);
-        saveLocalRecords(cloudItems);
         setCloudSynced(true);
+        setQuotaNotice(null);
+        if (!Array.isArray(cloudItems) || cloudItems.length === 0) {
+          return;
+        }
+        setRecords((prev) => {
+          const map = new Map<string, TeacherAttendanceRecord>();
+          prev.forEach((r) => {
+            if (r?.id) map.set(r.id, r);
+          });
+          cloudItems.forEach((r) => {
+            if (!r?.id) return;
+            const existing = map.get(r.id);
+            if (!existing || (r.updatedAt || 0) >= (existing.updatedAt || 0)) {
+              map.set(r.id, r);
+            }
+          });
+          const merged = Array.from(map.values()).sort((a, b) => {
+            if (a.date !== b.date) return b.date.localeCompare(a.date);
+            return (a.teacherName || '').localeCompare(b.teacherName || '', 'id', {
+              sensitivity: 'base',
+            });
+          });
+          saveLocalRecords(merged);
+          return merged;
+        });
       },
-      () => {
-        setCloudSynced(false);
-      }
+      handleSubError
     );
     const unsubAssets = subscribeCloudSchoolAssets((assets) => {
       if (assets) setSharedAssets(assets);
-    });
+    }, handleSubError);
     const unsubHolidays = subscribeCloudTeacherHolidays((entries) => {
-      setCustomHolidays(entries);
-      saveLocalHolidays(entries);
-    });
+      if (Array.isArray(entries) && entries.length > 0) {
+        setCustomHolidays(entries);
+        saveLocalHolidays(entries);
+      }
+    }, handleSubError);
     return () => {
       unsubAtt();
       unsubAssets();
@@ -2301,8 +2335,8 @@ export const TeacherAttendanceTab: React.FC = () => {
             </div>
 
             <span className="inline-flex items-center gap-1 text-xs font-bold text-slate-500 ml-1">
-              <Cloud className={`w-3.5 h-3.5 ${cloudSynced ? 'text-emerald-600' : 'text-slate-400'}`} />
-              <span>{cloudSynced ? 'Cloud Sync' : 'Lokal'}</span>
+              <Cloud className={`w-3.5 h-3.5 ${cloudSynced ? 'text-emerald-600' : 'text-amber-500'}`} />
+              <span>{cloudSynced ? 'Cloud Sync' : 'Cache Lokal'}</span>
             </span>
           </div>
 
@@ -2387,6 +2421,22 @@ export const TeacherAttendanceTab: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {quotaNotice && (
+          <div
+            role="alert"
+            className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900 flex items-center justify-between gap-3"
+          >
+            <span>{quotaNotice}</span>
+            <button
+              type="button"
+              onClick={() => setQuotaNotice(null)}
+              className="text-amber-800 hover:text-amber-950 font-bold shrink-0 cursor-pointer"
+            >
+              Tutup
+            </button>
+          </div>
+        )}
 
         {/* Date / Period & Teacher Filter Inputs */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-slate-100">

@@ -249,6 +249,7 @@ export function subscribeCloudClasses(
   return onSnapshot(
     colRef,
     (snapshot) => {
+      if (snapshot.metadata.fromCache && snapshot.empty) return;
       const items: ClassRoom[] = [];
       snapshot.forEach((d) => {
         items.push({ id: d.id, ...(d.data() as Omit<ClassRoom, 'id'>) });
@@ -256,7 +257,7 @@ export function subscribeCloudClasses(
       callback(items);
     },
     (err) => {
-      console.warn('[Firestore] Classes subscription error:', err);
+      console.warn('[Firestore] Classes subscription notice:', err);
       onError?.(err);
     }
   );
@@ -291,6 +292,7 @@ export function subscribeCloudTeachers(
   return onSnapshot(
     colRef,
     (snapshot) => {
+      if (snapshot.metadata.fromCache && snapshot.empty) return;
       const items: Teacher[] = [];
       snapshot.forEach((d) => {
         items.push({ id: d.id, ...(d.data() as Omit<Teacher, 'id'>) });
@@ -298,7 +300,7 @@ export function subscribeCloudTeachers(
       callback(items);
     },
     (err) => {
-      console.warn('[Firestore] Teachers subscription error:', err);
+      console.warn('[Firestore] Teachers subscription notice:', err);
       onError?.(err);
     }
   );
@@ -333,6 +335,7 @@ export function subscribeCloudUsers(
   return onSnapshot(
     colRef,
     (snapshot) => {
+      if (snapshot.metadata.fromCache && snapshot.empty) return;
       const items: UserAccount[] = [];
       snapshot.forEach((d) => {
         items.push({ id: d.id, ...(d.data() as Omit<UserAccount, 'id'>) });
@@ -340,7 +343,7 @@ export function subscribeCloudUsers(
       callback(items);
     },
     (err) => {
-      console.warn('[Firestore] Users subscription error:', err);
+      console.warn('[Firestore] Users subscription notice:', err);
       onError?.(err);
     }
   );
@@ -375,6 +378,7 @@ export function subscribeCloudStudents(
   return onSnapshot(
     colRef,
     (snapshot) => {
+      if (snapshot.metadata.fromCache && snapshot.empty) return;
       const items: Student[] = [];
       snapshot.forEach((d) => {
         items.push({ id: d.id, ...(d.data() as Omit<Student, 'id'>) });
@@ -382,7 +386,7 @@ export function subscribeCloudStudents(
       callback(items);
     },
     (err) => {
-      console.warn('[Firestore] Students subscription error:', err);
+      console.warn('[Firestore] Students subscription notice:', err);
       onError?.(err);
     }
   );
@@ -430,6 +434,7 @@ export function subscribeCloudAttendance(
   return onSnapshot(
     q,
     (snapshot) => {
+      if (snapshot.metadata.fromCache && snapshot.empty) return;
       const items: AttendanceRecord[] = [];
       snapshot.forEach((d) => {
         items.push({ id: d.id, ...(d.data() as Omit<AttendanceRecord, 'id'>) });
@@ -437,7 +442,7 @@ export function subscribeCloudAttendance(
       callback(items);
     },
     (err) => {
-      console.warn('[Firestore] Attendance subscription error:', err);
+      console.warn('[Firestore] Attendance subscription notice:', err);
       onError?.(err);
     }
   );
@@ -472,6 +477,7 @@ export function subscribeCloudExamSchedules(
   return onSnapshot(
     colRef,
     (snapshot) => {
+      if (snapshot.metadata.fromCache && snapshot.empty) return;
       const items: ExamScheduleItem[] = [];
       snapshot.forEach((d) => {
         items.push({ id: d.id, ...(d.data() as Omit<ExamScheduleItem, 'id'>) });
@@ -479,7 +485,7 @@ export function subscribeCloudExamSchedules(
       callback(items);
     },
     (err) => {
-      console.warn('[Firestore] Exam schedules subscription error:', err);
+      console.warn('[Firestore] Exam schedules subscription notice:', err);
       onError?.(err);
     }
   );
@@ -567,6 +573,7 @@ export function subscribeCloudExamConfigs(
   return onSnapshot(
     query(collection(db, EXAM_CONFIGS_COLLECTION), limit(20)),
     (snap) => {
+      if (snap.metadata.fromCache && snap.empty) return;
       const result: Partial<Record<ExamType, ExamMetaConfig>> = {};
       snap.forEach((d) => {
         const data = d.data() as ExamMetaConfig;
@@ -590,6 +597,7 @@ export function subscribeCloudExamInstruments(
   return onSnapshot(
     query(collection(db, EXAM_INSTRUMENTS_COLLECTION), limit(20)),
     (snap) => {
+      if (snap.metadata.fromCache && snap.empty) return;
       const result: Partial<Record<ExamType, ExamInstrumentConfig>> = {};
       snap.forEach((d) => {
         const data = d.data() as ExamInstrumentConfig;
@@ -621,6 +629,41 @@ export async function saveCloudExamInstrument(
 // ==========================================
 // GRADE KATROL (KATROL NILAI)
 // ==========================================
+function normalizeGradeKatrolSheet(
+  docId: string,
+  raw: Record<string, unknown>
+): GradeKatrolSheet {
+  return {
+    ...(raw as unknown as GradeKatrolSheet),
+    id: typeof raw.id === 'string' && raw.id ? raw.id : docId,
+    className: typeof raw.className === 'string' ? raw.className : '',
+    subject: typeof raw.subject === 'string' ? raw.subject : '',
+    assessmentType:
+      typeof raw.assessmentType === 'string' && raw.assessmentType
+        ? raw.assessmentType
+        : 'Nilai SAS',
+    topicLabel: typeof raw.topicLabel === 'string' ? raw.topicLabel : '',
+    semester: typeof raw.semester === 'string' && raw.semester ? raw.semester : 'Ganjil',
+    academicYear:
+      typeof raw.academicYear === 'string' && raw.academicYear ? raw.academicYear : '2026/2027',
+    kkm: typeof raw.kkm === 'number' && !Number.isNaN(raw.kkm) ? raw.kkm : 75,
+    method: (raw.method as GradeKatrolSheet['method']) || 'linear',
+    targetMin: typeof raw.targetMin === 'number' ? raw.targetMin : 75,
+    targetMax: typeof raw.targetMax === 'number' ? raw.targetMax : 96,
+    addPoints: typeof raw.addPoints === 'number' ? raw.addPoints : 0,
+    boostPercent: typeof raw.boostPercent === 'number' ? raw.boostPercent : 0,
+    roundDigits:
+      raw.roundDigits === 1 || raw.roundDigits === 2 ? raw.roundDigits : 0,
+    neverLowerThanRaw:
+      typeof raw.neverLowerThanRaw === 'boolean' ? raw.neverLowerThanRaw : true,
+    teacherName: typeof raw.teacherName === 'string' ? raw.teacherName : '-',
+    teacherNip: typeof raw.teacherNip === 'string' ? raw.teacherNip : '',
+    printDate: typeof raw.printDate === 'string' ? raw.printDate : '',
+    entries: Array.isArray(raw.entries) ? raw.entries : [],
+    updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : 0,
+  };
+}
+
 export function subscribeCloudGradeKatrol(
   callback: (sheets: GradeKatrolSheet[]) => void,
   onError?: (err: Error) => void
@@ -629,9 +672,11 @@ export function subscribeCloudGradeKatrol(
   return onSnapshot(
     colRef,
     (snapshot) => {
+      if (snapshot.metadata.fromCache && snapshot.empty) return;
       const items: GradeKatrolSheet[] = [];
       snapshot.forEach((d) => {
-        items.push({ id: d.id, ...(d.data() as Omit<GradeKatrolSheet, 'id'>) });
+        const raw = (d.data() || {}) as Record<string, unknown>;
+        items.push(normalizeGradeKatrolSheet(d.id, raw));
       });
       items.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
       callback(items);
@@ -639,32 +684,39 @@ export function subscribeCloudGradeKatrol(
     (err) => {
       if (isFirestoreQuotaError(err)) {
         console.warn('[Firestore] GradeKatrol subscription quota notice:', err.message);
-        onError?.(err);
-        return;
+      } else {
+        console.warn('[Firestore] GradeKatrol subscription notice:', err.message);
       }
-      try {
-        handleFirestoreError(err, OperationType.GET, GRADE_KATROL_COLLECTION);
-      } catch (wrapped) {
-        onError?.(wrapped instanceof Error ? wrapped : err);
-      }
+      onError?.(err);
     }
   );
 }
 
 export async function saveCloudGradeKatrol(sheet: GradeKatrolSheet): Promise<void> {
-  const path = `${GRADE_KATROL_COLLECTION}/${sheet.id}`;
+  const safeId = sanitizeFirestoreDocId(sheet.id, `katrol_${Date.now()}`);
+  const path = `${GRADE_KATROL_COLLECTION}/${safeId}`;
+  const normalized: GradeKatrolSheet = {
+    ...sheet,
+    id: safeId,
+    className: String(sheet.className || ''),
+    subject: String(sheet.subject || ''),
+    kkm: typeof sheet.kkm === 'number' && !Number.isNaN(sheet.kkm) ? sheet.kkm : 75,
+    entries: Array.isArray(sheet.entries) ? sheet.entries : [],
+    updatedAt: sheet.updatedAt || Date.now(),
+  };
   try {
-    const docRef = doc(db, GRADE_KATROL_COLLECTION, sheet.id);
-    await setDoc(docRef, stripUndefined(sheet));
+    const docRef = doc(db, GRADE_KATROL_COLLECTION, safeId);
+    await setDoc(docRef, stripUndefined(normalized));
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
 
 export async function deleteCloudGradeKatrol(id: string): Promise<void> {
-  const path = `${GRADE_KATROL_COLLECTION}/${id}`;
+  const safeId = sanitizeFirestoreDocId(id, 'katrol');
+  const path = `${GRADE_KATROL_COLLECTION}/${safeId}`;
   try {
-    const docRef = doc(db, GRADE_KATROL_COLLECTION, id);
+    const docRef = doc(db, GRADE_KATROL_COLLECTION, safeId);
     await deleteDoc(docRef);
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
@@ -686,6 +738,7 @@ export function subscribeCloudBerkas(
   return onSnapshot(
     q,
     (snapshot) => {
+      if (snapshot.metadata.fromCache && snapshot.empty) return;
       const items: MadrasahBerkas[] = [];
       snapshot.forEach((d) => {
         items.push({ ...(d.data() as MadrasahBerkas), id: d.id });
@@ -869,6 +922,7 @@ export function subscribeCloudBerkasFolders(
   return onSnapshot(
     q,
     (snapshot) => {
+      if (snapshot.metadata.fromCache && snapshot.empty) return;
       const items: BerkasFolder[] = [];
       snapshot.forEach((d) => {
         items.push({ ...(d.data() as BerkasFolder), id: d.id });
@@ -927,6 +981,7 @@ export function subscribeCloudTahfidzRecords(
   return onSnapshot(
     q,
     (snapshot) => {
+      if (snapshot.metadata.fromCache && snapshot.empty) return;
       const items: TahfidzStudentRecord[] = [];
       snapshot.forEach((d) => {
         items.push({ ...(d.data() as TahfidzStudentRecord), id: d.id });
@@ -986,6 +1041,7 @@ export function subscribeCloudTahfidzConfig(
   return onSnapshot(
     docRef,
     (snap) => {
+      if (snap.metadata.fromCache && !snap.exists()) return;
       if (snap.exists()) {
         callback({ ...(snap.data() as TahfidzConfig), id: snap.id });
       } else {
@@ -1023,6 +1079,7 @@ export function subscribeCloudSchoolAssets(
   return onSnapshot(
     docRef,
     (snap) => {
+      if (snap.metadata.fromCache && !snap.exists()) return;
       if (snap.exists()) {
         callback({ ...(snap.data() as SharedSchoolAssets), id: snap.id });
       } else {
@@ -1264,6 +1321,7 @@ export function subscribeCloudAchievements(
   return onSnapshot(
     q,
     (snap) => {
+      if (snap.metadata.fromCache && snap.empty) return;
       const items: SchoolAchievement[] = [];
       snap.forEach((d) => items.push({ ...(d.data() as SchoolAchievement), id: d.id }));
       callback(items);
@@ -1326,6 +1384,7 @@ export function subscribeCloudEdmDocuments(
   return onSnapshot(
     q,
     (snap) => {
+      if (snap.metadata.fromCache && snap.empty) return;
       const map: Record<string, EdmDocument> = {};
       snap.forEach((d) => {
         const data = { ...(d.data() as EdmDocument), id: d.id };
@@ -1366,6 +1425,7 @@ export function subscribeCloudPkkmDocuments(
   return onSnapshot(
     q,
     (snap) => {
+      if (snap.metadata.fromCache && snap.empty) return;
       const map: Record<string, PkkmDocument> = {};
       snap.forEach((d) => {
         const data = { ...(d.data() as PkkmDocument), id: d.id };
@@ -1409,6 +1469,7 @@ export function subscribeCloudRombelSchedules(
   return onSnapshot(
     q,
     (snap) => {
+      if (snap.metadata.fromCache && snap.empty) return;
       const items: RombelScheduleRecord[] = [];
       snap.forEach((d) => items.push({ ...(d.data() as RombelScheduleRecord), id: d.id }));
       callback(items);
@@ -1529,6 +1590,7 @@ export function subscribeCloudRombelItems(
   return onSnapshot(
     q,
     (snap) => {
+      if (snap.metadata.fromCache && snap.empty) return;
       const items: RombelWorkspaceItem[] = [];
       snap.forEach((d) => items.push({ ...(d.data() as RombelWorkspaceItem), id: d.id }));
       items.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
@@ -1629,6 +1691,7 @@ export function subscribeCloudRombelBoard(
   return onSnapshot(
     docRef,
     (snap) => {
+      if (snap.metadata.fromCache && !snap.exists()) return;
       if (snap.exists()) {
         callback({ ...(snap.data() as RombelBoardRecord), id: snap.id });
       } else {
@@ -1706,6 +1769,7 @@ export function subscribeCloudTeacherAttendance(
   return onSnapshot(
     q,
     (snap) => {
+      if (snap.metadata.fromCache && snap.empty) return;
       const items: TeacherAttendanceRecord[] = [];
       snap.forEach((d) => items.push({ ...(d.data() as TeacherAttendanceRecord), id: d.id }));
       items.sort((a, b) => {
@@ -1773,6 +1837,7 @@ export function subscribeCloudTeacherHolidays(
   return onSnapshot(
     docRef,
     (snap) => {
+      if (snap.metadata.fromCache && !snap.exists()) return;
       if (snap.exists()) {
         const data = snap.data() as { entries?: TeacherHolidayEntry[] };
         callback(Array.isArray(data.entries) ? data.entries : []);
@@ -1826,6 +1891,7 @@ export function subscribeCloudEkstrakurikuler(
   return onSnapshot(
     docRef,
     (snap) => {
+      if (snap.metadata.fromCache && !snap.exists()) return;
       if (snap.exists()) {
         callback({ ...(snap.data() as EkstrakurikulerWorkspace), id: snap.id });
       } else {
@@ -1839,9 +1905,9 @@ export function subscribeCloudEkstrakurikuler(
   );
 }
 
-export async function saveCloudEkstrakurikuler(
+export async function saveCloudEkstrakurikulerWithStatus(
   workspace: EkstrakurikulerWorkspace
-): Promise<boolean> {
+): Promise<{ ok: boolean; quotaExceeded: boolean }> {
   const safeId = getEkstraWorkspaceDocId(workspace.academicYear);
   const payload: EkstrakurikulerWorkspace = stripUndefined({
     id: safeId,
@@ -1859,11 +1925,19 @@ export async function saveCloudEkstrakurikuler(
   });
   try {
     await setDoc(doc(db, EKSTRA_WORKSPACES_COLLECTION, safeId), payload);
-    return true;
+    return { ok: true, quotaExceeded: false };
   } catch (err) {
+    const quotaExceeded = isFirestoreQuotaError(err);
     console.warn('[Firestore] Ekstrakurikuler save deferred to local storage:', err);
-    return false;
+    return { ok: false, quotaExceeded };
   }
+}
+
+export async function saveCloudEkstrakurikuler(
+  workspace: EkstrakurikulerWorkspace
+): Promise<boolean> {
+  const res = await saveCloudEkstrakurikulerWithStatus(workspace);
+  return res.ok;
 }
 
 // ==========================================

@@ -1,4 +1,5 @@
 import React, { Suspense, lazy } from 'react';
+import { AlertTriangle, RefreshCw, X } from 'lucide-react';
 import { AppProvider, useApp } from './context/AppContext';
 import { LandingPage } from './components/LandingPage';
 import { AdminLoginModal } from './components/AdminLoginModal';
@@ -80,7 +81,16 @@ const ViewLoadingFallback: React.FC = () => (
 );
 
 const MainLayout: React.FC = () => {
-  const { viewMode, isAdminLoggedIn, isGuru, activeTab } = useApp();
+  const {
+    viewMode,
+    isAdminLoggedIn,
+    isGuru,
+    activeTab,
+    firestoreQuotaError,
+    dismissFirestoreQuotaError,
+    retryFirestoreSync,
+    isSyncing,
+  } = useApp();
 
   // If user is in Landing mode OR not authenticated, show Landing Page
   if (viewMode === 'landing' || !isAdminLoggedIn) {
@@ -97,6 +107,39 @@ const MainLayout: React.FC = () => {
     <div className="h-screen h-[100dvh] w-full bg-slate-100 flex flex-col overflow-hidden font-['Plus_Jakarta_Sans',sans-serif]">
       {/* Top Minimalist Header */}
       <Header />
+
+      {firestoreQuotaError && (
+        <div
+          role="alert"
+          className="bg-amber-50 border-b border-amber-200 px-4 sm:px-6 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-amber-950 shrink-0"
+        >
+          <div className="flex items-start sm:items-center gap-2.5 text-xs font-semibold min-w-0">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5 sm:mt-0" />
+            <span>
+              <strong>Kuota Firestore Habis:</strong> {firestoreQuotaError}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
+            <button
+              type="button"
+              onClick={() => retryFirestoreSync()}
+              disabled={isSyncing}
+              className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+              <span>Coba Lagi</span>
+            </button>
+            <button
+              type="button"
+              onClick={dismissFirestoreQuotaError}
+              className="p-1 rounded-lg text-amber-700 hover:bg-amber-200/60 cursor-pointer"
+              aria-label="Tutup peringatan"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main Full-Width Flex Area: Sidebar + Active View */}
       <div className="flex-1 flex w-full overflow-hidden min-h-0">
