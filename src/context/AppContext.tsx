@@ -904,7 +904,7 @@ const normalizeSchoolName = (name?: string): string => {
         } else {
           // Firestore Subscriptions
           const unsubStudents = subscribeCloudStudents((cloudStudents) => {
-            if (cloudStudents && cloudStudents.length > 0) setStudents(cloudStudents);
+            if (cloudStudents) setStudents(cloudStudents);
             setIsCloudConnected(true);
           }, () => setIsCloudConnected(false));
           unsubs.push(unsubStudents);
