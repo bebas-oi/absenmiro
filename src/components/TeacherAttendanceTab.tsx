@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
   Calendar,
@@ -7,6 +7,7 @@ import {
   Download,
   Edit2,
   Info,
+  Loader2,
   Move,
   PenTool,
   Plus,
@@ -32,6 +33,7 @@ import {
 import {
   batchSaveCloudTeacherAttendance,
   deleteCloudTeacherAttendance,
+  fetchCloudTeacherAttendanceByRange,
   isFirestoreQuotaError,
   saveCloudSchoolAssets,
   saveCloudTeacherAttendance,
@@ -210,6 +212,42 @@ function saveLocalRecords(records: TeacherAttendanceRecord[]) {
   } catch {
     // ignore storage quota errors
   }
+}
+
+function getMonthDateBounds(ym: string): { startDate: string; endDate: string } | null {
+  if (!/^\d{4}-\d{2}$/.test(ym)) return null;
+  const [yearNum, monthNum] = ym.split('-').map(Number);
+  if (!yearNum || monthNum < 1 || monthNum > 12) return null;
+  const lastDay = new Date(yearNum, monthNum, 0).getDate();
+  const mm = String(monthNum).padStart(2, '0');
+  const dd = String(lastDay).padStart(2, '0');
+  return {
+    startDate: `${yearNum}-${mm}-01`,
+    endDate: `${yearNum}-${mm}-${dd}`,
+  };
+}
+
+function mergeTeacherAttendanceRecords(
+  prev: TeacherAttendanceRecord[],
+  incoming: TeacherAttendanceRecord[]
+): TeacherAttendanceRecord[] {
+  const map = new Map<string, TeacherAttendanceRecord>();
+  prev.forEach((r) => {
+    if (r?.id) map.set(r.id, r);
+  });
+  incoming.forEach((r) => {
+    if (!r?.id) return;
+    const existing = map.get(r.id);
+    if (!existing || (r.updatedAt || 0) >= (existing.updatedAt || 0)) {
+      map.set(r.id, r);
+    }
+  });
+  return Array.from(map.values()).sort((a, b) => {
+    if (a.date !== b.date) return b.date.localeCompare(a.date);
+    return (a.teacherName || '').localeCompare(b.teacherName || '', 'id', {
+      sensitivity: 'base',
+    });
+  });
 }
 
 function loadLocalHolidays(): TeacherHolidayEntry[] {
@@ -402,8 +440,16 @@ export const TeacherAttendanceTab: React.FC = () => {
   const [records, setRecords] = useState<TeacherAttendanceRecord[]>(() => loadLocalRecords());
   const [cloudSynced, setCloudSynced] = useState(false);
   const [quotaNotice, setQuotaNotice] = useState<string | null>(null);
+  const [loadingPeriodRange, setLoadingPeriodRange] = useState<string | null>(null);
   const [sharedAssets, setSharedAssets] = useState<SharedSchoolAssets | null>(null);
   const [isSavingBatch, setIsSavingBatch] = useState(false);
+
+  // Deduplicated cache of cloud ranges already loaded in this session
+  const isMountedRef = useRef(true);
+  const fetchedYearsRef = useRef<Set<string>>(new Set());
+  const fetchedMonthsRef = useRef<Set<string>>(new Set());
+  const fetchedCustomRangesRef = useRef<Set<string>>(new Set());
+  const inFlightRangeRequestsRef = useRef<Map<string, Promise<void>>>(new Map());
 
   // Mode & Date Filters
   const [periodMode, setPeriodMode] = useState<TeacherPeriodMode>('harian');
@@ -546,7 +592,97 @@ export const TeacherAttendanceTab: React.FC = () => {
     setDraggingAsset({ mode, target });
   };
 
-  // Subscribe to Firestore teacher_attendance, shared assets, & custom holiday notes (read-only merge, never wipe local cache)
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const loadCloudRange = useCallback(
+    async (opts: {
+      kind: 'month' | 'year' | 'custom';
+      key: string;
+      startDate: string;
+      endDate: string;
+      label: string;
+    }) => {
+      const { kind, key, startDate: rangeStart, endDate: rangeEnd, label } = opts;
+
+      if (kind === 'year' && fetchedYearsRef.current.has(key)) return;
+      if (
+        kind === 'month' &&
+        (fetchedMonthsRef.current.has(key) || fetchedYearsRef.current.has(key.slice(0, 4)))
+      ) {
+        return;
+      }
+      if (
+        kind === 'custom' &&
+        (fetchedCustomRangesRef.current.has(key) ||
+          (rangeStart.slice(0, 4) === rangeEnd.slice(0, 4) &&
+            fetchedYearsRef.current.has(rangeStart.slice(0, 4))))
+      ) {
+        return;
+      }
+
+      const requestId = `${kind}:${key}`;
+      const existingInFlight = inFlightRangeRequestsRef.current.get(requestId);
+      if (existingInFlight) {
+        await existingInFlight;
+        return;
+      }
+
+      const task = (async () => {
+        if (isMountedRef.current) {
+          setLoadingPeriodRange(label);
+        }
+        try {
+          const fetchedItems = await fetchCloudTeacherAttendanceByRange(rangeStart, rangeEnd);
+          if (kind === 'year') {
+            fetchedYearsRef.current.add(key);
+          } else if (kind === 'month') {
+            fetchedMonthsRef.current.add(key);
+          } else {
+            fetchedCustomRangesRef.current.add(key);
+          }
+
+          if (!isMountedRef.current) return;
+          setCloudSynced(true);
+          setQuotaNotice(null);
+          if (fetchedItems.length > 0) {
+            setRecords((prev) => {
+              const merged = mergeTeacherAttendanceRecords(prev, fetchedItems);
+              saveLocalRecords(merged);
+              return merged;
+            });
+          }
+        } catch (err) {
+          if (!isMountedRef.current) return;
+          setCloudSynced(false);
+          if (isFirestoreQuotaError(err)) {
+            setQuotaNotice(
+              `Kuota baca/tulis Firestore harian tercapai saat memuat ${label}. Data absensi guru terakhir dari cache lokal tetap ditampilkan dan tidak terhapus.`
+            );
+          } else {
+            setQuotaNotice(
+              `Gagal memuat data cloud untuk ${label}. Data absensi guru dari cache lokal tetap ditampilkan dan tidak terhapus.`
+            );
+          }
+        } finally {
+          inFlightRangeRequestsRef.current.delete(requestId);
+          if (isMountedRef.current) {
+            setLoadingPeriodRange((curr) => (curr === label ? null : curr));
+          }
+        }
+      })();
+
+      inFlightRangeRequestsRef.current.set(requestId, task);
+      await task;
+    },
+    []
+  );
+
+  // Subscribe to Firestore teacher_attendance (lightweight limit 1500), shared assets, & custom holiday notes (read-only merge, never wipe local cache)
   useEffect(() => {
     const handleSubError = (err: Error) => {
       setCloudSynced(false);
@@ -565,23 +701,7 @@ export const TeacherAttendanceTab: React.FC = () => {
           return;
         }
         setRecords((prev) => {
-          const map = new Map<string, TeacherAttendanceRecord>();
-          prev.forEach((r) => {
-            if (r?.id) map.set(r.id, r);
-          });
-          cloudItems.forEach((r) => {
-            if (!r?.id) return;
-            const existing = map.get(r.id);
-            if (!existing || (r.updatedAt || 0) >= (existing.updatedAt || 0)) {
-              map.set(r.id, r);
-            }
-          });
-          const merged = Array.from(map.values()).sort((a, b) => {
-            if (a.date !== b.date) return b.date.localeCompare(a.date);
-            return (a.teacherName || '').localeCompare(b.teacherName || '', 'id', {
-              sensitivity: 'base',
-            });
-          });
+          const merged = mergeTeacherAttendanceRecords(prev, cloudItems);
           saveLocalRecords(merged);
           return merged;
         });
@@ -603,6 +723,58 @@ export const TeacherAttendanceTab: React.FC = () => {
       unsubHolidays();
     };
   }, []);
+
+  // On-demand range query for Bulanan, Tahunan, & Periode tabs (Harian remains lightweight)
+  useEffect(() => {
+    if (periodMode === 'bulanan') {
+      const bounds = getMonthDateBounds(selectedMonth);
+      if (bounds) {
+        void loadCloudRange({
+          kind: 'month',
+          key: selectedMonth,
+          startDate: bounds.startDate,
+          endDate: bounds.endDate,
+          label: `Bulan ${formatMonthIndonesian(selectedMonth)}`,
+        });
+      }
+    } else if (periodMode === 'tahunan') {
+      if (/^\d{4}$/.test(selectedYear)) {
+        void loadCloudRange({
+          kind: 'year',
+          key: selectedYear,
+          startDate: `${selectedYear}-01-01`,
+          endDate: `${selectedYear}-12-31`,
+          label: `Tahun ${selectedYear}`,
+        });
+      }
+    } else if (periodMode === 'periode') {
+      if (
+        /^\d{4}-\d{2}-\d{2}$/.test(startDate) &&
+        /^\d{4}-\d{2}-\d{2}$/.test(endDate) &&
+        startDate <= endDate
+      ) {
+        void loadCloudRange({
+          kind: 'custom',
+          key: `${startDate}_${endDate}`,
+          startDate,
+          endDate,
+          label: `Periode ${startDate} s.d. ${endDate}`,
+        });
+      }
+    }
+  }, [periodMode, selectedMonth, selectedYear, startDate, endDate, loadCloudRange]);
+
+  // On-demand full-year query when Cetak 1 Tahun (Pilih Bulan) modal opens or year changes
+  useEffect(() => {
+    if (!annualPrintModalOpen || !/^\d{4}$/.test(annualPrintYear)) return;
+    void loadCloudRange({
+      kind: 'year',
+      key: annualPrintYear,
+      startDate: `${annualPrintYear}-01-01`,
+      endDate: `${annualPrintYear}-12-31`,
+      label: `Tahun ${annualPrintYear}`,
+    });
+  }, [annualPrintModalOpen, annualPrintYear, loadCloudRange]);
 
   // Sort teachers consistently with TeachersView
   const sortedTeachers = useMemo(() => {
@@ -2338,6 +2510,16 @@ export const TeacherAttendanceTab: React.FC = () => {
               <Cloud className={`w-3.5 h-3.5 ${cloudSynced ? 'text-emerald-600' : 'text-amber-500'}`} />
               <span>{cloudSynced ? 'Cloud Sync' : 'Cache Lokal'}</span>
             </span>
+
+            {loadingPeriodRange && (
+              <span
+                role="status"
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg ml-1"
+              >
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <span>Memuat {loadingPeriodRange}...</span>
+              </span>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -3690,6 +3872,25 @@ export const TeacherAttendanceTab: React.FC = () => {
             </div>
 
             <div className="p-6 space-y-4 max-h-[82vh] overflow-y-auto">
+              {loadingPeriodRange && (
+                <div
+                  role="status"
+                  className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-bold text-emerald-900 flex items-center gap-2"
+                >
+                  <Loader2 className="w-4 h-4 animate-spin text-emerald-600 shrink-0" />
+                  <span>Memuat data absensi guru {loadingPeriodRange} dari cloud...</span>
+                </div>
+              )}
+
+              {quotaNotice && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900"
+                >
+                  {quotaNotice}
+                </div>
+              )}
+
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -3919,11 +4120,18 @@ export const TeacherAttendanceTab: React.FC = () => {
                 <button
                   type="button"
                   onClick={handlePrintAnnualMonthlyDetails}
-                  className="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-950 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  disabled={Boolean(loadingPeriodRange)}
+                  className="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-950 disabled:opacity-60 disabled:cursor-wait text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <Printer className="w-4 h-4 text-emerald-400" />
+                  {loadingPeriodRange ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-emerald-400" />
+                  ) : (
+                    <Printer className="w-4 h-4 text-emerald-400" />
+                  )}
                   <span className="tabular-nums">
-                    Cetak ({annualPrintMonths.filter(Boolean).length} Bulan · {printTeachers.length} Guru)
+                    {loadingPeriodRange
+                      ? 'Memuat Data...'
+                      : `Cetak (${annualPrintMonths.filter(Boolean).length} Bulan · ${printTeachers.length} Guru)`}
                   </span>
                 </button>
               </div>

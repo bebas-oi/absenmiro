@@ -1787,6 +1787,37 @@ export function subscribeCloudTeacherAttendance(
   );
 }
 
+export async function fetchCloudTeacherAttendanceByRange(
+  startDate: string,
+  endDate: string
+): Promise<TeacherAttendanceRecord[]> {
+  const cleanStart = (startDate || '').trim();
+  const cleanEnd = (endDate || '').trim();
+  if (!cleanStart || !cleanEnd) return [];
+
+  try {
+    const q = query(
+      collection(db, TEACHER_ATTENDANCE_COLLECTION),
+      where('date', '>=', cleanStart),
+      where('date', '<=', cleanEnd)
+    );
+    const snap = await getDocs(q);
+    const items: TeacherAttendanceRecord[] = [];
+    snap.forEach((d) => {
+      items.push({ ...(d.data() as TeacherAttendanceRecord), id: d.id });
+    });
+    items.sort((a, b) => {
+      if (a.date !== b.date) return b.date.localeCompare(a.date);
+      return (a.teacherName || '').localeCompare(b.teacherName || '', 'id', {
+        sensitivity: 'base',
+      });
+    });
+    return items;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, TEACHER_ATTENDANCE_COLLECTION);
+  }
+}
+
 export async function saveCloudTeacherAttendance(
   record: TeacherAttendanceRecord
 ): Promise<void> {
