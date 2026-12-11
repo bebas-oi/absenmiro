@@ -52,6 +52,7 @@ import { showConfirmDialog, showSuccessToast, showWarningToast } from '../utils/
 const TAHFIDZ_CONFIG_STORAGE_KEY = 'mi_rowosari_tahfidz_config_v1';
 const TAHFIDZ_RECORDS_STORAGE_KEY = 'mi_rowosari_tahfidz_records_v1';
 const TAHFIDZ_A4_MIGRATED_KEY = 'mi_rowosari_tahfidz_a4_default_v1';
+const TAHFIDZ_AL_MULK_MIGRATED_KEY = 'mi_rowosari_tahfidz_al_mulk_v1';
 const MI_LOGO_PATH = '/assets/aistudio/Logo_MI_Rowosari_2_b88f498f.png';
 
 const DEFAULT_STAMP_X = -26;
@@ -105,9 +106,27 @@ export const DEFAULT_TAHFIDZ_SURAH_LIST: string[] = [
   'AN-NABA’',
   'YAASIIN',
   'AL-WAQI’AH',
+  'AL-MULK',
   'JUZ 1',
   'JUZ 2',
 ];
+
+function ensureAlMulkAtRow41(surahList: string[]): { list: string[]; changed: boolean } {
+  const hasAlMulk = surahList.some((s) =>
+    s.replace(/[\s\-’']/g, '').toUpperCase().includes('ALMULK')
+  );
+  if (hasAlMulk) return { list: surahList, changed: false };
+  const next = [...surahList];
+  const juz1Idx = next.findIndex((s) => s.replace(/\s+/g, '').toUpperCase() === 'JUZ1');
+  if (juz1Idx >= 0) {
+    next.splice(juz1Idx, 0, 'AL-MULK');
+  } else if (next.length >= 40) {
+    next.splice(40, 0, 'AL-MULK');
+  } else {
+    next.push('AL-MULK');
+  }
+  return { list: next, changed: true };
+}
 
 const ROMAN_LEVEL_LABELS: Record<number, { roman: string; word: string }> = {
   1: { roman: 'I', word: 'Satu' },
@@ -223,17 +242,18 @@ function buildTahfidzSignatureSvgHtml(scale = 100): string {
 
 function getTahfidzRowMetrics(rowCount: number, isF4: boolean) {
   if (isF4) {
-    if (rowCount > 55) return { rowPadding: '1px 5px', rowFontSize: '8.2px', rowLineHeight: '1.06' };
-    if (rowCount > 45) return { rowPadding: '1.4px 5px', rowFontSize: '8.8px', rowLineHeight: '1.1' };
-    return { rowPadding: '2.3px 6px', rowFontSize: '9.8px', rowLineHeight: '1.15' };
+    if (rowCount > 60) return { rowPadding: '0.8px 5px', rowFontSize: '8px', rowLineHeight: '1.06' };
+    if (rowCount > 52) return { rowPadding: '1.4px 5px', rowFontSize: '8.8px', rowLineHeight: '1.12' };
+    if (rowCount > 45) return { rowPadding: '2.1px 6px', rowFontSize: '9.6px', rowLineHeight: '1.16' };
+    return { rowPadding: '3.2px 6px', rowFontSize: '10.6px', rowLineHeight: '1.22' };
   }
-  // A4 Portrait (210 x 297 mm) - tuned to fit strictly on 1 page even with extra rows
+  // A4 Portrait (210 x 297 mm) - fills full 1-page printable height without overflowing
   if (rowCount > 70) return { rowPadding: '0.3px 4px', rowFontSize: '6.6px', rowLineHeight: '1.0' };
-  if (rowCount > 60) return { rowPadding: '0.5px 4px', rowFontSize: '7.2px', rowLineHeight: '1.02' };
-  if (rowCount > 52) return { rowPadding: '0.8px 4px', rowFontSize: '7.8px', rowLineHeight: '1.05' };
-  if (rowCount > 46) return { rowPadding: '1.1px 5px', rowFontSize: '8.4px', rowLineHeight: '1.08' };
-  if (rowCount > 42) return { rowPadding: '1.4px 5px', rowFontSize: '8.9px', rowLineHeight: '1.11' };
-  return { rowPadding: '2.0px 5px', rowFontSize: '9.5px', rowLineHeight: '1.14' };
+  if (rowCount > 60) return { rowPadding: '0.5px 4px', rowFontSize: '7.2px', rowLineHeight: '1.03' };
+  if (rowCount > 52) return { rowPadding: '0.9px 5px', rowFontSize: '8.2px', rowLineHeight: '1.08' };
+  if (rowCount > 46) return { rowPadding: '1.4px 5px', rowFontSize: '9px', rowLineHeight: '1.14' };
+  if (rowCount > 42) return { rowPadding: '2.2px 6px', rowFontSize: '9.8px', rowLineHeight: '1.18' };
+  return { rowPadding: '2.6px 6px', rowFontSize: '10.2px', rowLineHeight: '1.2' };
 }
 
 function createDefaultConfig(activeAcademicYear: string): TahfidzConfig {
@@ -280,17 +300,30 @@ export const TahfidzReportView: React.FC = () => {
   // Config State (Cloud + LocalStorage) - fresh devices start at updatedAt: 0 so Cloud always wins
   const [config, setConfig] = useState<TahfidzConfig>(() => {
     let migratedA4 = false;
+    let migratedAlMulk = false;
     try {
       migratedA4 = localStorage.getItem(TAHFIDZ_A4_MIGRATED_KEY) === '1';
+      migratedAlMulk = localStorage.getItem(TAHFIDZ_AL_MULK_MIGRATED_KEY) === '1';
     } catch {
       // ignore
     }
     try {
       const raw = localStorage.getItem(TAHFIDZ_CONFIG_STORAGE_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw) as TahfidzConfig;
+        let parsed = JSON.parse(raw) as TahfidzConfig;
         if (parsed && Array.isArray(parsed.surahList) && parsed.surahList.length > 0) {
           hadLocalSavedConfigRef.current = (parsed.updatedAt || 0) > 0;
+          if (!migratedAlMulk) {
+            try {
+              localStorage.setItem(TAHFIDZ_AL_MULK_MIGRATED_KEY, '1');
+            } catch {
+              // ignore
+            }
+            const ensured = ensureAlMulkAtRow41(parsed.surahList);
+            if (ensured.changed) {
+              parsed = { ...parsed, surahList: ensured.list };
+            }
+          }
           if (!migratedA4) {
             try {
               localStorage.setItem(TAHFIDZ_A4_MIGRATED_KEY, '1');
@@ -309,6 +342,7 @@ export const TahfidzReportView: React.FC = () => {
     }
     try {
       localStorage.setItem(TAHFIDZ_A4_MIGRATED_KEY, '1');
+      localStorage.setItem(TAHFIDZ_AL_MULK_MIGRATED_KEY, '1');
     } catch {
       // ignore
     }
@@ -431,9 +465,24 @@ export const TahfidzReportView: React.FC = () => {
         return;
       }
 
+      let resolvedCloud = cloudConfig;
+      if (Array.isArray(cloudConfig.surahList) && cloudConfig.surahList.length > 0) {
+        const ensured = ensureAlMulkAtRow41(cloudConfig.surahList);
+        if (ensured.changed) {
+          resolvedCloud = {
+            ...cloudConfig,
+            surahList: ensured.list,
+            updatedAt: Date.now(),
+          };
+          saveCloudTahfidzConfig(resolvedCloud).catch((err) => {
+            console.warn('[Tahfidz] Failed syncing AL-MULK migration to cloud:', err);
+          });
+        }
+      }
+
       setConfig((prev) => {
-        if ((cloudConfig.updatedAt || 0) >= (prev.updatedAt || 0) || prev.updatedAt === 0) {
-          return cloudConfig;
+        if ((resolvedCloud.updatedAt || 0) >= (prev.updatedAt || 0) || prev.updatedAt === 0) {
+          return resolvedCloud;
         }
         return prev;
       });
@@ -772,15 +821,30 @@ export const TahfidzReportView: React.FC = () => {
     const baseCount = config.surahList.length;
     const usedSavedIndices = new Set<number>();
 
+    const savedItems = saved?.items || [];
     const baseItems: TahfidzSurahEntry[] = config.surahList.map((surah, idx) => {
       const no = idx + 1;
-      const matchIdx = (saved?.items || []).findIndex(
+      const targetUpper = surah.trim().toUpperCase();
+      let matchIdx = savedItems.findIndex(
         (it, sIdx) =>
           !usedSavedIndices.has(sIdx) &&
           !it.isCustom &&
-          (it.no === no || it.surahName.trim().toUpperCase() === surah.trim().toUpperCase())
+          it.surahName.trim().toUpperCase() === targetUpper
       );
-      const existing = matchIdx >= 0 ? saved!.items[matchIdx] : undefined;
+      if (matchIdx < 0) {
+        matchIdx = savedItems.findIndex(
+          (it, sIdx) =>
+            !usedSavedIndices.has(sIdx) &&
+            !it.isCustom &&
+            it.no === no &&
+            !config.surahList.some(
+              (other, otherIdx) =>
+                otherIdx !== idx &&
+                other.trim().toUpperCase() === it.surahName.trim().toUpperCase()
+            )
+        );
+      }
+      const existing = matchIdx >= 0 ? savedItems[matchIdx] : undefined;
       if (matchIdx >= 0) usedSavedIndices.add(matchIdx);
       return {
         no,
@@ -1187,14 +1251,18 @@ export const TahfidzReportView: React.FC = () => {
             overflow: hidden;
             display: flex;
             flex-direction: column;
+            justify-content: space-between;
             background: #ffffff;
-            padding: 1px 2px;
+            padding: 1px 2px 10px 2px;
             page-break-inside: avoid;
             break-inside: avoid;
           }
           .page-main {
             width: 100%;
-            flex: 0 0 auto;
+            flex: 1 1 auto;
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
           }
           .page-break {
             page-break-after: always;
@@ -1211,13 +1279,15 @@ export const TahfidzReportView: React.FC = () => {
             letter-spacing: 0.3px;
             text-transform: uppercase;
             margin: 1px 0 5px 0;
+            flex-shrink: 0;
           }
           .meta-grid {
             width: 100%;
             border-collapse: collapse;
             font-size: 10.5px;
-            margin-bottom: 3px;
+            margin-bottom: 4px;
             font-weight: 700;
+            flex-shrink: 0;
           }
           .meta-grid td {
             padding: 0.5px 2px;
@@ -1232,14 +1302,18 @@ export const TahfidzReportView: React.FC = () => {
             position: relative;
             width: 100%;
             margin-top: 2px;
+            flex: 1 1 auto;
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
           }
           .watermark-logo {
             position: absolute;
             top: 50%;
             left: 50%;
             transform: translate(-50%, -50%);
-            width: 255px;
-            height: 255px;
+            width: 265px;
+            height: 265px;
             object-fit: contain;
             opacity: 0.16;
             pointer-events: none;
@@ -1249,8 +1323,12 @@ export const TahfidzReportView: React.FC = () => {
             position: relative;
             z-index: 1;
             width: 100%;
+            height: 100%;
             border-collapse: collapse;
             background: transparent;
+          }
+          .surah-table thead tr {
+            height: 24px;
           }
           .surah-table th {
             border: 1.5px solid #000000;
@@ -1264,8 +1342,8 @@ export const TahfidzReportView: React.FC = () => {
           .surah-table td {
             border: 1px solid #000000;
             padding: var(--row-pad, 2px 5px);
-            font-size: var(--row-fs, 9.5px);
-            line-height: var(--row-lh, 1.14);
+            font-size: var(--row-fs, 9.8px);
+            line-height: var(--row-lh, 1.18);
             background: transparent;
           }
           .col-no {
@@ -1291,8 +1369,8 @@ export const TahfidzReportView: React.FC = () => {
             align-items: flex-start;
             margin-top: 8px;
             padding: 0 8px;
-            font-size: 10px;
-            line-height: 1.25;
+            font-size: 11px;
+            line-height: 1.3;
             flex-shrink: 0;
             page-break-inside: avoid;
           }
@@ -1359,6 +1437,7 @@ export const TahfidzReportView: React.FC = () => {
           }
           .signer-name {
             font-weight: 800;
+            font-size: 11px;
             text-decoration: underline;
             text-transform: uppercase;
             position: relative;
@@ -1366,17 +1445,19 @@ export const TahfidzReportView: React.FC = () => {
           }
           .signer-nip {
             font-weight: 700;
-            font-size: 10px;
+            font-size: 11px;
           }
           .ket-title {
             font-weight: 700;
+            font-size: 11px;
             margin-bottom: 2px;
           }
           .ket-table {
             border-collapse: collapse;
-            font-size: 10px;
+            font-size: 11px;
           }
           .ket-table td {
+            font-size: 11px;
             padding: 0.5px 4px 0.5px 0;
           }
         </style>
@@ -2213,9 +2294,13 @@ export const TahfidzReportView: React.FC = () => {
 
               <div className="bg-slate-200/70 rounded-3xl border border-slate-300 p-3 sm:p-6 overflow-x-auto flex justify-center">
                 <div
-                  className="bg-white shadow-xl border border-slate-300 text-black w-full max-w-[740px] p-5 sm:p-6"
-                  style={{ fontFamily: "'Times New Roman', Times, serif" }}
+                  className="bg-white shadow-xl border border-slate-300 text-black w-full max-w-[740px] p-5 sm:p-6 flex flex-col justify-between"
+                  style={{
+                    fontFamily: "'Times New Roman', Times, serif",
+                    minHeight: config.paperSize === 'F4' ? '1130px' : '1040px',
+                  }}
                 >
+                  <div className="flex-1 flex flex-col min-h-0">
                   {/* Official Kop */}
                   <div
                     dangerouslySetInnerHTML={{
@@ -2263,17 +2348,17 @@ export const TahfidzReportView: React.FC = () => {
                   </table>
 
                   {/* Table with Centered Watermark */}
-                  <div className="relative w-full mt-1">
+                  <div className="relative w-full mt-1 flex-1 flex flex-col min-h-0">
                     {config.showWatermark && (
                       <img
                         src={MI_LOGO_PATH}
                         alt="Watermark MI Islamiyah Rowosari"
-                        className="pointer-events-none select-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[255px] h-[255px] object-contain opacity-[0.16] z-0"
+                        className="pointer-events-none select-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[265px] h-[265px] object-contain opacity-[0.16] z-0"
                       />
                     )}
-                    <table className="relative z-10 w-full border-collapse bg-transparent">
+                    <table className="relative z-10 w-full h-full flex-1 border-collapse bg-transparent">
                       <thead>
-                        <tr>
+                        <tr className="h-6">
                           <th className="border-[1.5px] border-black py-1 px-1.5 text-[9.5px] font-extrabold text-center w-9">
                             NO
                           </th>
@@ -2344,7 +2429,7 @@ export const TahfidzReportView: React.FC = () => {
                   </div>
 
                 {/* 3-Column Footer Signatures & Keterangan */}
-                <div className="flex flex-wrap sm:flex-nowrap justify-between items-start gap-4 mt-3 px-2 text-[10.5px] leading-snug">
+                <div className="flex flex-wrap sm:flex-nowrap justify-between items-start gap-4 mt-3 px-2 text-[11px] leading-snug">
                   <div className="w-full sm:w-[37%] relative">
                     <div>Mengetahui,</div>
                     <div>Kepala {settings.schoolName || 'MI Islamiyah Rowosari'}</div>
@@ -2407,14 +2492,14 @@ export const TahfidzReportView: React.FC = () => {
                     <div className="font-extrabold underline uppercase relative z-[3]">
                       {(settings.headmaster || 'MUHAMAD MANSYUR, S.Pd').toUpperCase()}
                     </div>
-                    <div className="font-bold text-[10px]">
+                    <div className="font-bold text-[11px]">
                       NIP : {settings.headmasterNip || '198106172007101001'}
                     </div>
                   </div>
 
                   <div className="w-full sm:w-[27%] sm:pl-2">
-                    <div className="font-bold mb-0.5">Keterangan :</div>
-                    <table className="text-[10px] border-collapse">
+                    <div className="font-bold mb-0.5 text-[11px]">Keterangan :</div>
+                    <table className="text-[11px] border-collapse">
                       <tbody>
                         <tr>
                           <td className="pr-1.5">- SB</td>
@@ -2462,6 +2547,7 @@ export const TahfidzReportView: React.FC = () => {
                     </div>
                   </div>
                 </div>
+              </div>
               </div>
               </div>
             </div>
@@ -2901,7 +2987,7 @@ export const TahfidzReportView: React.FC = () => {
                     <div className="font-extrabold underline uppercase relative z-[3]">
                       {(settings.headmaster || 'MUHAMAD MANSYUR, S.Pd').toUpperCase()}
                     </div>
-                    <div className="font-bold text-[10px]">
+                    <div className="font-bold text-[11px]">
                       NIP : {settings.headmasterNip || '198106172007101001'}
                     </div>
                   </div>
