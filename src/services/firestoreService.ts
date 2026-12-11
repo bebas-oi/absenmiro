@@ -1835,11 +1835,13 @@ export async function seedInitialFirestoreData(data: {
     await studentBatch.commit();
 
     // 6. Attendance
-    const attBatch = writeBatch(db);
-    data.attendance.forEach((a) => {
-      attBatch.set(doc(db, ATTENDANCE_COLLECTION, a.id), stripUndefined(a));
-    });
-    await attBatch.commit();
+    if (data.attendance.length > 0) {
+      const attBatch = writeBatch(db);
+      data.attendance.forEach((a) => {
+        attBatch.set(doc(db, ATTENDANCE_COLLECTION, a.id), stripUndefined(a));
+      });
+      await attBatch.commit();
+    }
 
     console.log('[Firestore] Initial seeding completed successfully.');
     return true;

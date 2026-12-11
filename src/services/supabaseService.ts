@@ -920,7 +920,9 @@ export async function seedInitialSupabaseData(data: {
     await sb.from('teachers').upsert(data.teachers.map(mapTeacherToDb));
     await sb.from('users').upsert(data.users.map(mapUserToDb));
     await sb.from('students').upsert(data.students.map(mapStudentToDb));
-    await sb.from('attendance').upsert(data.attendance.map(mapAttendanceToDb));
+    if (data.attendance.length > 0) {
+      await sb.from('attendance').upsert(data.attendance.map(mapAttendanceToDb));
+    }
 
     console.log('[Supabase] Initial data seeding complete.');
     return true;

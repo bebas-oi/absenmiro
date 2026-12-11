@@ -22,7 +22,6 @@ import {
 } from '../types';
 import { createDefaultEdmDocument, createDefaultPkkmDocument } from '../data/edmPkkmTemplates';
 import {
-  getSampleAttendanceRecords,
   getTodayDateString,
   initialClasses,
   initialExamConfigs,
@@ -571,13 +570,18 @@ const normalizeSchoolName = (name?: string): string => {
     }
   });
 
-  // 6. Attendance state
+  // 6. Attendance state (strip legacy mock sample records att-1..att-11 for s-101..s-115)
+  const isLegacyMockAttendance = (rec: AttendanceRecord): boolean =>
+    /^att-(?:[1-9]|1[01])$/.test(rec?.id || '') && /^s-1(?:0[1-9]|1[0-5])$/.test(rec?.studentId || '');
+
   const [attendance, setAttendance] = useState<AttendanceRecord[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.ATTENDANCE);
-      return saved ? JSON.parse(saved) : getSampleAttendanceRecords();
+      if (!saved) return [];
+      const parsed = JSON.parse(saved);
+      return Array.isArray(parsed) ? parsed.filter((rec) => rec && !isLegacyMockAttendance(rec)) : [];
     } catch {
-      return getSampleAttendanceRecords();
+      return [];
     }
   });
 
@@ -781,7 +785,9 @@ const normalizeSchoolName = (name?: string): string => {
           }));
         }
         if (cloudStudents && cloudStudents.length > 0) setStudents(cloudStudents);
-        if (cloudAttendance && cloudAttendance.length > 0) setAttendance(cloudAttendance);
+        if (Array.isArray(cloudAttendance)) {
+          setAttendance(cloudAttendance.filter((rec) => rec && !isLegacyMockAttendance(rec)));
+        }
         if (cloudClasses && cloudClasses.length > 0) setClasses(cloudClasses);
         if (cloudTeachers && cloudTeachers.length > 0) setTeachers(cloudTeachers);
         if (cloudUsers && cloudUsers.length > 0) setUsers(cloudUsers);
@@ -873,7 +879,9 @@ const normalizeSchoolName = (name?: string): string => {
             },
             onAttendanceChange: async () => {
               const res = await fetchSupabaseAttendance();
-              if (res) setAttendance(res);
+              if (Array.isArray(res)) {
+                setAttendance(res.filter((rec) => rec && !isLegacyMockAttendance(rec)));
+              }
             },
             onClassChange: async () => {
               const res = await fetchSupabaseClasses();
@@ -945,7 +953,9 @@ const normalizeSchoolName = (name?: string): string => {
           unsubs.push(unsubUsers);
 
           const unsubAttendance = subscribeCloudAttendance((cloudAttendance) => {
-            if (cloudAttendance && cloudAttendance.length > 0) setAttendance(cloudAttendance);
+            if (Array.isArray(cloudAttendance)) {
+              setAttendance(cloudAttendance.filter((rec) => rec && !isLegacyMockAttendance(rec)));
+            }
           });
           unsubs.push(unsubAttendance);
 
@@ -2354,7 +2364,7 @@ const normalizeSchoolName = (name?: string): string => {
     setTeachers(initialTeachers);
     setUsers(initialUsers);
     setStudents(initialStudents);
-    setAttendance(getSampleAttendanceRecords());
+    setAttendance([]);
     setExamSchedules(initialExamSchedules);
     setExamConfigs(initialExamConfigs);
     setExamInstruments(initialExamInstruments);
