@@ -910,12 +910,12 @@ const normalizeSchoolName = (name?: string): string => {
           unsubs.push(unsubStudents);
 
           const unsubClasses = subscribeCloudClasses((cloudClasses) => {
-            if (cloudClasses && cloudClasses.length > 0) setClasses(cloudClasses);
+            if (cloudClasses) setClasses(cloudClasses);
           });
           unsubs.push(unsubClasses);
 
           const unsubTeachers = subscribeCloudTeachers((cloudTeachers) => {
-            if (cloudTeachers && cloudTeachers.length > 0) {
+            if (cloudTeachers) {
               if (!safeGetLocalStorage(MAPEL_TEACHERS_SEED_KEY)) {
                 const existingIds = new Set(cloudTeachers.map((t) => t.id));
                 const missingPresets = initialTeachers.filter(
@@ -934,7 +934,7 @@ const normalizeSchoolName = (name?: string): string => {
           unsubs.push(unsubTeachers);
 
           const unsubUsers = subscribeCloudUsers((cloudUsers) => {
-            if (cloudUsers && cloudUsers.length > 0) {
+            if (cloudUsers) {
               if (!safeGetLocalStorage(MAPEL_USERS_SEED_KEY)) {
                 const existingIds = new Set(cloudUsers.map((u) => u.id));
                 const missingPresets = initialUsers.filter(
@@ -962,7 +962,7 @@ const normalizeSchoolName = (name?: string): string => {
           testFirestoreConnection();
 
           const unsubExamSchedules = subscribeCloudExamSchedules((cloudSchedules) => {
-            if (cloudSchedules && cloudSchedules.length > 0) setExamSchedules(cloudSchedules);
+            if (cloudSchedules) setExamSchedules(cloudSchedules);
           });
           unsubs.push(unsubExamSchedules);
 
