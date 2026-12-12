@@ -1,8 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   BookOpen,
   Check,
   CheckCircle2,
+  CheckSquare,
+  ChevronDown,
+  ChevronUp,
   Download,
   Edit3,
   FileText,
@@ -479,6 +483,9 @@ export const TahfidzReportView: React.FC = () => {
   const [bulkKeterangan, setBulkKeterangan] = useState('Hafal');
   const [bulkGrade, setBulkGrade] = useState<TahfidzGrade>('SB');
   const [newRowSurahName, setNewRowSurahName] = useState('');
+  const [unsavedStudentIds, setUnsavedStudentIds] = useState<Set<string>>(new Set());
+  const [selectedRowIds, setSelectedRowIds] = useState<string[]>([]);
+  const headerCheckboxRef = useRef<HTMLInputElement>(null);
 
   const configSaveTimerRef = useRef<number | null>(null);
   const stampInputRef = useRef<HTMLInputElement>(null);
@@ -705,13 +712,19 @@ export const TahfidzReportView: React.FC = () => {
     [filteredStudents, sortedAccessibleStudents, selectedStudentId]
   );
 
-  // Resolve entries for any student merged with current surahList template + per-student extra rows
+  // Clear row selections when active student changes
+  useEffect(() => {
+    setSelectedRowIds([]);
+  }, [selectedStudentId]);
+
+  // Resolve entries for any student (either custom list for that student or merged with global config.surahList)
   const getStudentEntries = (student: Student): {
     recordId: string;
     absentNumber: string;
     items: TahfidzSurahEntry[];
     filledCount: number;
     extraCount: number;
+    hasCustomSurahList: boolean;
   } => {
     const recordId = buildTahfidzRecordId(
       config.academicYear,
@@ -719,58 +732,102 @@ export const TahfidzReportView: React.FC = () => {
       student.id
     );
     const saved = recordsMap[recordId];
-    const baseCount = config.surahList.length;
-    const usedSavedIndices = new Set<number>();
+    const absentNumber =
+      saved?.absentNumber?.trim() || absentNumberByStudentId[student.id] || '001';
 
-    const savedItems = saved?.items || [];
-    const baseItems: TahfidzSurahEntry[] = config.surahList.map((surah, idx) => {
-      const no = idx + 1;
-      const targetUpper = surah.trim().toUpperCase();
-      let matchIdx = savedItems.findIndex(
-        (it, sIdx) =>
-          !usedSavedIndices.has(sIdx) &&
-          !it.isCustom &&
-          it.surahName.trim().toUpperCase() === targetUpper
-      );
-      if (matchIdx < 0) {
-        matchIdx = savedItems.findIndex(
+    // A record has a custom surah list if explicitly flagged, or if saved.items differs from config.surahList
+    const isExplicitlyCustom = saved?.hasCustomSurahList === true;
+    const hasSavedItems = Array.isArray(saved?.items) && saved.items.length > 0;
+
+    const isImplicitlyCustom =
+      hasSavedItems &&
+      (saved.items.length !== config.surahList.length ||
+        saved.items.some(
+          (it, idx) =>
+            it.isCustom ||
+            (it.surahName || '').trim().toUpperCase() !==
+              (config.surahList[idx] || '').trim().toUpperCase()
+        ));
+
+    const isCustomized = isExplicitlyCustom || isImplicitlyCustom;
+
+    let items: TahfidzSurahEntry[];
+
+    if (isCustomized && hasSavedItems) {
+      items = saved.items.map((it, idx) => ({
+        no: idx + 1,
+        surahName: it.surahName ?? '',
+        keterangan: it.keterangan ?? '',
+        grade: it.grade ?? '',
+        isCustom: true,
+        rowId:
+          it.rowId ||
+          `row-${student.id}-${idx + 1}-${sanitizeRecordIdPart(it.surahName || 'item')}`,
+      }));
+    } else {
+      const savedItems = saved?.items || [];
+      const usedSavedIndices = new Set<number>();
+      const baseItems: TahfidzSurahEntry[] = config.surahList.map((surah, idx) => {
+        const no = idx + 1;
+        const targetUpper = surah.trim().toUpperCase();
+        let matchIdx = savedItems.findIndex(
           (it, sIdx) =>
             !usedSavedIndices.has(sIdx) &&
             !it.isCustom &&
-            it.no === no &&
-            !config.surahList.some(
-              (other, otherIdx) =>
-                otherIdx !== idx &&
-                other.trim().toUpperCase() === it.surahName.trim().toUpperCase()
-            )
+            (it.surahName || '').trim().toUpperCase() === targetUpper
         );
-      }
-      const existing = matchIdx >= 0 ? savedItems[matchIdx] : undefined;
-      if (matchIdx >= 0) usedSavedIndices.add(matchIdx);
-      return {
-        no,
-        surahName: surah,
-        keterangan: existing?.keterangan || '',
-        grade: existing?.grade || '',
-      };
-    });
+        if (matchIdx < 0) {
+          matchIdx = savedItems.findIndex(
+            (it, sIdx) =>
+              !usedSavedIndices.has(sIdx) &&
+              !it.isCustom &&
+              it.no === no &&
+              !config.surahList.some(
+                (other, otherIdx) =>
+                  otherIdx !== idx &&
+                  other.trim().toUpperCase() === (it.surahName || '').trim().toUpperCase()
+              )
+          );
+        }
+        const existing = matchIdx >= 0 ? savedItems[matchIdx] : undefined;
+        if (matchIdx >= 0) usedSavedIndices.add(matchIdx);
+        return {
+          no,
+          surahName: surah,
+          keterangan: existing?.keterangan || '',
+          grade: existing?.grade || '',
+          isCustom: false,
+          rowId: existing?.rowId || `base-${idx + 1}-${sanitizeRecordIdPart(surah)}`,
+        };
+      });
 
-    const extraItemsRaw = (saved?.items || []).filter(
-      (it, sIdx) => !usedSavedIndices.has(sIdx) && (it.isCustom || it.no > baseCount)
-    );
-    const extraItems: TahfidzSurahEntry[] = extraItemsRaw.map((it, idx) => ({
-      no: baseCount + idx + 1,
-      surahName: it.surahName || '',
-      keterangan: it.keterangan || '',
-      grade: it.grade || '',
-      isCustom: true,
-    }));
+      const baseCount = config.surahList.length;
+      const extraItemsRaw = (saved?.items || []).filter(
+        (it, sIdx) => !usedSavedIndices.has(sIdx) && (it.isCustom || it.no > baseCount)
+      );
+      const extraItems: TahfidzSurahEntry[] = extraItemsRaw.map((it, idx) => ({
+        no: baseCount + idx + 1,
+        surahName: it.surahName || '',
+        keterangan: it.keterangan || '',
+        grade: it.grade || '',
+        isCustom: true,
+        rowId:
+          it.rowId ||
+          `extra-${student.id}-${idx + 1}-${sanitizeRecordIdPart(it.surahName || 'extra')}`,
+      }));
 
-    const items = [...baseItems, ...extraItems];
+      items = [...baseItems, ...extraItems];
+    }
+
     const filledCount = items.filter((it) => it.keterangan.trim() !== '' || it.grade !== '').length;
-    const absentNumber =
-      saved?.absentNumber?.trim() || absentNumberByStudentId[student.id] || '001';
-    return { recordId, absentNumber, items, filledCount, extraCount: extraItems.length };
+    return {
+      recordId,
+      absentNumber,
+      items,
+      filledCount,
+      extraCount: isCustomized ? 0 : Math.max(0, items.length - config.surahList.length),
+      hasCustomSurahList: isCustomized,
+    };
   };
 
   const activeStudentData = useMemo(() => {
@@ -778,19 +835,24 @@ export const TahfidzReportView: React.FC = () => {
     return getStudentEntries(activeStudent);
   }, [activeStudent, recordsMap, config]);
 
-  // Save/update a single student record
+  // Save/update a single student record in local state and mark as unsaved for cloud
   const updateStudentRecord = (
     student: Student,
-    updater: (prev: { absentNumber: string; items: TahfidzSurahEntry[] }) => {
+    updater: (prev: {
       absentNumber: string;
       items: TahfidzSurahEntry[];
-    },
-    immediateCloud = true
+      hasCustomSurahList?: boolean;
+    }) => {
+      absentNumber: string;
+      items: TahfidzSurahEntry[];
+      hasCustomSurahList?: boolean;
+    }
   ) => {
     const current = getStudentEntries(student);
     const next = updater({
       absentNumber: current.absentNumber,
       items: current.items,
+      hasCustomSurahList: current.hasCustomSurahList,
     });
     const nextRec: TahfidzStudentRecord = {
       id: current.recordId,
@@ -799,6 +861,7 @@ export const TahfidzReportView: React.FC = () => {
       academicYear: config.academicYear,
       semesterKey: config.semesterKey,
       absentNumber: next.absentNumber,
+      hasCustomSurahList: next.hasCustomSurahList,
       items: next.items,
       updatedAt: Date.now(),
     };
@@ -806,11 +869,7 @@ export const TahfidzReportView: React.FC = () => {
       ...prev,
       [nextRec.id]: nextRec,
     }));
-    if (immediateCloud) {
-      saveCloudTahfidzRecord(nextRec).catch((err) => {
-        console.warn('[Tahfidz] Cloud record save warning:', err);
-      });
-    }
+    setUnsavedStudentIds((prev) => new Set(prev).add(student.id));
   };
 
   const handleSaveCurrentStudent = async () => {
@@ -824,12 +883,20 @@ export const TahfidzReportView: React.FC = () => {
         academicYear: config.academicYear,
         semesterKey: config.semesterKey,
         absentNumber: activeStudentData.absentNumber,
+        hasCustomSurahList: activeStudentData.hasCustomSurahList,
         items: activeStudentData.items,
         updatedAt: Date.now(),
       };
       await saveCloudTahfidzRecord(rec);
+      setUnsavedStudentIds((prev) => {
+        const next = new Set(prev);
+        next.delete(activeStudent.id);
+        return next;
+      });
       setCloudNotice(null);
-      showSuccessToast(`Nilai Raport Tahfidz ${activeStudent.name} berhasil disimpan.`);
+      showSuccessToast(
+        `Nilai & daftar surah Raport Tahfidz ${activeStudent.name} (${activeStudentData.items.length} surah) berhasil disimpan ke cloud.`
+      );
     } catch (err) {
       if (isFirestoreQuotaError(err)) {
         setCloudNotice(
@@ -840,6 +907,200 @@ export const TahfidzReportView: React.FC = () => {
     } finally {
       setIsSavingRecord(false);
     }
+  };
+
+  const handleUpdateSurahName = (rowId: string, val: string) => {
+    if (!activeStudent) return;
+    updateStudentRecord(activeStudent, (prev) => ({
+      ...prev,
+      hasCustomSurahList: true,
+      items: prev.items.map((it) =>
+        it.rowId === rowId ? { ...it, surahName: val, isCustom: true } : it
+      ),
+    }));
+  };
+
+  const handleMoveRowUp = (index: number) => {
+    if (!activeStudent || index <= 0) return;
+    updateStudentRecord(activeStudent, (prev) => {
+      const nextItems = [...prev.items];
+      const temp = nextItems[index - 1];
+      nextItems[index - 1] = nextItems[index];
+      nextItems[index] = temp;
+      const renumbered = nextItems.map((it, idx) => ({ ...it, no: idx + 1, isCustom: true }));
+      return {
+        ...prev,
+        hasCustomSurahList: true,
+        items: renumbered,
+      };
+    });
+  };
+
+  const handleMoveRowDown = (index: number) => {
+    if (!activeStudent || !activeStudentData || index >= activeStudentData.items.length - 1) return;
+    updateStudentRecord(activeStudent, (prev) => {
+      const nextItems = [...prev.items];
+      const temp = nextItems[index + 1];
+      nextItems[index + 1] = nextItems[index];
+      nextItems[index] = temp;
+      const renumbered = nextItems.map((it, idx) => ({ ...it, no: idx + 1, isCustom: true }));
+      return {
+        ...prev,
+        hasCustomSurahList: true,
+        items: renumbered,
+      };
+    });
+  };
+
+  const handleInsertRowBelow = (index: number) => {
+    if (!activeStudent || !activeStudentData) return;
+    if (activeStudentData.items.length >= 80) {
+      showWarningToast('Maksimal total 80 baris per siswa agar tetap pas dicetak 1 halaman.');
+      return;
+    }
+    const newRowId = `row-${activeStudent.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    updateStudentRecord(activeStudent, (prev) => {
+      const nextItems = [...prev.items];
+      nextItems.splice(index + 1, 0, {
+        no: index + 2,
+        surahName: '',
+        keterangan: '',
+        grade: '',
+        isCustom: true,
+        rowId: newRowId,
+      });
+      const renumbered = nextItems.map((it, idx) => ({ ...it, no: idx + 1, isCustom: true }));
+      return {
+        ...prev,
+        hasCustomSurahList: true,
+        items: renumbered,
+      };
+    });
+    showSuccessToast(
+      `1 baris kosong disisipkan di bawah No. ${index + 1} untuk ${activeStudent.name}.`
+    );
+  };
+
+  const handleDeleteSingleRow = async (rowId: string, surahName: string) => {
+    if (!activeStudent) return;
+    const nameLabel = surahName.trim() ? `"${surahName}"` : 'baris ini';
+    const confirmed = await showConfirmDialog(
+      'Hapus Baris Surah?',
+      `Yakin ingin menghapus ${nameLabel} dari daftar hafalan ${activeStudent.name}? Perubahan ini khusus untuk siswa ini.`
+    );
+    if (!confirmed) return;
+
+    updateStudentRecord(activeStudent, (prev) => {
+      const remaining = prev.items.filter((it) => it.rowId !== rowId);
+      const renumbered = remaining.map((it, idx) => ({
+        ...it,
+        no: idx + 1,
+        isCustom: true,
+      }));
+      return {
+        ...prev,
+        hasCustomSurahList: true,
+        items: renumbered,
+      };
+    });
+    setSelectedRowIds((prev) => prev.filter((id) => id !== rowId));
+    showSuccessToast(`Baris surah berhasil dihapus.`);
+  };
+
+  const handleDeleteSelectedRows = async () => {
+    if (!activeStudent || !activeStudentData || selectedRowIds.length === 0) return;
+    const count = selectedRowIds.length;
+    const confirmed = await showConfirmDialog(
+      `Hapus ${count} Baris Surah Terpilih?`,
+      `Yakin ingin menghapus ${count} baris surah yang dicentang dari daftar hafalan ${activeStudent.name}? Nilai baris lain tidak akan terpengaruh.`
+    );
+    if (!confirmed) return;
+
+    const toDeleteSet = new Set(selectedRowIds);
+    updateStudentRecord(activeStudent, (prev) => {
+      const remaining = prev.items.filter((it) => !toDeleteSet.has(it.rowId!));
+      const renumbered = remaining.map((it, idx) => ({
+        ...it,
+        no: idx + 1,
+        isCustom: true,
+      }));
+      return {
+        ...prev,
+        hasCustomSurahList: true,
+        items: renumbered,
+      };
+    });
+    setSelectedRowIds([]);
+    showSuccessToast(
+      `${count} baris surah berhasil dihapus untuk ${activeStudent.name}. Klik Simpan Data untuk menyimpan.`
+    );
+  };
+
+  const handleResetStudentToDefaultSurahList = async () => {
+    if (!activeStudent || !activeStudentData) return;
+    const confirmed = await showConfirmDialog(
+      `Kembalikan ke Daftar Bawaan untuk ${activeStudent.name}?`,
+      `Daftar surah khusus ${activeStudent.name} akan dihapus dan dikembalikan ke ${config.surahList.length} surah daftar bawaan madrasah. Keterangan & nilai pada surah yang namanya sama akan tetap dipertahankan. Lanjutkan?`
+    );
+    if (!confirmed) return;
+
+    const currentItems = activeStudentData.items;
+    const gradeMap = new Map<string, { keterangan: string; grade: TahfidzGrade }>();
+    currentItems.forEach((it) => {
+      const k = it.surahName.trim().toUpperCase();
+      if (k && !gradeMap.has(k)) {
+        gradeMap.set(k, { keterangan: it.keterangan, grade: it.grade });
+      }
+    });
+
+    const resetItems: TahfidzSurahEntry[] = config.surahList.map((surah, idx) => {
+      const k = surah.trim().toUpperCase();
+      const existing = gradeMap.get(k);
+      return {
+        no: idx + 1,
+        surahName: surah,
+        keterangan: existing?.keterangan || '',
+        grade: existing?.grade || '',
+        isCustom: false,
+        rowId: `base-${idx + 1}-${sanitizeRecordIdPart(surah)}`,
+      };
+    });
+
+    updateStudentRecord(activeStudent, (prev) => ({
+      ...prev,
+      hasCustomSurahList: false,
+      items: resetItems,
+    }));
+    setSelectedRowIds([]);
+    showSuccessToast(`Daftar surah untuk ${activeStudent.name} dikembalikan ke daftar bawaan.`);
+  };
+
+  const allRowIds = useMemo(
+    () => activeStudentData?.items.map((it) => it.rowId!).filter(Boolean) || [],
+    [activeStudentData]
+  );
+  const isAllRowsSelected =
+    allRowIds.length > 0 && allRowIds.every((id) => selectedRowIds.includes(id));
+  const isSomeRowsSelected = selectedRowIds.length > 0 && !isAllRowsSelected;
+
+  useEffect(() => {
+    if (headerCheckboxRef.current) {
+      headerCheckboxRef.current.indeterminate = isSomeRowsSelected;
+    }
+  }, [isSomeRowsSelected]);
+
+  const handleToggleSelectAllRows = () => {
+    if (isAllRowsSelected) {
+      setSelectedRowIds([]);
+    } else {
+      setSelectedRowIds([...allRowIds]);
+    }
+  };
+
+  const handleToggleSelectRow = (rowId: string) => {
+    setSelectedRowIds((prev) =>
+      prev.includes(rowId) ? prev.filter((id) => id !== rowId) : [...prev, rowId]
+    );
   };
 
   const handleApplyBulkRangeToStudent = () => {
@@ -874,9 +1135,11 @@ export const TahfidzReportView: React.FC = () => {
         keterangan: '',
         grade: '',
         isCustom: true,
+        rowId: `row-${activeStudent.id}-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
       }));
       return {
         ...prev,
+        hasCustomSurahList: true,
         items: [...prev.items, ...added],
       };
     });
@@ -891,17 +1154,19 @@ export const TahfidzReportView: React.FC = () => {
   const handleRemoveCustomRowFromStudent = (targetNo: number) => {
     if (!activeStudent) return;
     updateStudentRecord(activeStudent, (prev) => {
-      const remaining = prev.items.filter((it) => !(it.isCustom && it.no === targetNo));
+      const remaining = prev.items.filter((it) => it.no !== targetNo);
       const renumbered = remaining.map((it, idx) => ({
         ...it,
         no: idx + 1,
+        isCustom: true,
       }));
       return {
         ...prev,
+        hasCustomSurahList: true,
         items: renumbered,
       };
     });
-    showSuccessToast(`Baris tambahan No. ${targetNo} milik ${activeStudent.name} dihapus.`);
+    showSuccessToast(`Baris No. ${targetNo} milik ${activeStudent.name} dihapus.`);
   };
 
   const handleApplyBulkRangeToClass = async () => {
@@ -2648,115 +2913,198 @@ export const TahfidzReportView: React.FC = () => {
                 </div>
               </div>
 
+              {/* Batch Delete & Reset Actions Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5 bg-slate-50 border border-slate-200 rounded-2xl px-4 py-2.5 text-xs">
+                <div className="flex items-center gap-2">
+                  {selectedRowIds.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={handleDeleteSelectedRows}
+                      className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs uppercase tracking-wider flex items-center space-x-1.5 cursor-pointer shadow-xs"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Hapus Terpilih ({selectedRowIds.length})</span>
+                    </button>
+                  ) : (
+                    <span className="font-bold text-slate-500 text-[11px]">
+                      Centang beberapa baris pada tabel di bawah untuk menghapus sekaligus.
+                    </span>
+                  )}
+                  {selectedRowIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedRowIds([])}
+                      className="text-slate-500 hover:text-slate-800 font-bold text-[11px] underline cursor-pointer"
+                    >
+                      Batalkan Pilihan
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-bold text-slate-600">
+                    Daftar Surah: {activeStudentData.hasCustomSurahList ? 'Kustom Siswa Ini' : 'Bawaan Global'}
+                  </span>
+                  {activeStudentData.hasCustomSurahList && (
+                    <button
+                      type="button"
+                      onClick={handleResetStudentToDefaultSurahList}
+                      className="px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 font-bold text-[11px] flex items-center space-x-1 cursor-pointer"
+                      title="Kembalikan daftar surah siswa ini ke daftar bawaan global"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Kembalikan ke Daftar Bawaan</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
               {/* Editable Table of Surahs */}
               <div className="border border-slate-200 rounded-2xl overflow-hidden max-h-[520px] overflow-y-auto">
                 <table className="w-full text-xs border-collapse">
                   <thead className="bg-slate-100 sticky top-0 z-10 border-b border-slate-200">
                     <tr className="text-[11px] font-black uppercase tracking-wider text-slate-700">
-                      <th className="py-2.5 px-3 w-12 text-center">No</th>
-                      <th className="py-2.5 px-3 text-left">Nama Surah / Juz</th>
+                      <th className="py-2.5 px-2.5 w-10 text-center">
+                        <input
+                          ref={headerCheckboxRef}
+                          type="checkbox"
+                          checked={isAllRowsSelected}
+                          onChange={handleToggleSelectAllRows}
+                          className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                          title="Pilih semua baris"
+                        />
+                      </th>
+                      <th className="py-2.5 px-2 w-10 text-center">No</th>
+                      <th className="py-2.5 px-3 text-left">Nama Surah / Juz (Bisa Diubah Per Siswa)</th>
                       <th className="py-2.5 px-3 text-left">Keterangan Hafalan</th>
                       <th className="py-2.5 px-3 text-center w-48">Penilaian (SB/B/C/K)</th>
+                      <th className="py-2.5 px-3 text-center w-32">Aksi Baris</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {activeStudentData.items.map((item) => (
-                      <tr
-                        key={item.no}
-                        className={
-                          item.isCustom
-                            ? 'bg-indigo-50/40 hover:bg-indigo-50/70'
-                            : 'hover:bg-slate-50/70'
-                        }
-                      >
-                        <td className="py-2 px-3 text-center font-mono font-bold text-slate-500">
-                          {item.no}
-                        </td>
-                        <td className="py-2 px-3 font-black text-slate-900 uppercase">
-                          {item.isCustom ? (
+                    {activeStudentData.items.map((item, index) => {
+                      const isSelected = selectedRowIds.includes(item.rowId!);
+                      return (
+                        <tr
+                          key={item.rowId || index}
+                          className={
+                            isSelected
+                              ? 'bg-emerald-50/60 hover:bg-emerald-50/90'
+                              : item.isCustom
+                              ? 'bg-indigo-50/30 hover:bg-indigo-50/60'
+                              : 'hover:bg-slate-50/70'
+                          }
+                        >
+                          <td className="py-2 px-2.5 text-center">
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => handleToggleSelectRow(item.rowId!)}
+                              className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                            />
+                          </td>
+                          <td className="py-2 px-2 text-center font-mono font-bold text-slate-500">
+                            {item.no}
+                          </td>
+                          <td className="py-2 px-3 font-black text-slate-900 uppercase">
                             <div className="flex items-center gap-1.5">
                               <input
                                 type="text"
                                 value={item.surahName}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  updateStudentRecord(activeStudent, (prev) => ({
-                                    ...prev,
-                                    items: prev.items.map((it) =>
-                                      it.no === item.no ? { ...it, surahName: val } : it
-                                    ),
-                                  }));
-                                }}
-                                placeholder="Kosong / ketik Nama Surah..."
-                                className="w-full px-2.5 py-1 bg-white border border-indigo-300 rounded-lg text-xs font-black uppercase text-slate-900 focus:outline-hidden focus:border-indigo-600"
+                                onChange={(e) => handleUpdateSurahName(item.rowId!, e.target.value)}
+                                placeholder="Nama Surah / Juz..."
+                                className="w-full px-2.5 py-1 bg-white border border-slate-300 rounded-lg text-xs font-black uppercase text-slate-900 focus:outline-hidden focus:border-emerald-600 shadow-xs"
                               />
-                              <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 text-[9px] font-black shrink-0">
-                                TAMBAHAN
-                              </span>
                             </div>
-                          ) : (
-                            item.surahName
-                          )}
-                        </td>
-                        <td className="py-1.5 px-3">
-                          <input
-                            type="text"
-                            list="tahfidz-ket-suggestions"
-                            value={item.keterangan}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              updateStudentRecord(activeStudent, (prev) => ({
-                                ...prev,
-                                items: prev.items.map((it) =>
-                                  it.no === item.no ? { ...it, keterangan: val } : it
-                                ),
-                              }));
-                            }}
-                            placeholder="Kosong / ketik Hafal, Lancar..."
-                            className="w-full px-2.5 py-1.5 bg-slate-50 focus:bg-white border border-slate-200 rounded-lg text-xs font-semibold text-slate-900 focus:outline-hidden focus:border-emerald-500"
-                          />
-                        </td>
-                        <td className="py-1.5 px-3">
-                          <div className="flex items-center justify-center gap-1">
-                            {(['SB', 'B', 'C', 'K'] as const).map((g) => {
-                              const isSelected = item.grade === g;
-                              return (
-                                <button
-                                  key={g}
-                                  type="button"
-                                  onClick={() => {
-                                    const nextGrade: TahfidzGrade = isSelected ? '' : g;
-                                    updateStudentRecord(activeStudent, (prev) => ({
-                                      ...prev,
-                                      items: prev.items.map((it) =>
-                                        it.no === item.no ? { ...it, grade: nextGrade } : it
-                                      ),
-                                    }));
-                                  }}
-                                  className={`px-2 py-1 rounded-lg font-black text-[11px] border cursor-pointer transition-colors ${
-                                    isSelected
-                                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                                      : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-200'
-                                  }`}
-                                >
-                                  {g}
-                                </button>
-                              );
-                            })}
-                            {item.isCustom && (
+                          </td>
+                          <td className="py-1.5 px-3">
+                            <input
+                              type="text"
+                              list="tahfidz-ket-suggestions"
+                              value={item.keterangan}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                updateStudentRecord(activeStudent, (prev) => ({
+                                  ...prev,
+                                  items: prev.items.map((it) =>
+                                    it.rowId === item.rowId ? { ...it, keterangan: val } : it
+                                  ),
+                                }));
+                              }}
+                              placeholder="Kosong / ketik Hafal, Lancar..."
+                              className="w-full px-2.5 py-1.5 bg-slate-50 focus:bg-white border border-slate-200 rounded-lg text-xs font-semibold text-slate-900 focus:outline-hidden focus:border-emerald-500"
+                            />
+                          </td>
+                          <td className="py-1.5 px-3">
+                            <div className="flex items-center justify-center gap-1">
+                              {(['SB', 'B', 'C', 'K'] as const).map((g) => {
+                                const isGradeSelected = item.grade === g;
+                                return (
+                                  <button
+                                    key={g}
+                                    type="button"
+                                    onClick={() => {
+                                      const nextGrade: TahfidzGrade = isGradeSelected ? '' : g;
+                                      updateStudentRecord(activeStudent, (prev) => ({
+                                        ...prev,
+                                        items: prev.items.map((it) =>
+                                          it.rowId === item.rowId ? { ...it, grade: nextGrade } : it
+                                        ),
+                                      }));
+                                    }}
+                                    className={`px-2 py-1 rounded-lg font-black text-[11px] border cursor-pointer transition-colors ${
+                                      isGradeSelected
+                                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                                        : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-200'
+                                    }`}
+                                  >
+                                    {g}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </td>
+                          <td className="py-1.5 px-3 text-center">
+                            <div className="flex items-center justify-center gap-0.5">
                               <button
                                 type="button"
-                                onClick={() => handleRemoveCustomRowFromStudent(item.no)}
-                                title="Hapus baris tambahan ini"
-                                className="ml-1 p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 cursor-pointer"
+                                disabled={index === 0}
+                                onClick={() => handleMoveRowUp(index)}
+                                title="Pindah ke atas"
+                                className="p-1 rounded bg-slate-100 hover:bg-slate-200 disabled:opacity-30 text-slate-700 cursor-pointer"
+                              >
+                                <ChevronUp className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={index === activeStudentData.items.length - 1}
+                                onClick={() => handleMoveRowDown(index)}
+                                title="Pindah ke bawah"
+                                className="p-1 rounded bg-slate-100 hover:bg-slate-200 disabled:opacity-30 text-slate-700 cursor-pointer"
+                              >
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleInsertRowBelow(index)}
+                                title="Sisip 1 baris di bawah"
+                                className="p-1 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteSingleRow(item.rowId!, item.surahName)}
+                                title="Hapus baris ini"
+                                className="p-1 rounded bg-rose-50 hover:bg-rose-100 text-rose-600 cursor-pointer"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
                 <datalist id="tahfidz-ket-suggestions">

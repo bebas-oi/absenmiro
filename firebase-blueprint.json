@@ -264,6 +264,7 @@
         "academicYear": { "type": "string", "maxLength": 32 },
         "semesterKey": { "type": "string", "enum": ["GANJIL", "GENAP"] },
         "absentNumber": { "type": "string", "maxLength": 16 },
+        "hasCustomSurahList": { "type": "boolean" },
         "items": { "type": "array" },
         "updatedAt": { "type": "number" }
       },

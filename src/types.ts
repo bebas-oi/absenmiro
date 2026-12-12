@@ -685,6 +685,7 @@ export interface TahfidzSurahEntry {
   keterangan: string;
   grade: TahfidzGrade;
   isCustom?: boolean;
+  rowId?: string;
 }
 
 export interface TahfidzStudentRecord {
@@ -694,6 +695,7 @@ export interface TahfidzStudentRecord {
   academicYear: string;
   semesterKey: 'GANJIL' | 'GENAP';
   absentNumber?: string;
+  hasCustomSurahList?: boolean;
   items: TahfidzSurahEntry[];
   updatedAt: number;
 }
@@ -891,6 +893,7 @@ export interface EkstraTeacherAttendanceEntry {
   date: string; // YYYY-MM-DD
   ekskulName: string;
   className?: string;
+  teachingClass?: string;
   scheduleInfo?: string;
   teacherId: string;
   teacherName: string;

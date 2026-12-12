@@ -150,7 +150,7 @@ service cloud.firestore {
           'id', 'studentId', 'className', 'academicYear', 'semesterKey', 'items', 'updatedAt'
         ])
         && request.resource.data.keys().hasOnly([
-          'id', 'studentId', 'className', 'academicYear', 'semesterKey', 'absentNumber', 'items', 'updatedAt'
+          'id', 'studentId', 'className', 'academicYear', 'semesterKey', 'absentNumber', 'hasCustomSurahList', 'items', 'updatedAt'
         ])
         && request.resource.data.id == recordId
         && request.resource.data.studentId is string && request.resource.data.studentId.size() <= 128
@@ -158,6 +158,7 @@ service cloud.firestore {
         && request.resource.data.academicYear is string && request.resource.data.academicYear.size() <= 32
         && request.resource.data.semesterKey in ['GANJIL', 'GENAP']
         && (!('absentNumber' in request.resource.data) || (request.resource.data.absentNumber is string && request.resource.data.absentNumber.size() <= 16))
+        && (!('hasCustomSurahList' in request.resource.data) || request.resource.data.hasCustomSurahList is bool)
         && request.resource.data.items is list && request.resource.data.items.size() <= 80
         && request.resource.data.updatedAt is number;
       allow delete: if recordId is string && recordId.size() > 0 && recordId.size() <= 160;

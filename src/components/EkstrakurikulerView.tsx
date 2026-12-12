@@ -336,6 +336,57 @@ function formatClassDisplayLabel(cls: string | undefined | null): string {
   return /^kelas\b/i.test(trimmed) ? trimmed : `Kelas ${trimmed}`;
 }
 
+function resolveEntryTeachingClass(
+  rec: { teachingClass?: string; className?: string } | undefined | null,
+  targetClassesText?: string
+): { key: string; label: string; isAll: boolean; rawValue: string } {
+  const explicit = String(rec?.teachingClass ?? '').trim();
+  const legacy = String(rec?.className ?? '').trim();
+
+  if (explicit) {
+    if (isAllTargetClassValue(explicit)) {
+      return {
+        key: 'all_target',
+        label: targetClassesText ? `Semua Kelas Sasaran (${targetClassesText})` : 'Semua Kelas Sasaran',
+        isAll: true,
+        rawValue: 'ALL_TARGET',
+      };
+    }
+    const cleanKey = normalizeClassKey(explicit);
+    return {
+      key: cleanKey,
+      label: formatClassDisplayLabel(explicit),
+      isAll: false,
+      rawValue: formatClassDisplayLabel(explicit),
+    };
+  }
+
+  if (legacy) {
+    if (isAllTargetClassValue(legacy)) {
+      return {
+        key: 'all_target',
+        label: targetClassesText ? `Semua Kelas Sasaran (${targetClassesText})` : 'Semua Kelas Sasaran',
+        isAll: true,
+        rawValue: 'ALL_TARGET',
+      };
+    }
+    const cleanKey = normalizeClassKey(legacy);
+    return {
+      key: cleanKey,
+      label: formatClassDisplayLabel(legacy),
+      isAll: false,
+      rawValue: formatClassDisplayLabel(legacy),
+    };
+  }
+
+  return {
+    key: 'all_target',
+    label: targetClassesText ? `Semua Kelas Sasaran (${targetClassesText})` : 'Semua Kelas Sasaran',
+    isAll: true,
+    rawValue: 'ALL_TARGET',
+  };
+}
+
 function resolveTargetClassesForText(
   targetText: string | undefined | null,
   allClasses: string[]
@@ -1796,7 +1847,12 @@ export const EkstrakurikulerView: React.FC = () => {
         return false;
       }
       if (selectedClassKey) {
-        return normalizeClassKey(rec.className) === selectedClassKey;
+        const teachingInfo = resolveEntryTeachingClass(rec);
+        if (teachingInfo.isAll) {
+          const meta = resolveActivityMeta(rec.ekskulName);
+          return meta.targetClassList.some((c) => normalizeClassKey(c) === selectedClassKey);
+        }
+        return teachingInfo.key === selectedClassKey;
       }
       return true;
     });
@@ -1896,29 +1952,33 @@ export const EkstrakurikulerView: React.FC = () => {
       const slotCoordKey = normalizeNameKey(slot.coordinatorName);
 
       const alreadySaved = savedMatching.some((rec) => {
-        if (
-          normalizeEkskulKey(rec.ekskulName) !== slotEkskulKey ||
-          normalizeNameKey(rec.teacherName) !== slotCoordKey
-        ) {
-          return false;
-        }
-        if (selectedClassKey) {
-          return normalizeClassKey(rec.className) === selectedClassKey;
-        }
-        return !rec.className || isAllTargetClassValue(rec.className);
+        return (
+          normalizeEkskulKey(rec.ekskulName) === slotEkskulKey &&
+          normalizeNameKey(rec.teacherName) === slotCoordKey
+        );
       });
 
       if (!alreadySaved) {
         const matchedTeacher = teachers.find(
           (t) => normalizeNameKey(t.name) === slotCoordKey
         );
+        const initialTeachingClass =
+          teacherAttClass === 'ALL_TARGET'
+            ? 'ALL_TARGET'
+            : formatClassDisplayLabel(teacherAttClass);
+        const initialClassName =
+          teacherAttClass === 'ALL_TARGET'
+            ? slot.classLabel
+            : formatClassDisplayLabel(teacherAttClass);
+
         rows.push({
           isAutoPreview: true,
           entry: {
             id: `auto-eta-${teacherAttDate}-${slotEkskulKey}-${normalizeClassKey(slot.classLabel)}-${idx}`,
             date: teacherAttDate,
             ekskulName: slot.ekskulName,
-            className: slot.classLabel,
+            className: initialClassName,
+            teachingClass: initialTeachingClass,
             scheduleInfo: slot.scheduleInfo,
             teacherId: matchedTeacher?.id || `sched-pembina-${idx}`,
             teacherName: slot.coordinatorName,
@@ -2118,32 +2178,50 @@ export const EkstrakurikulerView: React.FC = () => {
     const additions: EkstraTeacherAttendanceEntry[] = [];
 
     rowsToInclude.forEach((row, idx) => {
+      // 1. If row already exists in nextList by its explicit id:
+      if (!row.isAutoPreview) {
+        const existIdx = nextList.findIndex((r) => r.id === row.entry.id);
+        if (existIdx >= 0) {
+          nextList[existIdx] = {
+            ...nextList[existIdx],
+            ...row.entry,
+            status: overrideStatus || row.entry.status,
+          };
+          return;
+        }
+      }
+
+      // 2. Otherwise match by composite key (date + ekskul + teacher + teachingClass):
       const rowEkskulKey = normalizeEkskulKey(row.entry.ekskulName);
       const rowTeacherKey = normalizeNameKey(row.entry.teacherName);
-      const rowClassKey = normalizeClassKey(row.entry.className);
-      const rowIsAllTarget = isAllTargetClassValue(row.entry.className);
+      const rowTeachingInfo = resolveEntryTeachingClass(row.entry);
 
       const existingIdx = nextList.findIndex((rec) => {
         if (rec.date !== row.entry.date) return false;
         if (normalizeEkskulKey(rec.ekskulName) !== rowEkskulKey) return false;
         if (normalizeNameKey(rec.teacherName) !== rowTeacherKey) return false;
-        if (rowIsAllTarget) {
-          return !rec.className || isAllTargetClassValue(rec.className);
-        }
-        return normalizeClassKey(rec.className) === rowClassKey;
+        const recTeachingInfo = resolveEntryTeachingClass(rec);
+        if (rowTeachingInfo.isAll && recTeachingInfo.isAll) return true;
+        return rowTeachingInfo.key === recTeachingInfo.key;
       });
 
       if (existingIdx >= 0) {
         if (overrideStatus) {
           nextList[existingIdx] = {
             ...nextList[existingIdx],
+            ...row.entry,
             status: overrideStatus,
+          };
+        } else {
+          nextList[existingIdx] = {
+            ...nextList[existingIdx],
+            ...row.entry,
           };
         }
       } else {
         additions.push({
           ...row.entry,
-          id: `eta-${row.entry.date}-${Date.now()}-${idx}`,
+          id: `eta-${row.entry.date}-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
           status: overrideStatus || row.entry.status,
         });
       }
@@ -2182,20 +2260,24 @@ export const EkstrakurikulerView: React.FC = () => {
     const chosenEkskul =
       teacherAttEkskul !== 'ALL' ? teacherAttEkskul : activeEkskulNames[0] || 'Ekstrakurikuler';
     const meta = resolveActivityMeta(chosenEkskul);
-    const chosenClass =
-      teacherAttClass === 'ALL_TARGET'
-        ? `Semua Kelas Sasaran (${meta.targetClassesText})`
-        : formatClassDisplayLabel(teacherAttClass);
+    const isAll = teacherAttClass === 'ALL_TARGET';
+    const chosenTeachingClass = isAll ? 'ALL_TARGET' : formatClassDisplayLabel(teacherAttClass);
+    const chosenClass = isAll
+      ? `Semua Kelas Sasaran (${meta.targetClassesText})`
+      : formatClassDisplayLabel(teacherAttClass);
 
     const exists = workspaceRef.current.teacherAttendance.some(
       (rec) =>
         rec.date === teacherAttDate &&
         normalizeEkskulKey(rec.ekskulName) === normalizeEkskulKey(chosenEkskul) &&
         normalizeNameKey(rec.teacherName) === normalizeNameKey(found.name) &&
-        normalizeClassKey(rec.className) === normalizeClassKey(chosenClass)
+        resolveEntryTeachingClass(rec).key ===
+          resolveEntryTeachingClass({ teachingClass: chosenTeachingClass }).key
     );
     if (exists) {
-      showWarningToast(`${found.name} sudah tercatat untuk kegiatan & kelas ini pada tanggal tersebut.`);
+      showWarningToast(
+        `${found.name} sudah tercatat untuk ${chosenClass} pada tanggal tersebut. Pilih kelas ajar lain atau klik tombol + Kelas Lain.`
+      );
       return;
     }
 
@@ -2203,10 +2285,11 @@ export const EkstrakurikulerView: React.FC = () => {
       ...prev,
       teacherAttendance: [
         {
-          id: `eta-${Date.now()}`,
+          id: `eta-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           date: teacherAttDate,
           ekskulName: chosenEkskul,
           className: chosenClass,
+          teachingClass: chosenTeachingClass,
           scheduleInfo: meta.scheduleTimeLabel,
           teacherId: found.id,
           teacherName: found.name,
@@ -2224,7 +2307,94 @@ export const EkstrakurikulerView: React.FC = () => {
       ],
     }));
     setCustomTeacherId('');
-    showSuccessToast(`${found.name} ditambahkan ke draf. Klik Simpan Presensi untuk menyimpan ke cloud.`);
+    showSuccessToast(
+      `${found.name} (${chosenClass}) ditambahkan ke draf. Klik Simpan Presensi untuk menyimpan ke cloud.`
+    );
+  };
+
+  const handleDuplicateTeacherRowForOtherClass = (row: TeacherSessionDisplayRow) => {
+    const rec = row.entry;
+    const meta = resolveActivityMeta(rec.ekskulName);
+
+    // Find which target classes this teacher already has for this date & activity
+    const existingClassKeys = new Set(
+      workspaceRef.current.teacherAttendance
+        .filter(
+          (r) =>
+            r.date === teacherAttDate &&
+            normalizeEkskulKey(r.ekskulName) === normalizeEkskulKey(rec.ekskulName) &&
+            normalizeNameKey(r.teacherName) === normalizeNameKey(rec.teacherName)
+        )
+        .map((r) => resolveEntryTeachingClass(r).key)
+    );
+
+    // Also include current row's teaching class
+    existingClassKeys.add(resolveEntryTeachingClass(rec).key);
+
+    // Pick next unused target class from meta.targetClassList
+    const nextTargetClass =
+      meta.targetClassList.find((cls) => !existingClassKeys.has(normalizeClassKey(cls))) ||
+      meta.targetClassList[0] ||
+      allRealClasses[0] ||
+      'Kelas 4A';
+
+    const nextTeachingClass = formatClassDisplayLabel(nextTargetClass);
+    const newEntry: EkstraTeacherAttendanceEntry = {
+      ...rec,
+      id: `eta-${teacherAttDate}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      teachingClass: nextTeachingClass,
+      className: nextTeachingClass,
+      status: 'HADIR',
+      notes: '',
+    };
+
+    updateWorkspace((prev) => {
+      if (row.isAutoPreview) {
+        const materializedSource: EkstraTeacherAttendanceEntry = {
+          ...rec,
+          id: `eta-${teacherAttDate}-${Date.now()}-src-${Math.random().toString(36).slice(2, 6)}`,
+          teachingClass:
+            rec.teachingClass ||
+            (teacherAttClass === 'ALL_TARGET'
+              ? 'ALL_TARGET'
+              : formatClassDisplayLabel(teacherAttClass)),
+          className:
+            rec.className ||
+            (teacherAttClass === 'ALL_TARGET'
+              ? `Semua Kelas Sasaran (${meta.targetClassesText})`
+              : formatClassDisplayLabel(teacherAttClass)),
+        };
+        return {
+          ...prev,
+          teacherAttendance: [newEntry, materializedSource, ...prev.teacherAttendance],
+        };
+      }
+      return {
+        ...prev,
+        teacherAttendance: [newEntry, ...prev.teacherAttendance],
+      };
+    });
+
+    showSuccessToast(
+      `Baris ${rec.teacherName} untuk ${nextTeachingClass} ditambahkan. Klik Simpan Presensi untuk menyimpan ke cloud.`
+    );
+  };
+
+  const handleUpdateTeacherTeachingClass = (
+    row: TeacherSessionDisplayRow,
+    newClassVal: string
+  ) => {
+    const meta = resolveActivityMeta(row.entry.ekskulName);
+    const isAll = isAllTargetClassValue(newClassVal);
+    const teachingClass = isAll ? 'ALL_TARGET' : formatClassDisplayLabel(newClassVal);
+    const className = isAll
+      ? `Semua Kelas Sasaran (${meta.targetClassesText})`
+      : formatClassDisplayLabel(newClassVal);
+
+    handleUpdateTeacherAttRow(row, {
+      teachingClass,
+      className,
+    });
   };
 
   const handleUpdateTeacherAttRow = (
@@ -2241,31 +2411,11 @@ export const EkstrakurikulerView: React.FC = () => {
         };
       }
 
-      const rowEkskulKey = normalizeEkskulKey(row.entry.ekskulName);
-      const rowTeacherKey = normalizeNameKey(row.entry.teacherName);
-      const rowClassKey = normalizeClassKey(row.entry.className);
-      const rowIsAllTarget = isAllTargetClassValue(row.entry.className);
-
-      const existingIdx = prev.teacherAttendance.findIndex((rec) => {
-        if (rec.date !== row.entry.date) return false;
-        if (normalizeEkskulKey(rec.ekskulName) !== rowEkskulKey) return false;
-        if (normalizeNameKey(rec.teacherName) !== rowTeacherKey) return false;
-        if (rowIsAllTarget) {
-          return !rec.className || isAllTargetClassValue(rec.className);
-        }
-        return normalizeClassKey(rec.className) === rowClassKey;
-      });
-
-      if (existingIdx >= 0) {
-        const updated = [...prev.teacherAttendance];
-        updated[existingIdx] = { ...updated[existingIdx], ...patch };
-        return { ...prev, teacherAttendance: updated };
-      }
-
+      // Materialize auto preview row into real entry
       const materialized: EkstraTeacherAttendanceEntry = {
         ...row.entry,
         ...patch,
-        id: `eta-${row.entry.date}-${Date.now()}`,
+        id: `eta-${row.entry.date}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       };
       return {
         ...prev,
@@ -2963,29 +3113,43 @@ export const EkstrakurikulerView: React.FC = () => {
         }
 
         const buildTeacherClassGroups = (): TeacherClassGroup[] => {
-          if (teacherAttClass !== 'ALL_TARGET') {
-            return [
-              {
-                classKey: normalizeClassKey(teacherAttClass),
-                classLabel: formatClassDisplayLabel(teacherAttClass),
-                rows: teacherLandscapeRows,
-              },
-            ];
-          }
+          const isDateInPeriod = (dateIso: string): boolean => {
+            if (!dateIso) return false;
+            if (teacherPrintPeriodMode === 'bulan') {
+              return dateIso.startsWith(teacherPrintMonth);
+            }
+            const start = teacherPrintStartDate || '';
+            const end = teacherPrintEndDate || '';
+            if (start && dateIso < start) return false;
+            if (end && dateIso > end) return false;
+            return true;
+          };
+
+          // Period-scoped saved records from workspace.teacherAttendance
+          const periodSavedTeacherRecords = workspace.teacherAttendance.filter((rec) => {
+            if (!isDateInPeriod(rec.date)) return false;
+            if (teacherAttEkskul !== 'ALL') {
+              return normalizeEkskulKey(rec.ekskulName) === normalizeEkskulKey(teacherAttEkskul);
+            }
+            return true;
+          });
+
+          // Also incorporate current active session draft entries if the session date is within the print period
+          const activeSessionRecordsInPeriod = isDateInPeriod(teacherAttDate)
+            ? teacherSessionRows.map((r) => r.entry).filter((rec) => {
+                if (teacherAttEkskul !== 'ALL') {
+                  return normalizeEkskulKey(rec.ekskulName) === normalizeEkskulKey(teacherAttEkskul);
+                }
+                return true;
+              })
+            : [];
 
           const targetClassesSource =
-            teacherAttEkskul === 'ALL' ? allRealClasses : teacherAvailableClasses;
-
-          if (targetClassesSource.length <= 1) {
-            const singleCls = targetClassesSource[0];
-            return [
-              {
-                classKey: singleCls ? normalizeClassKey(singleCls) : 'all',
-                classLabel: singleCls ? formatClassDisplayLabel(singleCls) : teacherSelectedClassLabel,
-                rows: teacherLandscapeRows,
-              },
-            ];
-          }
+            teacherAttClass !== 'ALL_TARGET'
+              ? [teacherAttClass]
+              : teacherAttEkskul === 'ALL'
+              ? allRealClasses
+              : teacherAvailableClasses;
 
           const groups: TeacherClassGroup[] = [];
 
@@ -3006,42 +3170,98 @@ export const EkstrakurikulerView: React.FC = () => {
                 if (!schedMeta.targetClassList.some((c) => normalizeClassKey(c) === clsKey)) {
                   return;
                 }
-                const coordName = sched.coordinatorName.trim() || schedMeta.coordinatorName;
-                if (!coordName) return;
-                const key = `${normalizeEkskulKey(sched.ekskulName)}::${normalizeNameKey(coordName)}`;
+                const schedEkskulKey = normalizeEkskulKey(sched.ekskulName);
                 const weekdays = parseWeekdaysFromDayText(sched.day);
                 const slotText = sched.timeStart
                   ? `${sched.day} ${sched.timeStart}–${sched.timeEnd}`
                   : sched.day;
 
-                const existing = grouped.get(key);
-                if (existing) {
-                  weekdays.forEach((d) => {
-                    if (!existing.scheduledWeekdays.includes(d)) existing.scheduledWeekdays.push(d);
-                  });
-                  if (slotText && !existing.scheduleInfo.includes(slotText)) {
-                    existing.scheduleInfo = existing.scheduleInfo
-                      ? `${existing.scheduleInfo}, ${slotText}`
-                      : slotText;
-                  }
-                  return;
-                }
-
-                const matchedTeacher = teachers.find(
-                  (t) => normalizeNameKey(t.name) === normalizeNameKey(coordName)
-                );
-
-                grouped.set(key, {
-                  teacherName: coordName,
-                  nip:
-                    schedMeta.coordinatorNip ||
-                    (matchedTeacher?.nip ? formatNip(matchedTeacher.nip) : ''),
-                  roleLabel: `Pembina ${sched.ekskulName.trim()}`,
-                  ekskulName: sched.ekskulName.trim(),
-                  classLabel: clsLabel,
-                  scheduleInfo: slotText,
-                  scheduledWeekdays: [...weekdays],
+                // Match saved/session records for this activity that apply to this class
+                const matchingRecords = [
+                  ...periodSavedTeacherRecords,
+                  ...activeSessionRecordsInPeriod,
+                ].filter((r) => {
+                  if (normalizeEkskulKey(r.ekskulName) !== schedEkskulKey) return false;
+                  const info = resolveEntryTeachingClass(r, schedMeta.targetClassesText);
+                  return info.isAll || info.key === clsKey;
                 });
+
+                if (matchingRecords.length > 0) {
+                  matchingRecords.forEach((rec) => {
+                    const teacherName = rec.teacherName.trim();
+                    if (!teacherName) return;
+                    const key = `${schedEkskulKey}::${normalizeNameKey(teacherName)}`;
+                    const info = resolveEntryTeachingClass(rec, schedMeta.targetClassesText);
+                    const rowClassLabel = info.isAll
+                      ? (schedMeta.targetClassesText
+                          ? `Semua Kelas Sasaran (${schedMeta.targetClassesText})`
+                          : 'Semua Kelas Sasaran')
+                      : clsLabel;
+
+                    const existing = grouped.get(key);
+                    if (existing) {
+                      weekdays.forEach((d) => {
+                        if (!existing.scheduledWeekdays.includes(d)) existing.scheduledWeekdays.push(d);
+                      });
+                      if (slotText && !existing.scheduleInfo.includes(slotText)) {
+                        existing.scheduleInfo = existing.scheduleInfo
+                          ? `${existing.scheduleInfo}, ${slotText}`
+                          : slotText;
+                      }
+                      return;
+                    }
+
+                    const matchedTeacher = teachers.find(
+                      (t) => normalizeNameKey(t.name) === normalizeNameKey(teacherName)
+                    );
+
+                    grouped.set(key, {
+                      teacherName,
+                      nip:
+                        (rec.teacherNip ? formatNip(rec.teacherNip) : '') ||
+                        schedMeta.coordinatorNip ||
+                        (matchedTeacher?.nip ? formatNip(matchedTeacher.nip) : ''),
+                      roleLabel: rec.roleLabel || `Pembina ${sched.ekskulName.trim()}`,
+                      ekskulName: sched.ekskulName.trim(),
+                      classLabel: rowClassLabel,
+                      scheduleInfo: rec.scheduleInfo || slotText,
+                      scheduledWeekdays: [...weekdays],
+                    });
+                  });
+                } else {
+                  // Fallback to scheduled coordinator
+                  const coordName = sched.coordinatorName.trim() || schedMeta.coordinatorName;
+                  if (!coordName) return;
+                  const key = `${schedEkskulKey}::${normalizeNameKey(coordName)}`;
+                  const existing = grouped.get(key);
+                  if (existing) {
+                    weekdays.forEach((d) => {
+                      if (!existing.scheduledWeekdays.includes(d)) existing.scheduledWeekdays.push(d);
+                    });
+                    if (slotText && !existing.scheduleInfo.includes(slotText)) {
+                      existing.scheduleInfo = existing.scheduleInfo
+                        ? `${existing.scheduleInfo}, ${slotText}`
+                        : slotText;
+                    }
+                    return;
+                  }
+
+                  const matchedTeacher = teachers.find(
+                    (t) => normalizeNameKey(t.name) === normalizeNameKey(coordName)
+                  );
+
+                  grouped.set(key, {
+                    teacherName: coordName,
+                    nip:
+                      schedMeta.coordinatorNip ||
+                      (matchedTeacher?.nip ? formatNip(matchedTeacher.nip) : ''),
+                    roleLabel: `Pembina ${sched.ekskulName.trim()}`,
+                    ekskulName: sched.ekskulName.trim(),
+                    classLabel: clsLabel,
+                    scheduleInfo: slotText,
+                    scheduledWeekdays: [...weekdays],
+                  });
+                }
               });
 
               const groupRows = Array.from(grouped.values());
@@ -3049,11 +3269,93 @@ export const EkstrakurikulerView: React.FC = () => {
                 groups.push({ classKey: clsKey, classLabel: clsLabel, rows: groupRows });
               }
             } else {
-              const groupRows = teacherLandscapeRows.map((row) => ({
-                ...row,
-                classLabel: clsLabel,
-              }));
-              groups.push({ classKey: clsKey, classLabel: clsLabel, rows: groupRows });
+              // Single activity
+              const meta = teacherActivityMeta || resolveActivityMeta(teacherAttEkskul);
+              const actEkskulKey = normalizeEkskulKey(teacherAttEkskul);
+              const activityWeekdays: number[] = [];
+              meta.scheduleMatches.forEach((s) => {
+                parseWeekdaysFromDayText(s.day).forEach((d) => {
+                  if (!activityWeekdays.includes(d)) activityWeekdays.push(d);
+                });
+              });
+              if (activityWeekdays.length === 0 && meta.pj?.scheduleDay) {
+                parseWeekdaysFromDayText(meta.pj.scheduleDay).forEach((d) => {
+                  if (!activityWeekdays.includes(d)) activityWeekdays.push(d);
+                });
+              }
+
+              const matchingRecords = [
+                ...periodSavedTeacherRecords,
+                ...activeSessionRecordsInPeriod,
+              ].filter((r) => {
+                if (normalizeEkskulKey(r.ekskulName) !== actEkskulKey) return false;
+                const info = resolveEntryTeachingClass(r, meta.targetClassesText);
+                return info.isAll || info.key === clsKey;
+              });
+
+              const grouped = new Map<string, TeacherLandscapeRow>();
+
+              if (matchingRecords.length > 0) {
+                matchingRecords.forEach((rec) => {
+                  const teacherName = rec.teacherName.trim();
+                  if (!teacherName) return;
+                  const key = normalizeNameKey(teacherName);
+                  const info = resolveEntryTeachingClass(rec, meta.targetClassesText);
+                  const rowClassLabel = info.isAll
+                    ? (meta.targetClassesText
+                        ? `Semua Kelas Sasaran (${meta.targetClassesText})`
+                        : 'Semua Kelas Sasaran')
+                    : clsLabel;
+
+                  if (grouped.has(key)) return;
+
+                  const matchedTeacher = teachers.find(
+                    (t) => normalizeNameKey(t.name) === normalizeNameKey(teacherName)
+                  );
+
+                  grouped.set(key, {
+                    teacherName,
+                    nip:
+                      (rec.teacherNip ? formatNip(rec.teacherNip) : '') ||
+                      (normalizeNameKey(teacherName) === normalizeNameKey(meta.coordinatorName)
+                        ? meta.coordinatorNip
+                        : '') ||
+                      (matchedTeacher?.nip ? formatNip(matchedTeacher.nip) : ''),
+                    roleLabel:
+                      rec.roleLabel ||
+                      (normalizeNameKey(teacherName) === normalizeNameKey(meta.coordinatorName)
+                        ? `Pembina ${meta.canonicalName}`
+                        : `Guru Pembina ${meta.canonicalName}`),
+                    ekskulName: meta.canonicalName,
+                    classLabel: rowClassLabel,
+                    scheduleInfo: rec.scheduleInfo || meta.scheduleTimeLabel || 'Sesuai Jadwal',
+                    scheduledWeekdays: activityWeekdays,
+                  });
+                });
+              } else {
+                // Fallback to scheduled coordinator
+                if (meta.coordinatorName) {
+                  const matchedTeacher = teachers.find(
+                    (t) => normalizeNameKey(t.name) === normalizeNameKey(meta.coordinatorName)
+                  );
+                  grouped.set(normalizeNameKey(meta.coordinatorName), {
+                    teacherName: meta.coordinatorName,
+                    nip:
+                      meta.coordinatorNip ||
+                      (matchedTeacher?.nip ? formatNip(matchedTeacher.nip) : ''),
+                    roleLabel: `Pembina ${meta.canonicalName}`,
+                    ekskulName: meta.canonicalName,
+                    classLabel: clsLabel,
+                    scheduleInfo: meta.scheduleTimeLabel || 'Sesuai Jadwal',
+                    scheduledWeekdays: activityWeekdays,
+                  });
+                }
+              }
+
+              const groupRows = Array.from(grouped.values());
+              if (groupRows.length > 0) {
+                groups.push({ classKey: clsKey, classLabel: clsLabel, rows: groupRows });
+              }
             }
           });
 
@@ -3292,7 +3594,7 @@ export const EkstrakurikulerView: React.FC = () => {
                     <tr>
                       <th style="width:${noWidth};">No</th>
                       <th style="width:${namaWidth};">Nama Guru / Pembina</th>
-                      <th style="width:${kegWidth};">Kegiatan / Kelas</th>
+                      <th style="width:${kegWidth};">Kegiatan / Kelas Ajar</th>
                       ${headerDateCells}
                       <th style="width:${ketWidth};">Keterangan</th>
                     </tr>
@@ -3339,7 +3641,7 @@ export const EkstrakurikulerView: React.FC = () => {
             <td style="text-align:center;">${i + 1}</td>
             <td style="font-weight:700;">${escHtml(r.teacherName)}<br/><span style="font-size:9.5px;font-weight:400;">${escHtml(r.roleLabel)}</span></td>
             <td>${escHtml(r.ekskulName)}</td>
-            <td style="text-align:center;">${escHtml(r.className || teacherSelectedClassLabel)}</td>
+            <td style="text-align:center;">${escHtml(resolveEntryTeachingClass(r, teacherActivityMeta?.targetClassesText).label)}</td>
             <td style="text-align:center;">${escHtml(r.scheduleInfo || `${r.timeIn || ''}–${r.timeOut || ''}`)}</td>
             <td style="text-align:center;">H / I / S / A</td>
             <td style="height:28px;">${
@@ -3357,7 +3659,7 @@ export const EkstrakurikulerView: React.FC = () => {
             <td style="text-align:center;">${i + 1}</td>
             <td style="font-weight:700;">${escHtml(r.teacherName)}<br/><span style="font-size:9.5px;font-weight:400;">${escHtml(r.roleLabel)}</span></td>
             <td>${escHtml(r.ekskulName)}</td>
-            <td style="text-align:center;">${escHtml(r.className || teacherSelectedClassLabel)}</td>
+            <td style="text-align:center;">${escHtml(resolveEntryTeachingClass(r, teacherActivityMeta?.targetClassesText).label)}</td>
             <td style="text-align:center;">${escHtml(r.scheduleInfo || `${r.timeIn || ''}–${r.timeOut || ''}`)}</td>
             <td style="text-align:center;font-weight:700;">${escHtml(r.status)}</td>
             <td>${escHtml(r.notes || r.topic || '-')}</td>
@@ -5078,7 +5380,7 @@ export const EkstrakurikulerView: React.FC = () => {
                 <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
                   <th className="py-2.5 px-3 w-10 text-center">No</th>
                   <th className="py-2.5 px-3">Nama Guru / Jabatan</th>
-                  <th className="py-2.5 px-3">Kegiatan &amp; Kelas</th>
+                  <th className="py-2.5 px-3 min-w-[190px]">Kegiatan &amp; Kelas Ajar</th>
                   <th className="py-2.5 px-3">Hari / Jam Jadwal</th>
                   <th className="py-2.5 px-3">Materi Pembinaan</th>
                   <th className="py-2.5 px-3 w-32">Status</th>
@@ -5106,9 +5408,45 @@ export const EkstrakurikulerView: React.FC = () => {
                           <div className="text-[11px] text-slate-500">{rec.roleLabel}</div>
                         </td>
                         <td className="py-2 px-3">
-                          <div className="font-bold text-emerald-800">{rec.ekskulName}</div>
-                          <div className="text-[11px] font-semibold text-slate-600">
-                            {rec.className || teacherSelectedClassLabel}
+                          <div className="font-bold text-emerald-800 leading-tight">{rec.ekskulName}</div>
+                          <div className="mt-1">
+                            {(() => {
+                              const rowMeta = resolveActivityMeta(rec.ekskulName);
+                              const teachingInfo = resolveEntryTeachingClass(
+                                rec,
+                                rowMeta.targetClassesText
+                              );
+                              const availableClassOptions =
+                                rowMeta.targetClassList.length > 0
+                                  ? rowMeta.targetClassList
+                                  : allRealClasses;
+                              const currentSelectVal = teachingInfo.isAll
+                                ? 'ALL_TARGET'
+                                : teachingInfo.rawValue;
+
+                              return (
+                                <select
+                                  value={currentSelectVal}
+                                  onChange={(e) =>
+                                    handleUpdateTeacherTeachingClass(row, e.target.value)
+                                  }
+                                  className="w-full max-w-[210px] px-2 py-1 bg-white border border-slate-200 rounded-md text-[11px] font-semibold text-slate-800 cursor-pointer shadow-xs focus:ring-1 focus:ring-emerald-500 focus:border-emerald-500"
+                                  title="Pilih kelas ajar untuk guru ini pada kegiatan dan tanggal ini"
+                                >
+                                  <option value="ALL_TARGET">
+                                    Semua Kelas Sasaran {rowMeta.targetClassesText ? `(${rowMeta.targetClassesText})` : ''}
+                                  </option>
+                                  {availableClassOptions.map((cls) => {
+                                    const displayLabel = formatClassDisplayLabel(cls);
+                                    return (
+                                      <option key={cls} value={displayLabel}>
+                                        {displayLabel}
+                                      </option>
+                                    );
+                                  })}
+                                </select>
+                              );
+                            })()}
                           </div>
                         </td>
                         <td className="py-2 px-3 whitespace-nowrap">
@@ -5175,20 +5513,31 @@ export const EkstrakurikulerView: React.FC = () => {
                           />
                         </td>
                         <td className="py-2 px-3 text-right whitespace-nowrap">
-                          {row.isAutoPreview ? (
-                            <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
-                              Otomatis
-                            </span>
-                          ) : (
+                          <div className="flex items-center justify-end gap-1.5">
                             <button
                               type="button"
-                              onClick={() => handleDeleteTeacherAtt(rec.id)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
-                              title="Hapus Baris Tersimpan"
+                              onClick={() => handleDuplicateTeacherRowForOtherClass(row)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 cursor-pointer transition-colors"
+                              title="Tambah baris untuk guru ini di kelas ajar yang lain pada tanggal yang sama"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              <Plus className="w-3 h-3" />
+                              <span>Kelas Lain</span>
                             </button>
-                          )}
+                            {row.isAutoPreview ? (
+                              <span className="text-[10px] font-bold text-slate-500 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-md">
+                                Otomatis
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteTeacherAtt(rec.id)}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer transition-colors"
+                                title="Hapus Baris Tersimpan"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
