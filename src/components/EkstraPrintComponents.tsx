@@ -677,11 +677,11 @@ export const EkstraInteractiveSignatureBlock: React.FC<InteractiveSignatureBlock
   );
 };
 
-interface EkstraPreviewPage {
+export interface EkstraPreviewPage {
   id: string;
   kopHtml: string;
   bodyHtml: string;
-  signatureSpec: EkstraSignatureSpec;
+  signatureSpec?: EkstraSignatureSpec;
 }
 
 interface EkstraPrintStudioModalProps {
@@ -1442,13 +1442,15 @@ export const EkstraPrintStudioModal: React.FC<EkstraPrintStudioModalProps> = ({
                   )}
                   {page.kopHtml && <div dangerouslySetInnerHTML={{ __html: page.kopHtml }} />}
                   <div dangerouslySetInnerHTML={{ __html: page.bodyHtml }} />
-                  <EkstraInteractiveSignatureBlock
-                    spec={page.signatureSpec}
-                    prefs={prefs}
-                    assets={assets}
-                    onUpdatePrefs={onUpdatePrefs}
-                    interactive={true}
-                  />
+                  {page.signatureSpec && (
+                    <EkstraInteractiveSignatureBlock
+                      spec={page.signatureSpec}
+                      prefs={prefs}
+                      assets={assets}
+                      onUpdatePrefs={onUpdatePrefs}
+                      interactive={true}
+                    />
+                  )}
                 </div>
               ))}
             </div>

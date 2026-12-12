@@ -55,6 +55,7 @@ import { showConfirmDialog, showSuccessToast, showWarningToast } from '../utils/
 import {
   DEFAULT_EKSTRA_PRINT_PREFS,
   EkstraInteractiveSignatureBlock,
+  EkstraPreviewPage,
   EkstraPrintAssetPrefs,
   EkstraPrintStudioModal,
   EkstraSignatureSpec,
@@ -196,6 +197,21 @@ const MONTHS_ID = [
   'Desember',
 ];
 
+const SHORT_MONTHS_ID = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'Mei',
+  'Jun',
+  'Jul',
+  'Agu',
+  'Sep',
+  'Okt',
+  'Nov',
+  'Des',
+];
+
 const PRINT_WEEKDAY_LABELS: Record<number, string> = {
   0: 'Minggu',
   1: 'Senin',
@@ -206,6 +222,8 @@ const PRINT_WEEKDAY_LABELS: Record<number, string> = {
   6: 'Sabtu',
 };
 
+type PrintPeriodMode = 'bulan' | 'rentang';
+
 function getTodayIso(): string {
   const now = new Date();
   const y = now.getFullYear();
@@ -214,12 +232,37 @@ function getTodayIso(): string {
   return `${y}-${m}-${d}`;
 }
 
+function getMonthBounds(monthIso: string): { start: string; end: string } {
+  const match = /^(\d{4})-(\d{2})$/.exec(monthIso);
+  const now = new Date();
+  const y = match ? Number(match[1]) : now.getFullYear();
+  const m = match ? Number(match[2]) : now.getMonth() + 1;
+  const daysInMonth = new Date(y, m, 0).getDate();
+  const mm = String(m).padStart(2, '0');
+  return {
+    start: `${y}-${mm}-01`,
+    end: `${y}-${mm}-${String(daysInMonth).padStart(2, '0')}`,
+  };
+}
+
 function formatDateId(isoDate: string): string {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return isoDate;
   const [y, m, d] = isoDate.split('-').map(Number);
   const dayNames = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
   const dt = new Date(y, m - 1, d);
   return `${dayNames[dt.getDay()]}, ${d} ${MONTHS_ID[m - 1] || ''} ${y}`;
+}
+
+function formatFullDateNoDayId(isoDate: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return isoDate;
+  const [y, m, d] = isoDate.split('-').map(Number);
+  return `${d} ${MONTHS_ID[m - 1] || ''} ${y}`;
+}
+
+function formatShortDateId(isoDate: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return isoDate;
+  const [y, m, d] = isoDate.split('-').map(Number);
+  return `${d} ${SHORT_MONTHS_ID[m - 1] || ''} ${y}`;
 }
 
 function formatMonthYearId(monthIso: string): string {
@@ -334,43 +377,198 @@ function resolveTargetClassesForText(
   return allClasses;
 }
 
-interface MonthlyAttendanceColumn {
+interface PeriodAttendanceColumn {
+  isoDate: string;
   dayNum: number;
+  monthIndex: number;
+  year: number;
+  weekday: number;
   dayLabel: string;
+  dateHeaderText: string;
 }
 
-function buildMonthlyAttendanceColumns(
-  monthIso: string,
-  scheduledWeekdays: number[]
-): { columns: MonthlyAttendanceColumn[]; usesScheduledDays: boolean } {
-  const match = /^(\d{4})-(\d{2})$/.exec(monthIso);
-  const now = new Date();
-  const year = match ? Number(match[1]) : now.getFullYear();
-  const month = match ? Number(match[2]) : now.getMonth() + 1;
-  const daysInMonth = new Date(year, month, 0).getDate();
+interface PeriodAttendanceResult {
+  valid: boolean;
+  errorMessage?: string;
+  periodLabel: string;
+  signatureDateLabel: string;
+  isCrossMonth: boolean;
+  usesScheduledDays: boolean;
+  columns: PeriodAttendanceColumn[];
+}
 
-  if (scheduledWeekdays.length > 0) {
-    const weekdaySet = new Set<number>(scheduledWeekdays);
-    const cols: MonthlyAttendanceColumn[] = [];
-    for (let day = 1; day <= daysInMonth; day += 1) {
-      const weekday = new Date(year, month - 1, day).getDay();
-      if (weekdaySet.has(weekday)) {
-        cols.push({
-          dayNum: day,
-          dayLabel: PRINT_WEEKDAY_LABELS[weekday] || '',
-        });
-      }
+function parseStrictIsoDate(iso: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const dt = new Date(year, month - 1, day);
+  if (dt.getFullYear() !== year || dt.getMonth() !== month - 1 || dt.getDate() !== day) {
+    return null;
+  }
+  return dt;
+}
+
+function buildPeriodAttendanceColumns(params: {
+  mode: PrintPeriodMode;
+  monthIso: string;
+  startDateIso: string;
+  endDateIso: string;
+  scheduledWeekdays: number[];
+}): PeriodAttendanceResult {
+  const { mode, monthIso, startDateIso, endDateIso, scheduledWeekdays } = params;
+
+  let startDate: Date;
+  let endDate: Date;
+  let periodLabel = '';
+  let signatureDateLabel = '';
+  let isCrossMonth = false;
+
+  if (mode === 'bulan') {
+    const match = /^(\d{4})-(\d{2})$/.exec(monthIso);
+    const now = new Date();
+    const year = match ? Number(match[1]) : now.getFullYear();
+    const month = match ? Number(match[2]) : now.getMonth() + 1;
+    const daysInMonth = new Date(year, month, 0).getDate();
+    startDate = new Date(year, month - 1, 1);
+    endDate = new Date(year, month - 1, daysInMonth);
+    const monthYearText = `${MONTHS_ID[month - 1] || ''} ${year}`;
+    periodLabel = `Bulan ${monthYearText}`;
+    signatureDateLabel = monthYearText;
+  } else {
+    if (!startDateIso || !endDateIso) {
+      return {
+        valid: false,
+        errorMessage: 'Tanggal mulai dan tanggal selesai wajib diisi.',
+        periodLabel: 'Rentang Tanggal Belum Lengkap',
+        signatureDateLabel: formatDateId(getTodayIso()),
+        isCrossMonth: false,
+        usesScheduledDays: scheduledWeekdays.length > 0,
+        columns: [],
+      };
     }
-    if (cols.length > 0) {
-      return { columns: cols, usesScheduledDays: true };
+    const parsedStart = parseStrictIsoDate(startDateIso);
+    const parsedEnd = parseStrictIsoDate(endDateIso);
+    if (!parsedStart || !parsedEnd) {
+      return {
+        valid: false,
+        errorMessage: 'Format tanggal mulai atau tanggal selesai tidak valid.',
+        periodLabel: 'Rentang Tanggal Tidak Valid',
+        signatureDateLabel: formatDateId(getTodayIso()),
+        isCrossMonth: false,
+        usesScheduledDays: scheduledWeekdays.length > 0,
+        columns: [],
+      };
     }
+    if (startDateIso > endDateIso) {
+      return {
+        valid: false,
+        errorMessage: 'Tanggal mulai tidak boleh lebih besar dari tanggal selesai.',
+        periodLabel: 'Rentang Tanggal Tidak Valid',
+        signatureDateLabel: formatDateId(getTodayIso()),
+        isCrossMonth: false,
+        usesScheduledDays: scheduledWeekdays.length > 0,
+        columns: [],
+      };
+    }
+    const spanDays =
+      Math.round((parsedEnd.getTime() - parsedStart.getTime()) / (1000 * 60 * 60 * 24)) + 1;
+    if (spanDays > 731) {
+      return {
+        valid: false,
+        errorMessage: 'Rentang tanggal cetak maksimal 2 tahun (731 hari).',
+        periodLabel: 'Rentang Tanggal Terlalu Panjang',
+        signatureDateLabel: formatDateId(getTodayIso()),
+        isCrossMonth: true,
+        usesScheduledDays: scheduledWeekdays.length > 0,
+        columns: [],
+      };
+    }
+    startDate = parsedStart;
+    endDate = parsedEnd;
+    isCrossMonth = startDateIso.slice(0, 7) !== endDateIso.slice(0, 7);
+    periodLabel =
+      startDateIso === endDateIso
+        ? `Tanggal ${formatFullDateNoDayId(startDateIso)}`
+        : `Periode ${formatFullDateNoDayId(startDateIso)} – ${formatFullDateNoDayId(endDateIso)}`;
+    signatureDateLabel =
+      startDateIso === endDateIso
+        ? formatFullDateNoDayId(startDateIso)
+        : `${formatShortDateId(startDateIso)} – ${formatShortDateId(endDateIso)}`;
   }
 
-  const allDays: MonthlyAttendanceColumn[] = [];
-  for (let day = 1; day <= daysInMonth; day += 1) {
-    allDays.push({ dayNum: day, dayLabel: '' });
+  const totalRangeDays =
+    Math.round((endDate.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24)) + 1;
+  const showYearInCol = isCrossMonth && totalRangeDays > 330;
+  const usesScheduledDays = scheduledWeekdays.length > 0;
+  const weekdaySet = new Set<number>(scheduledWeekdays);
+
+  const columns: PeriodAttendanceColumn[] = [];
+  const cursor = new Date(startDate.getTime());
+
+  while (cursor.getTime() <= endDate.getTime()) {
+    const weekday = cursor.getDay();
+    if (!usesScheduledDays || weekdaySet.has(weekday)) {
+      const year = cursor.getFullYear();
+      const monthIndex = cursor.getMonth();
+      const dayNum = cursor.getDate();
+      const isoDate = `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(dayNum).padStart(
+        2,
+        '0'
+      )}`;
+      const dateHeaderText = isCrossMonth
+        ? `${dayNum} ${SHORT_MONTHS_ID[monthIndex] || ''}${
+            showYearInCol ? ` '${String(year).slice(-2)}` : ''
+          }`
+        : String(dayNum);
+      columns.push({
+        isoDate,
+        dayNum,
+        monthIndex,
+        year,
+        weekday,
+        dayLabel: PRINT_WEEKDAY_LABELS[weekday] || '',
+        dateHeaderText,
+      });
+    }
+    cursor.setDate(cursor.getDate() + 1);
   }
-  return { columns: allDays, usesScheduledDays: false };
+
+  if (!usesScheduledDays && columns.length > 14) {
+    columns.forEach((col) => {
+      col.dayLabel = '';
+    });
+  }
+
+  return {
+    valid: true,
+    periodLabel,
+    signatureDateLabel,
+    isCrossMonth,
+    usesScheduledDays,
+    columns,
+  };
+}
+
+function chunkAttendanceColumns(
+  columns: PeriodAttendanceColumn[],
+  mode: PrintPeriodMode,
+  usesScheduledDays: boolean,
+  isCrossMonth: boolean
+): PeriodAttendanceColumn[][] {
+  if (columns.length === 0) return [[]];
+  if (mode === 'bulan') {
+    if (columns.length <= 15) return [columns];
+    if (!usesScheduledDays && columns.length <= 31) return [columns];
+  }
+  const maxPerPage = isCrossMonth ? 9 : 10;
+  if (columns.length <= maxPerPage) return [columns];
+  const chunks: PeriodAttendanceColumn[][] = [];
+  for (let i = 0; i < columns.length; i += maxPerPage) {
+    chunks.push(columns.slice(i, i + maxPerPage));
+  }
+  return chunks;
 }
 
 function buildPrintDocumentShell(
@@ -616,6 +814,17 @@ export const EkstrakurikulerView: React.FC = () => {
 
   // Absen Guru state
   const [teacherAttDate, setTeacherAttDate] = useState<string>(getTodayIso);
+  const [teacherPrintFormat, setTeacherPrintFormat] = useState<'pertemuan' | 'landscape'>(
+    'pertemuan'
+  );
+  const [teacherPrintPeriodMode, setTeacherPrintPeriodMode] = useState<PrintPeriodMode>('bulan');
+  const [teacherPrintMonth, setTeacherPrintMonth] = useState<string>(() => getTodayIso().slice(0, 7));
+  const [teacherPrintStartDate, setTeacherPrintStartDate] = useState<string>(
+    () => getMonthBounds(getTodayIso().slice(0, 7)).start
+  );
+  const [teacherPrintEndDate, setTeacherPrintEndDate] = useState<string>(
+    () => getMonthBounds(getTodayIso().slice(0, 7)).end
+  );
   const [teacherAttEkskul, setTeacherAttEkskul] = useState<string>('ALL');
   const [teacherAttClass, setTeacherAttClass] = useState<string>('ALL_TARGET');
   const [teacherAttTopic, setTeacherAttTopic] = useState<string>('');
@@ -624,6 +833,13 @@ export const EkstrakurikulerView: React.FC = () => {
   // Absen Siswa state
   const [studentAttDate, setStudentAttDate] = useState<string>(getTodayIso);
   const [studentAttMonth, setStudentAttMonth] = useState<string>(() => getTodayIso().slice(0, 7));
+  const [studentPrintPeriodMode, setStudentPrintPeriodMode] = useState<PrintPeriodMode>('bulan');
+  const [studentPrintStartDate, setStudentPrintStartDate] = useState<string>(
+    () => getMonthBounds(getTodayIso().slice(0, 7)).start
+  );
+  const [studentPrintEndDate, setStudentPrintEndDate] = useState<string>(
+    () => getMonthBounds(getTodayIso().slice(0, 7)).end
+  );
   const [studentPrintFormat, setStudentPrintFormat] = useState<'pertemuan' | 'bulanan_landscape'>(
     'pertemuan'
   );
@@ -1681,6 +1897,163 @@ export const EkstrakurikulerView: React.FC = () => {
     [teacherSessionRows]
   );
 
+  interface TeacherLandscapeRow {
+    teacherName: string;
+    nip: string;
+    roleLabel: string;
+    ekskulName: string;
+    classLabel: string;
+    scheduleInfo: string;
+    scheduledWeekdays: number[];
+  }
+
+  const teacherLandscapeRows = useMemo<TeacherLandscapeRow[]>(() => {
+    const selectedClassKey =
+      teacherAttClass === 'ALL_TARGET' ? null : normalizeClassKey(teacherAttClass);
+
+    if (teacherAttEkskul === 'ALL') {
+      const sortedSchedules = [...workspace.schedules].sort(
+        (a, b) =>
+          EKSTRA_DAYS.indexOf(a.day) - EKSTRA_DAYS.indexOf(b.day) ||
+          a.timeStart.localeCompare(b.timeStart)
+      );
+      const grouped = new Map<string, TeacherLandscapeRow>();
+
+      sortedSchedules.forEach((sched) => {
+        const meta = resolveActivityMeta(sched.ekskulName);
+        if (
+          selectedClassKey &&
+          !meta.targetClassList.some((cls) => normalizeClassKey(cls) === selectedClassKey)
+        ) {
+          return;
+        }
+        const coordName = sched.coordinatorName.trim() || meta.coordinatorName;
+        if (!coordName) return;
+        const key = `${normalizeEkskulKey(sched.ekskulName)}::${normalizeNameKey(coordName)}`;
+        const weekdays = parseWeekdaysFromDayText(sched.day);
+        const slotText = sched.timeStart
+          ? `${sched.day} ${sched.timeStart}–${sched.timeEnd}`
+          : sched.day;
+
+        const existing = grouped.get(key);
+        if (existing) {
+          weekdays.forEach((d) => {
+            if (!existing.scheduledWeekdays.includes(d)) existing.scheduledWeekdays.push(d);
+          });
+          if (slotText && !existing.scheduleInfo.includes(slotText)) {
+            existing.scheduleInfo = existing.scheduleInfo
+              ? `${existing.scheduleInfo}, ${slotText}`
+              : slotText;
+          }
+          return;
+        }
+
+        const matchedTeacher = teachers.find(
+          (t) => normalizeNameKey(t.name) === normalizeNameKey(coordName)
+        );
+        const classLabel =
+          teacherAttClass === 'ALL_TARGET'
+            ? sched.targetClasses.trim() || meta.targetClassesText
+            : formatClassDisplayLabel(teacherAttClass);
+
+        grouped.set(key, {
+          teacherName: coordName,
+          nip: meta.coordinatorNip || (matchedTeacher?.nip ? formatNip(matchedTeacher.nip) : ''),
+          roleLabel: `Pembina ${sched.ekskulName.trim()}`,
+          ekskulName: sched.ekskulName.trim(),
+          classLabel,
+          scheduleInfo: slotText,
+          scheduledWeekdays: [...weekdays],
+        });
+      });
+
+      return Array.from(grouped.values());
+    }
+
+    const rows: TeacherLandscapeRow[] = [];
+    const seenKeys = new Set<string>();
+    const meta = teacherActivityMeta || resolveActivityMeta(teacherAttEkskul);
+
+    const activityWeekdays: number[] = [];
+    meta.scheduleMatches.forEach((s) => {
+      parseWeekdaysFromDayText(s.day).forEach((d) => {
+        if (!activityWeekdays.includes(d)) activityWeekdays.push(d);
+      });
+    });
+    if (activityWeekdays.length === 0 && meta.pj?.scheduleDay) {
+      parseWeekdaysFromDayText(meta.pj.scheduleDay).forEach((d) => {
+        if (!activityWeekdays.includes(d)) activityWeekdays.push(d);
+      });
+    }
+
+    if (meta.coordinatorName) {
+      const key = normalizeNameKey(meta.coordinatorName);
+      seenKeys.add(key);
+      rows.push({
+        teacherName: meta.coordinatorName,
+        nip: meta.coordinatorNip,
+        roleLabel: `Pembina ${meta.canonicalName}`,
+        ekskulName: meta.canonicalName,
+        classLabel: teacherSelectedClassLabel,
+        scheduleInfo: meta.scheduleTimeLabel,
+        scheduledWeekdays: activityWeekdays,
+      });
+    }
+
+    teacherSessionRows.forEach((row) => {
+      const rec = row.entry;
+      const key = normalizeNameKey(rec.teacherName);
+      if (!key || seenKeys.has(key)) return;
+      seenKeys.add(key);
+      rows.push({
+        teacherName: rec.teacherName,
+        nip: rec.teacherNip ? formatNip(rec.teacherNip) : '',
+        roleLabel: rec.roleLabel || `Pembina ${rec.ekskulName}`,
+        ekskulName: rec.ekskulName,
+        classLabel: rec.className || teacherSelectedClassLabel,
+        scheduleInfo: rec.scheduleInfo || meta.scheduleTimeLabel,
+        scheduledWeekdays: activityWeekdays,
+      });
+    });
+
+    return rows;
+  }, [
+    teacherAttEkskul,
+    teacherAttClass,
+    workspace.schedules,
+    resolveActivityMeta,
+    teachers,
+    teacherActivityMeta,
+    teacherSelectedClassLabel,
+    teacherSessionRows,
+  ]);
+
+  const teacherLandscapeWeekdays = useMemo(() => {
+    const set = new Set<number>();
+    teacherLandscapeRows.forEach((r) => {
+      r.scheduledWeekdays.forEach((d) => set.add(d));
+    });
+    return Array.from(set);
+  }, [teacherLandscapeRows]);
+
+  const teacherPeriodPreviewInfo = useMemo(
+    () =>
+      buildPeriodAttendanceColumns({
+        mode: teacherPrintPeriodMode,
+        monthIso: teacherPrintMonth,
+        startDateIso: teacherPrintStartDate,
+        endDateIso: teacherPrintEndDate,
+        scheduledWeekdays: teacherLandscapeWeekdays,
+      }),
+    [
+      teacherPrintPeriodMode,
+      teacherPrintMonth,
+      teacherPrintStartDate,
+      teacherPrintEndDate,
+      teacherLandscapeWeekdays,
+    ]
+  );
+
   const buildMergedTeacherAttendanceList = (
     currentList: EkstraTeacherAttendanceEntry[],
     rowsToInclude: TeacherSessionDisplayRow[],
@@ -2263,19 +2636,15 @@ export const EkstrakurikulerView: React.FC = () => {
   const buildDocumentSpec = (
     tab: EkstraSubTab,
     blanko = false,
-    studentVariantOverride?: 'pertemuan' | 'bulanan_landscape'
+    variantOverride?: 'pertemuan' | 'bulanan_landscape' | 'landscape'
   ): {
     title: string;
     orientation: 'portrait' | 'landscape';
     supportsBlanko: boolean;
     extraStyles?: string;
     wrapperKop: string;
-    pages: Array<{
-      id: string;
-      kopHtml: string;
-      bodyHtml: string;
-      signatureSpec: EkstraSignatureSpec;
-    }>;
+    validationError?: string;
+    pages: EkstraPreviewPage[];
   } => {
     if (tab === 'jadwal') {
       const sorted = [...workspace.schedules].sort(
@@ -2408,6 +2777,283 @@ export const EkstrakurikulerView: React.FC = () => {
     }
 
     if (tab === 'absen_guru') {
+      const effectiveTeacherVariant: 'pertemuan' | 'landscape' =
+        variantOverride === 'landscape'
+          ? 'landscape'
+          : variantOverride === 'pertemuan'
+          ? 'pertemuan'
+          : teacherPrintFormat;
+
+      if (effectiveTeacherVariant === 'landscape') {
+        const periodRes = buildPeriodAttendanceColumns({
+          mode: teacherPrintPeriodMode,
+          monthIso: teacherPrintMonth,
+          startDateIso: teacherPrintStartDate,
+          endDateIso: teacherPrintEndDate,
+          scheduledWeekdays: teacherLandscapeWeekdays,
+        });
+
+        const isAllActivities = teacherAttEkskul === 'ALL';
+        const singleRow = teacherLandscapeRows.length === 1 ? teacherLandscapeRows[0] : null;
+        const rightSignerName = !isAllActivities
+          ? teacherActivityMeta?.coordinatorName ||
+            singleRow?.teacherName ||
+            currentUser?.name ||
+            'Pembina Ekstrakurikuler'
+          : singleRow
+          ? singleRow.teacherName
+          : currentUser?.name || 'Koordinator Ekstrakurikuler';
+        const rightSignerNip = !isAllActivities
+          ? teacherActivityMeta?.coordinatorNip || singleRow?.nip || ''
+          : singleRow
+          ? singleRow.nip
+          : '';
+        const rightRoleTitle =
+          !isAllActivities || singleRow ? 'Pembina Ekstrakurikuler' : 'Koordinator Ekstrakurikuler';
+
+        const signatureSpec: EkstraSignatureSpec = {
+          city: workspace.skData.city || 'Rowosari',
+          dateLabel: periodRes.signatureDateLabel,
+          leftTitle: 'Mengetahui,',
+          leftSubtitle: 'Kepala MI Islamiyah Rowosari',
+          leftName: headmasterName,
+          leftNip: headmasterNip,
+          rightTitle: rightRoleTitle,
+          rightName: rightSignerName,
+          rightNip: rightSignerNip,
+          headmasterOnLeft: true,
+          compact: true,
+        };
+
+        const landscapeExtraCss = `
+          .doc-title { font-size: 13.5px; margin: 4px 0 2px 0; }
+          .doc-subtitle { font-size: 11.2px; margin: 0 0 7px 0; }
+          table.meta-table { margin-bottom: 6px; font-size: 10.8px; }
+          table.ekstra-monthly-landscape-table {
+            width: 100%;
+            border-collapse: collapse;
+            table-layout: fixed;
+            font-size: 10px;
+            margin-top: 4px;
+          }
+          table.ekstra-monthly-landscape-table thead { display: table-header-group; }
+          table.ekstra-monthly-landscape-table tr { page-break-inside: avoid; break-inside: avoid; }
+          table.ekstra-monthly-landscape-table th,
+          table.ekstra-monthly-landscape-table td {
+            border: 1px solid #000000;
+            padding: 4px 4px;
+            vertical-align: middle;
+            word-wrap: break-word;
+            overflow-wrap: break-word;
+          }
+          table.ekstra-monthly-landscape-table th {
+            background: #f1f5f9;
+            font-weight: 700;
+            text-align: center;
+          }
+          table.ekstra-monthly-landscape-table.is-dense {
+            font-size: 8.8px;
+          }
+          table.ekstra-monthly-landscape-table.is-dense th,
+          table.ekstra-monthly-landscape-table.is-dense td {
+            padding: 3px 2px;
+          }
+        `;
+
+        if (!periodRes.valid) {
+          return {
+            title: `Daftar Hadir Guru Ekstrakurikuler - ${teacherSelectedClassLabel}`,
+            orientation: 'landscape',
+            supportsBlanko: false,
+            extraStyles: landscapeExtraCss,
+            wrapperKop: '',
+            validationError: periodRes.errorMessage,
+            pages: [
+              {
+                id: 'absen-guru-landscape-invalid',
+                kopHtml: compactKopHtml,
+                bodyHtml: `
+                  <div class="doc-title">DAFTAR HADIR GURU / PEMBINA EKSTRAKURIKULER</div>
+                  <div class="doc-subtitle">MI ISLAMIYAH ROWOSARI · TAHUN PELAJARAN ${escHtml(
+                    workspace.academicYear
+                  )}</div>
+                  <div style="margin:18px 0;padding:14px 16px;border:1.5px solid #dc2626;background:#fef2f2;color:#991b1b;font-weight:700;border-radius:6px;text-align:center;">
+                    ${escHtml(periodRes.errorMessage)}
+                  </div>
+                `,
+                signatureSpec,
+              },
+            ],
+          };
+        }
+
+        const columnChunks = chunkAttendanceColumns(
+          periodRes.columns,
+          teacherPrintPeriodMode,
+          periodRes.usesScheduledDays,
+          periodRes.isCrossMonth
+        );
+        const totalPages = columnChunks.length;
+        const hasAnyMultiSchedule = isAllActivities && teacherLandscapeRows.length > 1;
+        const activityDisplayLabel = isAllActivities
+          ? 'Semua Kegiatan Terjadwal'
+          : teacherAttEkskul;
+        const scheduleDisplayLabel = isAllActivities
+          ? 'Sesuai Jadwal Masing-Masing (Senin, Jumat, Sabtu)'
+          : teacherActivityMeta?.scheduleTimeLabel && teacherActivityMeta.scheduleTimeLabel !== '-'
+          ? teacherActivityMeta.scheduleTimeLabel
+          : 'Sesuai Jadwal';
+
+        const pages: EkstraPreviewPage[] = columnChunks.map((cols, pageIdx) => {
+          const isLastPage = pageIdx === totalPages - 1;
+          const isDenseColumns = !periodRes.usesScheduledDays || cols.length > 10;
+
+          const headerDateCells =
+            cols.length > 0
+              ? cols
+                  .map((col) =>
+                    col.dayLabel
+                      ? `<th style="text-align:center;line-height:1.15;padding:3px 2px;"><div>${escHtml(
+                          col.dayLabel
+                        )}</div><div>${escHtml(col.dateHeaderText)}</div></th>`
+                      : `<th style="text-align:center;padding:3px 1px;white-space:nowrap;">${escHtml(
+                          col.dateHeaderText
+                        )}</th>`
+                  )
+                  .join('')
+              : '<th style="text-align:center;">Tanggal Pertemuan</th>';
+
+          const rowsHtml =
+            teacherLandscapeRows.length === 0
+              ? `<tr><td colspan="${
+                  4 + Math.max(cols.length, 1)
+                }" style="text-align:center;padding:18px;">Belum ada pembina pada Jadwal Pelajaran untuk filter kegiatan dan kelas yang dipilih.</td></tr>`
+              : teacherLandscapeRows
+                  .map((row, idx) => {
+                    const dateCells =
+                      cols.length > 0
+                        ? cols
+                            .map((col) => {
+                              const isScheduledDay =
+                                row.scheduledWeekdays.length === 0 ||
+                                row.scheduledWeekdays.includes(col.weekday);
+                              if (!isScheduledDay) {
+                                return '<td style="text-align:center;color:#64748b;background:#f8fafc;">—</td>';
+                              }
+                              return '<td></td>';
+                            })
+                            .join('')
+                        : `<td style="text-align:center;color:#64748b;">Tidak ada jadwal pertemuan pada periode ini</td>`;
+
+                    return `
+                      <tr style="height:28px;">
+                        <td style="text-align:center;">${idx + 1}</td>
+                        <td style="padding-left:6px;padding-right:5px;">
+                          <div style="font-weight:700;">${escHtml(row.teacherName)}</div>
+                          <div style="font-size:9px;color:#334155;">${escHtml(row.roleLabel)}</div>
+                        </td>
+                        <td style="padding-left:6px;padding-right:5px;">
+                          <div style="font-weight:700;">${escHtml(row.ekskulName)}</div>
+                          <div style="font-size:9px;color:#334155;">${escHtml(row.classLabel)}${
+                      isAllActivities && row.scheduleInfo ? ` · ${escHtml(row.scheduleInfo)}` : ''
+                    }</div>
+                        </td>
+                        ${dateCells}
+                        <td></td>
+                      </tr>`;
+                  })
+                  .join('');
+
+          const noWidth = isDenseColumns ? '24px' : '28px';
+          const namaWidth = isDenseColumns ? '160px' : '190px';
+          const kegWidth = isDenseColumns ? '136px' : '160px';
+          const ketWidth = isDenseColumns ? '68px' : '96px';
+
+          const pageInfoBadge =
+            totalPages > 1
+              ? `<div style="text-align:right;font-size:9.5px;margin-top:4px;font-style:italic;">Halaman ${
+                  pageIdx + 1
+                } dari ${totalPages}${
+                  !isLastPage ? ' · Bersambung ke halaman berikutnya' : ''
+                }</div>`
+              : '';
+
+          const offDayLegend = hasAnyMultiSchedule
+            ? `<tr>
+                <td style="font-weight:700;">Keterangan Kolom</td>
+                <td>:</td>
+                <td colspan="4">Kotak kosong = hari jadwal aktif untuk ceklist/paraf; tanda (—) = di luar hari jadwal kegiatan tersebut.</td>
+              </tr>`
+            : '';
+
+          const bodyHtml = `
+            <div class="doc-title">DAFTAR HADIR GURU / PEMBINA EKSTRAKURIKULER</div>
+            <div class="doc-subtitle">MI ISLAMIYAH ROWOSARI · TAHUN PELAJARAN ${escHtml(
+              workspace.academicYear
+            )}</div>
+            <table class="meta-table">
+              <tr>
+                <td style="width:118px;font-weight:700;">Kegiatan Ekstra</td>
+                <td style="width:10px;">:</td>
+                <td style="width:42%;font-weight:700;">${escHtml(activityDisplayLabel)}</td>
+                <td style="width:108px;font-weight:700;">Periode Cetak</td>
+                <td style="width:10px;">:</td>
+                <td style="font-weight:700;">${escHtml(periodRes.periodLabel)}</td>
+              </tr>
+              <tr>
+                <td style="font-weight:700;">Kelas / Sasaran</td>
+                <td>:</td>
+                <td style="font-weight:700;">${escHtml(teacherSelectedClassLabel)}</td>
+                <td style="font-weight:700;">Jadwal Latihan</td>
+                <td>:</td>
+                <td>${escHtml(scheduleDisplayLabel)}</td>
+              </tr>
+              <tr>
+                <td style="font-weight:700;">Pembina</td>
+                <td>:</td>
+                <td colspan="4">${escHtml(
+                  isAllActivities
+                    ? `${teacherLandscapeRows.length} Pembina Terjadwal (${teacherLandscapeRows
+                        .map((r) => r.teacherName)
+                        .join(', ')})`
+                    : rightSignerName
+                )}</td>
+              </tr>
+              ${offDayLegend}
+            </table>
+            <table class="ekstra-monthly-landscape-table${isDenseColumns ? ' is-dense' : ''}">
+              <thead>
+                <tr>
+                  <th style="width:${noWidth};">No</th>
+                  <th style="width:${namaWidth};">Nama Guru / Pembina</th>
+                  <th style="width:${kegWidth};">Kegiatan / Kelas</th>
+                  ${headerDateCells}
+                  <th style="width:${ketWidth};">Keterangan</th>
+                </tr>
+              </thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+            ${pageInfoBadge}
+          `;
+
+          return {
+            id: `absen-guru-landscape-page-${pageIdx + 1}`,
+            kopHtml: compactKopHtml,
+            bodyHtml,
+            signatureSpec: isLastPage ? signatureSpec : undefined,
+          };
+        });
+
+        return {
+          title: `Daftar Hadir Guru Ekstrakurikuler - ${activityDisplayLabel} - ${periodRes.periodLabel}`,
+          orientation: 'landscape',
+          supportsBlanko: false,
+          extraStyles: landscapeExtraCss,
+          wrapperKop: '',
+          pages,
+        };
+      }
+
       const activeRows = teacherSessionRecords;
 
       const rowsHtml = blanko
@@ -2506,7 +3152,12 @@ export const EkstrakurikulerView: React.FC = () => {
     }
 
     if (tab === 'absen_siswa') {
-      const effectiveVariant = studentVariantOverride || studentPrintFormat;
+      const effectiveVariant: 'pertemuan' | 'bulanan_landscape' =
+        variantOverride === 'bulanan_landscape'
+          ? 'bulanan_landscape'
+          : variantOverride === 'pertemuan'
+          ? 'pertemuan'
+          : studentPrintFormat;
       const meta = studentActivityMeta;
       const resolvedPembinaName =
         meta.coordinatorName || currentUser?.name || 'Pembina Ekstrakurikuler';
@@ -2525,100 +3176,27 @@ export const EkstrakurikulerView: React.FC = () => {
           });
         }
 
-        const { columns, usesScheduledDays } = buildMonthlyAttendanceColumns(
-          studentAttMonth,
-          scheduledWeekdays
-        );
-        const isDenseColumns = !usesScheduledDays || columns.length > 12;
-        const monthYearLabel = formatMonthYearId(studentAttMonth);
-        const scheduleDisplayLabel =
-          meta.scheduleTimeLabel && meta.scheduleTimeLabel !== '-'
-            ? meta.scheduleTimeLabel
-            : 'Setiap Hari (1 Bulan Penuh)';
+        const periodRes = buildPeriodAttendanceColumns({
+          mode: studentPrintPeriodMode,
+          monthIso: studentAttMonth,
+          startDateIso: studentPrintStartDate,
+          endDateIso: studentPrintEndDate,
+          scheduledWeekdays,
+        });
 
-        const headerDateCells = columns
-          .map((col) =>
-            col.dayLabel
-              ? `<th style="text-align:center;line-height:1.15;padding:3px 2px;"><div>${escHtml(
-                  col.dayLabel
-                )}</div><div>${col.dayNum}</div></th>`
-              : `<th style="text-align:center;padding:3px 1px;white-space:nowrap;">${col.dayNum}</th>`
-          )
-          .join('');
-
-        const emptyDateCells = columns.map(() => '<td></td>').join('');
-        const printStudents = displayedStudentParticipants;
-        const rowHeightPx = printStudents.length > 22 || printStudents.length === 0 ? 20 : 23;
-
-        const monthlyRowsHtml =
-          printStudents.length > 0
-            ? printStudents
-                .map(
-                  (st, i) => `
-              <tr style="height:${rowHeightPx}px;">
-                <td style="text-align:center;">${i + 1}</td>
-                <td style="font-weight:700;padding-left:6px;padding-right:5px;">${escHtml(st.name)}</td>
-                <td style="text-align:center;">${escHtml(st.className)}</td>
-                ${emptyDateCells}
-                <td></td>
-              </tr>`
-                )
-                .join('')
-            : Array.from({ length: 30 }, (_, i) => `
-              <tr style="height:${rowHeightPx}px;">
-                <td style="text-align:center;">${i + 1}</td>
-                <td></td>
-                <td></td>
-                ${emptyDateCells}
-                <td></td>
-              </tr>`).join('');
-
-        const noWidth = isDenseColumns ? '24px' : '28px';
-        const namaWidth = isDenseColumns ? '170px' : '220px';
-        const kelasWidth = isDenseColumns ? '46px' : '64px';
-        const ketWidth = isDenseColumns ? '70px' : '130px';
-
-        const bodyHtml = `
-          <div class="doc-title" style="font-size:13.5px;margin:4px 0 2px 0;">DAFTAR HADIR PESERTA DIDIK KEGIATAN EKSTRAKURIKULER</div>
-          <div class="doc-subtitle" style="font-size:11.2px;margin:0 0 7px 0;">MI ISLAMIYAH ROWOSARI · TAHUN PELAJARAN ${escHtml(
-            workspace.academicYear
-          )}</div>
-          <table class="meta-table" style="margin-bottom:6px;font-size:10.8px;">
-            <tr>
-              <td style="width:118px;font-weight:700;">Kegiatan Ekstra</td>
-              <td style="width:10px;">:</td>
-              <td style="width:42%;font-weight:700;">${escHtml(studentAttEkskul || '-')}</td>
-              <td style="width:108px;font-weight:700;">Bulan / Tahun</td>
-              <td style="width:10px;">:</td>
-              <td style="font-weight:700;">${escHtml(monthYearLabel)}</td>
-            </tr>
-            <tr>
-              <td style="font-weight:700;">Kelas / Sasaran</td>
-              <td>:</td>
-              <td style="font-weight:700;">${escHtml(studentSelectedClassHeaderLabel)} (${printStudents.length} Siswa)</td>
-              <td style="font-weight:700;">Jadwal Latihan</td>
-              <td>:</td>
-              <td>${escHtml(scheduleDisplayLabel)}</td>
-            </tr>
-            <tr>
-              <td style="font-weight:700;">Pembina</td>
-              <td>:</td>
-              <td colspan="4">${escHtml(resolvedPembinaName)}</td>
-            </tr>
-          </table>
-          <table class="ekstra-monthly-landscape-table${isDenseColumns ? ' is-dense' : ''}">
-            <thead>
-              <tr>
-                <th style="width:${noWidth};">No</th>
-                <th style="width:${namaWidth};">Nama Peserta</th>
-                <th style="width:${kelasWidth};">Kelas</th>
-                ${headerDateCells}
-                <th style="width:${ketWidth};">Keterangan</th>
-              </tr>
-            </thead>
-            <tbody>${monthlyRowsHtml}</tbody>
-          </table>
-        `;
+        const signatureSpec: EkstraSignatureSpec = {
+          city: workspace.skData.city || 'Rowosari',
+          dateLabel: periodRes.signatureDateLabel,
+          leftTitle: 'Mengetahui,',
+          leftSubtitle: 'Kepala MI Islamiyah Rowosari',
+          leftName: headmasterName,
+          leftNip: headmasterNip,
+          rightTitle: 'Pembina Ekstrakurikuler',
+          rightName: resolvedPembinaName,
+          rightNip: resolvedPembinaNip,
+          headmasterOnLeft: true,
+          compact: true,
+        };
 
         const monthlyLandscapeExtraCss = `
           .doc-title { font-size: 13.5px; margin: 4px 0 2px 0; }
@@ -2655,32 +3233,170 @@ export const EkstrakurikulerView: React.FC = () => {
           }
         `;
 
+        if (!periodRes.valid) {
+          return {
+            title: `Daftar Hadir ${studentAttEkskul || 'Ekstrakurikuler'} - ${studentSelectedClassHeaderLabel}`,
+            orientation: 'landscape',
+            supportsBlanko: false,
+            extraStyles: monthlyLandscapeExtraCss,
+            wrapperKop: '',
+            validationError: periodRes.errorMessage,
+            pages: [
+              {
+                id: 'absen-siswa-landscape-invalid',
+                kopHtml: compactKopHtml,
+                bodyHtml: `
+                  <div class="doc-title">DAFTAR HADIR PESERTA DIDIK KEGIATAN EKSTRAKURIKULER</div>
+                  <div class="doc-subtitle">MI ISLAMIYAH ROWOSARI · TAHUN PELAJARAN ${escHtml(
+                    workspace.academicYear
+                  )}</div>
+                  <div style="margin:18px 0;padding:14px 16px;border:1.5px solid #dc2626;background:#fef2f2;color:#991b1b;font-weight:700;border-radius:6px;text-align:center;">
+                    ${escHtml(periodRes.errorMessage)}
+                  </div>
+                `,
+                signatureSpec,
+              },
+            ],
+          };
+        }
+
+        const columnChunks = chunkAttendanceColumns(
+          periodRes.columns,
+          studentPrintPeriodMode,
+          periodRes.usesScheduledDays,
+          periodRes.isCrossMonth
+        );
+        const totalPages = columnChunks.length;
+        const scheduleDisplayLabel =
+          meta.scheduleTimeLabel && meta.scheduleTimeLabel !== '-'
+            ? meta.scheduleTimeLabel
+            : 'Setiap Hari';
+        const printStudents = displayedStudentParticipants;
+        const rowHeightPx = printStudents.length > 22 || printStudents.length === 0 ? 20 : 23;
+
+        const pages: EkstraPreviewPage[] = columnChunks.map((cols, pageIdx) => {
+          const isLastPage = pageIdx === totalPages - 1;
+          const isDenseColumns = !periodRes.usesScheduledDays || cols.length > 12;
+
+          const headerDateCells =
+            cols.length > 0
+              ? cols
+                  .map((col) =>
+                    col.dayLabel
+                      ? `<th style="text-align:center;line-height:1.15;padding:3px 2px;"><div>${escHtml(
+                          col.dayLabel
+                        )}</div><div>${escHtml(col.dateHeaderText)}</div></th>`
+                      : `<th style="text-align:center;padding:3px 1px;white-space:nowrap;">${escHtml(
+                          col.dateHeaderText
+                        )}</th>`
+                  )
+                  .join('')
+              : '<th style="text-align:center;">Tanggal Pertemuan</th>';
+
+          const emptyDateCells =
+            cols.length > 0
+              ? cols.map(() => '<td></td>').join('')
+              : '<td style="text-align:center;color:#64748b;">Tidak ada jadwal pada rentang ini</td>';
+
+          const monthlyRowsHtml =
+            cols.length === 0
+              ? `<tr><td colspan="5" style="text-align:center;padding:18px;font-weight:700;">Tidak ada jadwal pertemuan (${escHtml(
+                  scheduleDisplayLabel
+                )}) pada ${escHtml(periodRes.periodLabel)}.</td></tr>`
+              : printStudents.length > 0
+              ? printStudents
+                  .map(
+                    (st, i) => `
+              <tr style="height:${rowHeightPx}px;">
+                <td style="text-align:center;">${i + 1}</td>
+                <td style="font-weight:700;padding-left:6px;padding-right:5px;">${escHtml(st.name)}</td>
+                <td style="text-align:center;">${escHtml(st.className)}</td>
+                ${emptyDateCells}
+                <td></td>
+              </tr>`
+                  )
+                  .join('')
+              : Array.from({ length: 30 }, (_, i) => `
+              <tr style="height:${rowHeightPx}px;">
+                <td style="text-align:center;">${i + 1}</td>
+                <td></td>
+                <td></td>
+                ${emptyDateCells}
+                <td></td>
+              </tr>`).join('');
+
+          const noWidth = isDenseColumns ? '24px' : '28px';
+          const namaWidth = isDenseColumns ? '170px' : '220px';
+          const kelasWidth = isDenseColumns ? '46px' : '64px';
+          const ketWidth = isDenseColumns ? '70px' : '130px';
+
+          const pageInfoBadge =
+            totalPages > 1
+              ? `<div style="text-align:right;font-size:9.5px;margin-top:4px;font-style:italic;">Halaman ${
+                  pageIdx + 1
+                } dari ${totalPages}${
+                  !isLastPage ? ' · Bersambung ke halaman berikutnya' : ''
+                }</div>`
+              : '';
+
+          const bodyHtml = `
+            <div class="doc-title" style="font-size:13.5px;margin:4px 0 2px 0;">DAFTAR HADIR PESERTA DIDIK KEGIATAN EKSTRAKURIKULER</div>
+            <div class="doc-subtitle" style="font-size:11.2px;margin:0 0 7px 0;">MI ISLAMIYAH ROWOSARI · TAHUN PELAJARAN ${escHtml(
+              workspace.academicYear
+            )}</div>
+            <table class="meta-table" style="margin-bottom:6px;font-size:10.8px;">
+              <tr>
+                <td style="width:118px;font-weight:700;">Kegiatan Ekstra</td>
+                <td style="width:10px;">:</td>
+                <td style="width:42%;font-weight:700;">${escHtml(studentAttEkskul || '-')}</td>
+                <td style="width:108px;font-weight:700;">Periode Cetak</td>
+                <td style="width:10px;">:</td>
+                <td style="font-weight:700;">${escHtml(periodRes.periodLabel)}</td>
+              </tr>
+              <tr>
+                <td style="font-weight:700;">Kelas / Sasaran</td>
+                <td>:</td>
+                <td style="font-weight:700;">${escHtml(studentSelectedClassHeaderLabel)} (${printStudents.length} Siswa)</td>
+                <td style="font-weight:700;">Jadwal Latihan</td>
+                <td>:</td>
+                <td>${escHtml(scheduleDisplayLabel)}</td>
+              </tr>
+              <tr>
+                <td style="font-weight:700;">Pembina</td>
+                <td>:</td>
+                <td colspan="4">${escHtml(resolvedPembinaName)}</td>
+              </tr>
+            </table>
+            <table class="ekstra-monthly-landscape-table${isDenseColumns ? ' is-dense' : ''}">
+              <thead>
+                <tr>
+                  <th style="width:${noWidth};">No</th>
+                  <th style="width:${namaWidth};">Nama Peserta</th>
+                  <th style="width:${kelasWidth};">Kelas</th>
+                  ${headerDateCells}
+                  <th style="width:${ketWidth};">Keterangan</th>
+                </tr>
+              </thead>
+              <tbody>${monthlyRowsHtml}</tbody>
+            </table>
+            ${pageInfoBadge}
+          `;
+
+          return {
+            id: `absen-siswa-bulanan-landscape-page-${pageIdx + 1}`,
+            kopHtml: compactKopHtml,
+            bodyHtml,
+            signatureSpec: isLastPage ? signatureSpec : undefined,
+          };
+        });
+
         return {
-          title: `Daftar Hadir Bulanan ${studentAttEkskul || 'Ekstrakurikuler'} - ${studentSelectedClassHeaderLabel} - ${monthYearLabel}`,
+          title: `Daftar Hadir ${studentAttEkskul || 'Ekstrakurikuler'} - ${studentSelectedClassHeaderLabel} - ${periodRes.periodLabel}`,
           orientation: 'landscape',
           supportsBlanko: false,
           extraStyles: monthlyLandscapeExtraCss,
-          wrapperKop: compactKopHtml,
-          pages: [
-            {
-              id: 'absen-siswa-bulanan-landscape-page',
-              kopHtml: compactKopHtml,
-              bodyHtml,
-              signatureSpec: {
-                city: workspace.skData.city || 'Rowosari',
-                dateLabel: monthYearLabel,
-                leftTitle: 'Mengetahui,',
-                leftSubtitle: 'Kepala MI Islamiyah Rowosari',
-                leftName: headmasterName,
-                leftNip: headmasterNip,
-                rightTitle: 'Pembina Ekstrakurikuler',
-                rightName: resolvedPembinaName,
-                rightNip: resolvedPembinaNip,
-                headmasterOnLeft: true,
-                compact: true,
-              },
-            },
-          ],
+          wrapperKop: '',
+          pages,
         };
       }
 
@@ -3062,16 +3778,22 @@ export const EkstrakurikulerView: React.FC = () => {
   const printDocumentForTab = (
     tab: EkstraSubTab,
     blanko = false,
-    studentVariantOverride?: 'pertemuan' | 'bulanan_landscape'
+    variantOverride?: 'pertemuan' | 'bulanan_landscape' | 'landscape'
   ) => {
-    const docSpec = buildDocumentSpec(tab, blanko, studentVariantOverride);
+    const docSpec = buildDocumentSpec(tab, blanko, variantOverride);
+    if (docSpec.validationError) {
+      showWarningToast(docSpec.validationError);
+      return;
+    }
     const fullBodyHtml = docSpec.pages
       .map((page, idx) => {
-        const signHtml = buildEkstraSignatureBlockHtml({
-          spec: page.signatureSpec,
-          prefs: printAssetPrefs,
-          assets: schoolAssets,
-        });
+        const signHtml = page.signatureSpec
+          ? buildEkstraSignatureBlockHtml({
+              spec: page.signatureSpec,
+              prefs: printAssetPrefs,
+              assets: schoolAssets,
+            })
+          : '';
         const pageContent = `${docSpec.wrapperKop ? '' : page.kopHtml}${page.bodyHtml}${signHtml}`;
         if (docSpec.pages.length > 1) {
           return `<div class="${idx > 0 ? 'page-break' : ''}">${pageContent}</div>`;
@@ -3094,10 +3816,41 @@ export const EkstrakurikulerView: React.FC = () => {
   const handlePrintJadwal = () => printDocumentForTab('jadwal', false);
   const handlePrintPenanggungjawab = () => printDocumentForTab('penanggungjawab', false);
   const handlePrintTeacherAttendance = (blanko = false) =>
-    printDocumentForTab('absen_guru', blanko);
+    printDocumentForTab('absen_guru', blanko, 'pertemuan');
+  const handleOpenTeacherLandscapePreview = () => {
+    if (teacherPrintPeriodMode === 'rentang') {
+      const check = buildPeriodAttendanceColumns({
+        mode: 'rentang',
+        monthIso: teacherPrintMonth,
+        startDateIso: teacherPrintStartDate,
+        endDateIso: teacherPrintEndDate,
+        scheduledWeekdays: teacherLandscapeWeekdays,
+      });
+      if (!check.valid && check.errorMessage) {
+        showWarningToast(check.errorMessage);
+        return;
+      }
+    }
+    setTeacherPrintFormat('landscape');
+    setPreviewBlanko(false);
+    setPrintModalMode('preview');
+  };
   const handlePrintStudentAttendance = (blanko = false) =>
     printDocumentForTab('absen_siswa', blanko, 'pertemuan');
   const handleOpenMonthlyLandscapePreview = () => {
+    if (studentPrintPeriodMode === 'rentang') {
+      const check = buildPeriodAttendanceColumns({
+        mode: 'rentang',
+        monthIso: studentAttMonth,
+        startDateIso: studentPrintStartDate,
+        endDateIso: studentPrintEndDate,
+        scheduledWeekdays: [],
+      });
+      if (!check.valid && check.errorMessage) {
+        showWarningToast(check.errorMessage);
+        return;
+      }
+    }
     setStudentPrintFormat('bulanan_landscape');
     setPreviewBlanko(false);
     setPrintModalMode('preview');
@@ -3112,6 +3865,14 @@ export const EkstrakurikulerView: React.FC = () => {
   };
 
   const activeDocumentSpec = buildDocumentSpec(activeSubTab, previewBlanko);
+  const activeSignatureSpec: EkstraSignatureSpec =
+    activeDocumentSpec.pages.find((p) => p.signatureSpec)?.signatureSpec || {
+      city: workspace.skData.city || 'Rowosari',
+      dateLabel: formatDateId(getTodayIso()),
+      rightTitle: 'Kepala MI Islamiyah Rowosari',
+      rightName: headmasterName,
+      rightNip: headmasterNip,
+    };
 
   const subTabs: { id: EkstraSubTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'jadwal', label: 'Jadwal Pelajaran', icon: CalendarDays },
@@ -3720,62 +4481,140 @@ export const EkstrakurikulerView: React.FC = () => {
                 <FileSpreadsheet className="w-3.5 h-3.5" />
                 <span>Cetak Blanko</span>
               </button>
+              <button
+                type="button"
+                onClick={handleOpenTeacherLandscapePreview}
+                className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Cetak Landscape</span>
+              </button>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-slate-50 border border-slate-200 rounded-xl p-3.5">
-            <div>
-              <label className="block text-[11px] font-bold text-slate-600 mb-1">Kegiatan / Mapel Ekstra</label>
-              <select
-                value={teacherAttEkskul}
-                onChange={(e) => setTeacherAttEkskul(e.target.value)}
-                className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 cursor-pointer"
-              >
-                <option value="ALL">Semua Kegiatan Terjadwal</option>
-                {attendanceEkskulOptions.map((opt) => (
-                  <option key={opt.key} value={opt.name}>
-                    {opt.label}
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">Kegiatan / Mapel Ekstra</label>
+                <select
+                  value={teacherAttEkskul}
+                  onChange={(e) => setTeacherAttEkskul(e.target.value)}
+                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 cursor-pointer"
+                >
+                  <option value="ALL">Semua Kegiatan Terjadwal</option>
+                  {attendanceEkskulOptions.map((opt) => (
+                    <option key={opt.key} value={opt.name}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">Pilih Kelas Sasaran</label>
+                <select
+                  value={teacherAttClass}
+                  onChange={(e) => setTeacherAttClass(e.target.value)}
+                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 cursor-pointer"
+                >
+                  <option value="ALL_TARGET">
+                    {teacherAttEkskul !== 'ALL' && teacherActivityMeta
+                      ? `Semua Kelas Sasaran (${teacherActivityMeta.targetClassesText})`
+                      : 'Semua Kelas Sasaran'}
                   </option>
-                ))}
-              </select>
+                  {teacherAvailableClasses.map((cls) => (
+                    <option key={cls} value={cls}>
+                      {formatClassDisplayLabel(cls)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">Tanggal Pertemuan (Harian)</label>
+                <input
+                  type="date"
+                  value={teacherAttDate}
+                  onChange={(e) => setTeacherAttDate(e.target.value)}
+                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">Topik / Materi Default</label>
+                <input
+                  type="text"
+                  value={teacherAttTopic}
+                  onChange={(e) => setTeacherAttTopic(e.target.value)}
+                  placeholder="Contoh: Latihan Rutin & Evaluasi"
+                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-800"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block text-[11px] font-bold text-slate-600 mb-1">Pilih Kelas Sasaran</label>
-              <select
-                value={teacherAttClass}
-                onChange={(e) => setTeacherAttClass(e.target.value)}
-                className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 cursor-pointer"
-              >
-                <option value="ALL_TARGET">
-                  {teacherAttEkskul !== 'ALL' && teacherActivityMeta
-                    ? `Semua Kelas Sasaran (${teacherActivityMeta.targetClassesText})`
-                    : 'Semua Kelas Sasaran'}
-                </option>
-                {teacherAvailableClasses.map((cls) => (
-                  <option key={cls} value={cls}>
-                    {formatClassDisplayLabel(cls)}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-[11px] font-bold text-slate-600 mb-1">Tanggal Pertemuan</label>
-              <input
-                type="date"
-                value={teacherAttDate}
-                onChange={(e) => setTeacherAttDate(e.target.value)}
-                className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-bold text-slate-600 mb-1">Topik / Materi Default</label>
-              <input
-                type="text"
-                value={teacherAttTopic}
-                onChange={(e) => setTeacherAttTopic(e.target.value)}
-                placeholder="Contoh: Latihan Rutin & Evaluasi"
-                className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-800"
-              />
+
+            <div className="pt-2.5 border-t border-slate-200/80 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-bold text-slate-600">Periode Cetak Landscape:</span>
+                <div className="inline-flex rounded-xl bg-white p-0.5 border border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setTeacherPrintPeriodMode('bulan')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                      teacherPrintPeriodMode === 'bulan'
+                        ? 'bg-emerald-600 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Per Bulan
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTeacherPrintPeriodMode('rentang')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                      teacherPrintPeriodMode === 'rentang'
+                        ? 'bg-emerald-600 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Rentang Tanggal
+                  </button>
+                </div>
+
+                {teacherPrintPeriodMode === 'bulan' ? (
+                  <input
+                    type="month"
+                    value={teacherPrintMonth}
+                    onChange={(e) => {
+                      if (e.target.value) setTeacherPrintMonth(e.target.value);
+                    }}
+                    className="px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 tabular-nums"
+                  />
+                ) : (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <input
+                      type="date"
+                      value={teacherPrintStartDate}
+                      onChange={(e) => setTeacherPrintStartDate(e.target.value)}
+                      className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 tabular-nums"
+                    />
+                    <span className="text-xs font-bold text-slate-500">s.d.</span>
+                    <input
+                      type="date"
+                      value={teacherPrintEndDate}
+                      onChange={(e) => setTeacherPrintEndDate(e.target.value)}
+                      className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 tabular-nums"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {!teacherPeriodPreviewInfo.valid && teacherPeriodPreviewInfo.errorMessage ? (
+                <div role="alert" className="text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-xl">
+                  {teacherPeriodPreviewInfo.errorMessage}
+                </div>
+              ) : (
+                <div className="text-[11px] font-semibold text-slate-600 tabular-nums">
+                  Periode aktif: <span className="font-bold text-slate-900">{teacherPeriodPreviewInfo.periodLabel}</span> ·{' '}
+                  <span className="text-emerald-700 font-bold">{teacherPeriodPreviewInfo.columns.length} tanggal pertemuan</span>
+                </div>
+              )}
             </div>
           </div>
 
@@ -4011,58 +4850,139 @@ export const EkstrakurikulerView: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-slate-50 border border-slate-200 rounded-xl p-3.5">
-            <div>
-              <label className="block text-[11px] font-bold text-slate-600 mb-1">Pilih Kegiatan Ekstrakurikuler</label>
-              <select
-                value={studentAttEkskul}
-                onChange={(e) => setStudentAttEkskul(e.target.value)}
-                className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 cursor-pointer"
-              >
-                {attendanceEkskulOptions.map((opt) => (
-                  <option key={opt.key} value={opt.name}>
-                    {opt.label}
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">Pilih Kegiatan Ekstrakurikuler</label>
+                <select
+                  value={studentAttEkskul}
+                  onChange={(e) => setStudentAttEkskul(e.target.value)}
+                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 cursor-pointer"
+                >
+                  {attendanceEkskulOptions.map((opt) => (
+                    <option key={opt.key} value={opt.name}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">Pilih Kelas Sasaran</label>
+                <select
+                  value={studentAttClass}
+                  onChange={(e) => setStudentAttClass(e.target.value)}
+                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 cursor-pointer"
+                >
+                  <option value="ALL_TARGET">
+                    Semua Kelas Sasaran ({studentActivityMeta.targetClassesText}) — {autoTargetStudentsCount} siswa
                   </option>
-                ))}
-              </select>
+                  {studentAvailableClasses.map((cls) => (
+                    <option key={cls} value={cls}>
+                      {formatClassDisplayLabel(cls)} ({studentCountByClass.get(cls) || 0} siswa)
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">Tanggal Latihan (Absen Harian)</label>
+                <input
+                  type="date"
+                  value={studentAttDate}
+                  onChange={(e) => setStudentAttDate(e.target.value)}
+                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 tabular-nums"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block text-[11px] font-bold text-slate-600 mb-1">Pilih Kelas Sasaran</label>
-              <select
-                value={studentAttClass}
-                onChange={(e) => setStudentAttClass(e.target.value)}
-                className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 cursor-pointer"
-              >
-                <option value="ALL_TARGET">
-                  Semua Kelas Sasaran ({studentActivityMeta.targetClassesText}) — {autoTargetStudentsCount} siswa
-                </option>
-                {studentAvailableClasses.map((cls) => (
-                  <option key={cls} value={cls}>
-                    {formatClassDisplayLabel(cls)} ({studentCountByClass.get(cls) || 0} siswa)
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-[11px] font-bold text-slate-600 mb-1">Tanggal Latihan (Absen Harian)</label>
-              <input
-                type="date"
-                value={studentAttDate}
-                onChange={(e) => setStudentAttDate(e.target.value)}
-                className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] font-bold text-slate-600 mb-1">Bulan &amp; Tahun (Cetak Bulanan Landscape)</label>
-              <input
-                type="month"
-                value={studentAttMonth}
-                onChange={(e) => {
-                  if (e.target.value) setStudentAttMonth(e.target.value);
-                }}
-                className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 tabular-nums"
-              />
-            </div>
+
+            {(() => {
+              const studentScheduledDays: number[] = [];
+              studentActivityMeta.scheduleMatches.forEach((s) => {
+                parseWeekdaysFromDayText(s.day).forEach((d) => {
+                  if (!studentScheduledDays.includes(d)) studentScheduledDays.push(d);
+                });
+              });
+              if (studentScheduledDays.length === 0 && studentActivityMeta.pj?.scheduleDay) {
+                parseWeekdaysFromDayText(studentActivityMeta.pj.scheduleDay).forEach((d) => {
+                  if (!studentScheduledDays.includes(d)) studentScheduledDays.push(d);
+                });
+              }
+              const studentPeriodInfo = buildPeriodAttendanceColumns({
+                mode: studentPrintPeriodMode,
+                monthIso: studentAttMonth,
+                startDateIso: studentPrintStartDate,
+                endDateIso: studentPrintEndDate,
+                scheduledWeekdays: studentScheduledDays,
+              });
+              return (
+                <div className="pt-2.5 border-t border-slate-200/80 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] font-bold text-slate-600">Periode Cetak Landscape:</span>
+                    <div className="inline-flex rounded-xl bg-white p-0.5 border border-slate-200">
+                      <button
+                        type="button"
+                        onClick={() => setStudentPrintPeriodMode('bulan')}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                          studentPrintPeriodMode === 'bulan'
+                            ? 'bg-emerald-600 text-white'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Per Bulan
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setStudentPrintPeriodMode('rentang')}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                          studentPrintPeriodMode === 'rentang'
+                            ? 'bg-emerald-600 text-white'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Rentang Tanggal
+                      </button>
+                    </div>
+
+                    {studentPrintPeriodMode === 'bulan' ? (
+                      <input
+                        type="month"
+                        value={studentAttMonth}
+                        onChange={(e) => {
+                          if (e.target.value) setStudentAttMonth(e.target.value);
+                        }}
+                        className="px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 tabular-nums"
+                      />
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <input
+                          type="date"
+                          value={studentPrintStartDate}
+                          onChange={(e) => setStudentPrintStartDate(e.target.value)}
+                          className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 tabular-nums"
+                        />
+                        <span className="text-xs font-bold text-slate-500">s.d.</span>
+                        <input
+                          type="date"
+                          value={studentPrintEndDate}
+                          onChange={(e) => setStudentPrintEndDate(e.target.value)}
+                          className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 tabular-nums"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {!studentPeriodInfo.valid && studentPeriodInfo.errorMessage ? (
+                    <div role="alert" className="text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-xl">
+                      {studentPeriodInfo.errorMessage}
+                    </div>
+                  ) : (
+                    <div className="text-[11px] font-semibold text-slate-600 tabular-nums">
+                      Periode aktif: <span className="font-bold text-slate-900">{studentPeriodInfo.periodLabel}</span> ·{' '}
+                      <span className="text-emerald-700 font-bold">{studentPeriodInfo.columns.length} tanggal pertemuan</span>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           <div className="text-xs text-slate-600 font-semibold flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
@@ -5850,81 +6770,269 @@ export const EkstrakurikulerView: React.FC = () => {
           docTitle={activeDocumentSpec.title}
           orientation={activeDocumentSpec.orientation}
           headerExtra={
-            activeSubTab === 'absen_siswa' ? (
-              <div className="flex flex-wrap items-center justify-between gap-2.5 text-xs">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-bold text-slate-600">Format Daftar Hadir:</span>
-                  <div className="inline-flex rounded-xl bg-slate-100 p-0.5 border border-slate-200">
-                    <button
-                      type="button"
-                      onClick={() => setStudentPrintFormat('pertemuan')}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
-                        studentPrintFormat === 'pertemuan'
-                          ? 'bg-white text-slate-900 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      Format Pertemuan (Portrait)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPreviewBlanko(false);
-                        setStudentPrintFormat('bulanan_landscape');
-                      }}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
-                        studentPrintFormat === 'bulanan_landscape'
-                          ? 'bg-emerald-600 text-white shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      Bulanan (A4 Landscape)
-                    </button>
+            activeSubTab === 'absen_guru' ? (
+              <div className="space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-bold text-slate-600">Format Daftar Hadir:</span>
+                    <div className="inline-flex rounded-xl bg-slate-100 p-0.5 border border-slate-200">
+                      <button
+                        type="button"
+                        onClick={() => setTeacherPrintFormat('pertemuan')}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                          teacherPrintFormat === 'pertemuan'
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Format Pertemuan (Portrait)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPreviewBlanko(false);
+                          setTeacherPrintFormat('landscape');
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                          teacherPrintFormat === 'landscape'
+                            ? 'bg-emerald-600 text-white shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Daftar Hadir (A4 Landscape)
+                      </button>
+                    </div>
                   </div>
+
+                  {teacherPrintFormat === 'landscape' && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={teacherAttEkskul}
+                        onChange={(e) => setTeacherAttEkskul(e.target.value)}
+                        className="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-800 cursor-pointer"
+                      >
+                        <option value="ALL">Semua Kegiatan Terjadwal</option>
+                        {attendanceEkskulOptions.map((opt) => (
+                          <option key={opt.key} value={opt.name}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={teacherAttClass}
+                        onChange={(e) => setTeacherAttClass(e.target.value)}
+                        className="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-800 cursor-pointer"
+                      >
+                        <option value="ALL_TARGET">
+                          {teacherAttEkskul !== 'ALL' && teacherActivityMeta
+                            ? `Semua Kelas Sasaran (${teacherActivityMeta.targetClassesText})`
+                            : 'Semua Kelas Sasaran'}
+                        </option>
+                        {teacherAvailableClasses.map((cls) => (
+                          <option key={cls} value={cls}>
+                            {formatClassDisplayLabel(cls)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+
+                {teacherPrintFormat === 'landscape' && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-100">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-slate-600 text-[11px]">Periode:</span>
+                      <div className="inline-flex rounded-xl bg-slate-100 p-0.5 border border-slate-200">
+                        <button
+                          type="button"
+                          onClick={() => setTeacherPrintPeriodMode('bulan')}
+                          className={`px-2 py-0.5 rounded-lg text-[11px] font-bold cursor-pointer ${
+                            teacherPrintPeriodMode === 'bulan'
+                              ? 'bg-emerald-600 text-white'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Per Bulan
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setTeacherPrintPeriodMode('rentang')}
+                          className={`px-2 py-0.5 rounded-lg text-[11px] font-bold cursor-pointer ${
+                            teacherPrintPeriodMode === 'rentang'
+                              ? 'bg-emerald-600 text-white'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Rentang Tanggal
+                        </button>
+                      </div>
+                      {teacherPrintPeriodMode === 'bulan' ? (
+                        <input
+                          type="month"
+                          value={teacherPrintMonth}
+                          onChange={(e) => {
+                            if (e.target.value) setTeacherPrintMonth(e.target.value);
+                          }}
+                          className="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-800 tabular-nums"
+                        />
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <input
+                            type="date"
+                            value={teacherPrintStartDate}
+                            onChange={(e) => setTeacherPrintStartDate(e.target.value)}
+                            className="px-2 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-800 tabular-nums"
+                          />
+                          <span className="text-[11px] font-bold text-slate-500">s.d.</span>
+                          <input
+                            type="date"
+                            value={teacherPrintEndDate}
+                            onChange={(e) => setTeacherPrintEndDate(e.target.value)}
+                            className="px-2 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-800 tabular-nums"
+                          />
+                        </div>
+                      )}
+                    </div>
+                    {activeDocumentSpec.validationError && (
+                      <span className="text-[11px] font-bold text-rose-700">
+                        {activeDocumentSpec.validationError}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : activeSubTab === 'absen_siswa' ? (
+              <div className="space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-bold text-slate-600">Format Daftar Hadir:</span>
+                    <div className="inline-flex rounded-xl bg-slate-100 p-0.5 border border-slate-200">
+                      <button
+                        type="button"
+                        onClick={() => setStudentPrintFormat('pertemuan')}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                          studentPrintFormat === 'pertemuan'
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Format Pertemuan (Portrait)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPreviewBlanko(false);
+                          setStudentPrintFormat('bulanan_landscape');
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                          studentPrintFormat === 'bulanan_landscape'
+                            ? 'bg-emerald-600 text-white shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Bulanan / Periode (A4 Landscape)
+                      </button>
+                    </div>
+                  </div>
+
+                  {studentPrintFormat === 'bulanan_landscape' && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={studentAttEkskul}
+                        onChange={(e) => setStudentAttEkskul(e.target.value)}
+                        className="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-800 cursor-pointer"
+                      >
+                        {attendanceEkskulOptions.map((opt) => (
+                          <option key={opt.key} value={opt.name}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={studentAttClass}
+                        onChange={(e) => setStudentAttClass(e.target.value)}
+                        className="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-800 cursor-pointer"
+                      >
+                        <option value="ALL_TARGET">
+                          Semua Kelas Sasaran ({studentActivityMeta.targetClassesText})
+                        </option>
+                        {studentAvailableClasses.map((cls) => (
+                          <option key={cls} value={cls}>
+                            {formatClassDisplayLabel(cls)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                 </div>
 
                 {studentPrintFormat === 'bulanan_landscape' && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      value={studentAttEkskul}
-                      onChange={(e) => setStudentAttEkskul(e.target.value)}
-                      className="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-800 cursor-pointer"
-                    >
-                      {attendanceEkskulOptions.map((opt) => (
-                        <option key={opt.key} value={opt.name}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      value={studentAttClass}
-                      onChange={(e) => setStudentAttClass(e.target.value)}
-                      className="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-800 cursor-pointer"
-                    >
-                      <option value="ALL_TARGET">
-                        Semua Kelas Sasaran ({studentActivityMeta.targetClassesText})
-                      </option>
-                      {studentAvailableClasses.map((cls) => (
-                        <option key={cls} value={cls}>
-                          {formatClassDisplayLabel(cls)}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="month"
-                      value={studentAttMonth}
-                      onChange={(e) => {
-                        if (e.target.value) setStudentAttMonth(e.target.value);
-                      }}
-                      className="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-800 tabular-nums"
-                    />
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-100">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-slate-600 text-[11px]">Periode:</span>
+                      <div className="inline-flex rounded-xl bg-slate-100 p-0.5 border border-slate-200">
+                        <button
+                          type="button"
+                          onClick={() => setStudentPrintPeriodMode('bulan')}
+                          className={`px-2 py-0.5 rounded-lg text-[11px] font-bold cursor-pointer ${
+                            studentPrintPeriodMode === 'bulan'
+                              ? 'bg-emerald-600 text-white'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Per Bulan
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setStudentPrintPeriodMode('rentang')}
+                          className={`px-2 py-0.5 rounded-lg text-[11px] font-bold cursor-pointer ${
+                            studentPrintPeriodMode === 'rentang'
+                              ? 'bg-emerald-600 text-white'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Rentang Tanggal
+                        </button>
+                      </div>
+                      {studentPrintPeriodMode === 'bulan' ? (
+                        <input
+                          type="month"
+                          value={studentAttMonth}
+                          onChange={(e) => {
+                            if (e.target.value) setStudentAttMonth(e.target.value);
+                          }}
+                          className="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-800 tabular-nums"
+                        />
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <input
+                            type="date"
+                            value={studentPrintStartDate}
+                            onChange={(e) => setStudentPrintStartDate(e.target.value)}
+                            className="px-2 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-800 tabular-nums"
+                          />
+                          <span className="text-[11px] font-bold text-slate-500">s.d.</span>
+                          <input
+                            type="date"
+                            value={studentPrintEndDate}
+                            onChange={(e) => setStudentPrintEndDate(e.target.value)}
+                            className="px-2 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-800 tabular-nums"
+                          />
+                        </div>
+                      )}
+                    </div>
+                    {activeDocumentSpec.validationError && (
+                      <span className="text-[11px] font-bold text-rose-700">
+                        {activeDocumentSpec.validationError}
+                      </span>
+                    )}
                   </div>
                 )}
               </div>
             ) : undefined
           }
           pages={activeDocumentSpec.pages}
-          activeSignatureSpec={activeDocumentSpec.pages[0].signatureSpec}
+          activeSignatureSpec={activeSignatureSpec}
           prefs={printAssetPrefs}
           onUpdatePrefs={updatePrintAssetPrefs}
           onResetPrefs={handleResetPrintAssetPrefs}
