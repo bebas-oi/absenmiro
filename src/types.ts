@@ -890,6 +890,8 @@ export interface EkstraTeacherAttendanceEntry {
   id: string;
   date: string; // YYYY-MM-DD
   ekskulName: string;
+  className?: string;
+  scheduleInfo?: string;
   teacherId: string;
   teacherName: string;
   teacherNip?: string;

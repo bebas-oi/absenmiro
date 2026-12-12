@@ -40,6 +40,7 @@ import {
   EkstraTeacherAttendanceStatus,
   EkstrakurikulerWorkspace,
   SharedSchoolAssets,
+  Student,
 } from '../types';
 import {
   EkstraWorkspaceSliceKey,
@@ -251,6 +252,86 @@ function parseWeekdaysFromDayText(text: string | undefined | null): number[] {
     }
   });
   return found;
+}
+
+function normalizeEkskulKey(name: string | undefined | null): string {
+  return String(name ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[’‘`´]/g, "'")
+    .replace(/\s+/g, ' ');
+}
+
+function normalizeNameKey(name: string | undefined | null): string {
+  return String(name ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+function normalizeClassKey(cls: string | undefined | null): string {
+  return String(cls ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\bkelas\b/gi, '')
+    .replace(/\s+/g, '');
+}
+
+function isAllTargetClassValue(cls: string | undefined | null): boolean {
+  const clean = String(cls ?? '').trim().toLowerCase();
+  return !clean || clean === 'all_target' || clean.startsWith('semua kelas sasaran');
+}
+
+function extractGradeNumber(className: string | undefined | null): number | null {
+  const m = /(\d+)/.exec(String(className ?? ''));
+  return m ? Number(m[1]) : null;
+}
+
+function formatClassDisplayLabel(cls: string | undefined | null): string {
+  const trimmed = String(cls ?? '').trim();
+  if (!trimmed) return '-';
+  return /^kelas\b/i.test(trimmed) ? trimmed : `Kelas ${trimmed}`;
+}
+
+function resolveTargetClassesForText(
+  targetText: string | undefined | null,
+  allClasses: string[]
+): string[] {
+  if (allClasses.length === 0) return [];
+  const raw = String(targetText ?? '').trim();
+  if (!raw) return allClasses;
+  const normalized = raw.toLowerCase().replace(/[–—−]/g, '-');
+  if (normalized.includes('semua') || normalized === 'all') {
+    return allClasses;
+  }
+
+  const rangeMatch = /(\d+)\s*-\s*(\d+)/.exec(normalized);
+  if (rangeMatch) {
+    const minG = Math.min(Number(rangeMatch[1]), Number(rangeMatch[2]));
+    const maxG = Math.max(Number(rangeMatch[1]), Number(rangeMatch[2]));
+    const matched = allClasses.filter((cls) => {
+      const g = extractGradeNumber(cls);
+      return g !== null && g >= minG && g <= maxG;
+    });
+    if (matched.length > 0) return matched;
+  }
+
+  const tokenMatches = normalized.match(/\b\d+[a-z]?\b/g) || [];
+  if (tokenMatches.length > 0) {
+    const matched = allClasses.filter((cls) => {
+      const clsKey = normalizeClassKey(cls);
+      const g = extractGradeNumber(cls);
+      return tokenMatches.some((tok) => {
+        if (/[a-z]$/.test(tok)) {
+          return clsKey === tok || cls.toLowerCase().includes(tok);
+        }
+        return g !== null && Number(tok) === g;
+      });
+    });
+    if (matched.length > 0) return matched;
+  }
+
+  return allClasses;
 }
 
 interface MonthlyAttendanceColumn {
@@ -536,6 +617,7 @@ export const EkstrakurikulerView: React.FC = () => {
   // Absen Guru state
   const [teacherAttDate, setTeacherAttDate] = useState<string>(getTodayIso);
   const [teacherAttEkskul, setTeacherAttEkskul] = useState<string>('ALL');
+  const [teacherAttClass, setTeacherAttClass] = useState<string>('ALL_TARGET');
   const [teacherAttTopic, setTeacherAttTopic] = useState<string>('');
   const [customTeacherId, setCustomTeacherId] = useState<string>('');
 
@@ -546,6 +628,7 @@ export const EkstrakurikulerView: React.FC = () => {
     'pertemuan'
   );
   const [studentAttEkskul, setStudentAttEkskul] = useState<string>('');
+  const [studentAttClass, setStudentAttClass] = useState<string>('ALL_TARGET');
   const [isRosterModalOpen, setIsRosterModalOpen] = useState(false);
   const [rosterClassFilter, setRosterClassFilter] = useState<string>('ALL');
   const [rosterSearch, setRosterSearch] = useState('');
@@ -635,12 +718,26 @@ export const EkstrakurikulerView: React.FC = () => {
     }
   }, [activeAcademicYear, storageKey, setDirtySlicesList]);
 
-  // Ensure default studentAttEkskul is selected
+  // Ensure default studentAttEkskul prefers official Jadwal Pelajaran activities without duplicates
   useEffect(() => {
-    if (!studentAttEkskul && workspace.penanggungjawab.length > 0) {
-      setStudentAttEkskul(workspace.penanggungjawab[0].ekskulName);
+    const firstScheduled = workspace.schedules.find((s) => s.ekskulName.trim())?.ekskulName.trim();
+    const firstPj = workspace.penanggungjawab.find((p) => p.ekskulName.trim())?.ekskulName.trim();
+    if (!studentAttEkskul) {
+      if (firstScheduled || firstPj) {
+        setStudentAttEkskul(firstScheduled || firstPj || '');
+      }
+      return;
     }
-  }, [studentAttEkskul, workspace.penanggungjawab]);
+    if (firstScheduled) {
+      const currentKey = normalizeEkskulKey(studentAttEkskul);
+      const exactSchedule = workspace.schedules.find(
+        (s) => normalizeEkskulKey(s.ekskulName) === currentKey
+      );
+      if (exactSchedule && exactSchedule.ekskulName.trim() !== studentAttEkskul) {
+        setStudentAttEkskul(exactSchedule.ekskulName.trim());
+      }
+    }
+  }, [studentAttEkskul, workspace.schedules, workspace.penanggungjawab]);
 
   // Authoritative server-first load & live subscription (ignoring stale fromCache/hasPendingWrites)
   useEffect(() => {
@@ -964,16 +1061,188 @@ export const EkstrakurikulerView: React.FC = () => {
 
   const headmasterName = settings?.headmaster || workspace.skData.headmasterName || 'Muhamad Mansyur, S.Pd';
   const headmasterNip = settings?.headmasterNip || workspace.skData.headmasterNip || '197605142005011003';
-  const activeEkskulNames = useMemo(() => {
+
+  const allRealClasses = useMemo(() => {
+    const classOrderMap = new Map<string, number>();
     const names = new Set<string>();
-    workspace.penanggungjawab.forEach((p) => {
-      if (p.ekskulName.trim()) names.add(p.ekskulName.trim());
+    accessibleClasses.forEach((c) => {
+      const n = c.name.trim();
+      if (n) {
+        names.add(n);
+        classOrderMap.set(n, c.grade);
+      }
     });
-    workspace.schedules.forEach((s) => {
-      if (s.ekskulName.trim()) names.add(s.ekskulName.trim());
+    accessibleStudents.forEach((s) => {
+      const n = (s.className || '').trim();
+      if (n) names.add(n);
     });
-    return Array.from(names);
-  }, [workspace.penanggungjawab, workspace.schedules]);
+    return Array.from(names).sort((a, b) => {
+      const ga = classOrderMap.get(a) ?? extractGradeNumber(a) ?? 99;
+      const gb = classOrderMap.get(b) ?? extractGradeNumber(b) ?? 99;
+      if (ga !== gb) return ga - gb;
+      return a.localeCompare(b, 'id');
+    });
+  }, [accessibleClasses, accessibleStudents]);
+
+  const studentCountByClass = useMemo(() => {
+    const map = new Map<string, number>();
+    accessibleStudents.forEach((s) => {
+      const cls = (s.className || '').trim();
+      if (cls) {
+        map.set(cls, (map.get(cls) || 0) + 1);
+      }
+    });
+    return map;
+  }, [accessibleStudents]);
+
+  const attendanceEkskulOptions = useMemo(() => {
+    const options: Array<{ name: string; key: string; isLegacy: boolean; label: string }> = [];
+    const seenKeys = new Set<string>();
+
+    const sortedSchedules = [...workspace.schedules].sort(
+      (a, b) =>
+        EKSTRA_DAYS.indexOf(a.day) - EKSTRA_DAYS.indexOf(b.day) ||
+        a.timeStart.localeCompare(b.timeStart)
+    );
+    sortedSchedules.forEach((s) => {
+      const cleanName = s.ekskulName.trim();
+      const key = normalizeEkskulKey(cleanName);
+      if (!cleanName || !key || seenKeys.has(key)) return;
+      seenKeys.add(key);
+      options.push({ name: cleanName, key, isLegacy: false, label: cleanName });
+    });
+
+    const addLegacyIfSaved = (rawName: string | undefined | null) => {
+      const cleanName = String(rawName ?? '').trim();
+      const key = normalizeEkskulKey(cleanName);
+      if (!cleanName || !key || seenKeys.has(key)) return;
+      seenKeys.add(key);
+      options.push({
+        name: cleanName,
+        key,
+        isLegacy: true,
+        label: `${cleanName} (kegiatan lama)`,
+      });
+    };
+
+    Object.entries(workspace.rosters || {}).forEach(([ekskulName, ids]) => {
+      if (Array.isArray(ids) && ids.length > 0) {
+        addLegacyIfSaved(ekskulName);
+      }
+    });
+    workspace.studentAttendance.forEach((r) => addLegacyIfSaved(r.ekskulName));
+    workspace.teacherAttendance.forEach((r) => addLegacyIfSaved(r.ekskulName));
+
+    if (options.length === 0) {
+      workspace.penanggungjawab.forEach((p) => {
+        const cleanName = p.ekskulName.trim();
+        const key = normalizeEkskulKey(cleanName);
+        if (!cleanName || !key || seenKeys.has(key)) return;
+        seenKeys.add(key);
+        options.push({ name: cleanName, key, isLegacy: false, label: cleanName });
+      });
+    }
+
+    return options;
+  }, [
+    workspace.schedules,
+    workspace.rosters,
+    workspace.studentAttendance,
+    workspace.teacherAttendance,
+    workspace.penanggungjawab,
+  ]);
+
+  const activeEkskulNames = useMemo(
+    () => attendanceEkskulOptions.map((o) => o.name),
+    [attendanceEkskulOptions]
+  );
+
+  const resolveActivityMeta = useCallback(
+    (ekskulName: string) => {
+      const targetKey = normalizeEkskulKey(ekskulName);
+      const scheduleMatches = workspace.schedules.filter(
+        (s) => normalizeEkskulKey(s.ekskulName) === targetKey
+      );
+      const pj = workspace.penanggungjawab.find(
+        (p) => normalizeEkskulKey(p.ekskulName) === targetKey
+      );
+
+      if (scheduleMatches.length > 0) {
+        const canonicalName = scheduleMatches[0].ekskulName.trim();
+        const coordinatorName =
+          scheduleMatches.find((s) => s.coordinatorName.trim())?.coordinatorName.trim() ||
+          pj?.coordinatorName?.trim() ||
+          '';
+        const matchedTeacher = teachers.find(
+          (t) => normalizeNameKey(t.name) === normalizeNameKey(coordinatorName)
+        );
+        const matchedPjByCoordinator = workspace.penanggungjawab.find(
+          (p) => normalizeNameKey(p.coordinatorName) === normalizeNameKey(coordinatorName)
+        );
+        const rawNip =
+          matchedTeacher?.nip ||
+          matchedPjByCoordinator?.coordinatorNip ||
+          (normalizeNameKey(pj?.coordinatorName) === normalizeNameKey(coordinatorName)
+            ? pj?.coordinatorNip
+            : '') ||
+          '';
+        const coordinatorNip = formatNip(rawNip) !== '-' ? formatNip(rawNip) : '';
+
+        const targetTexts = Array.from(
+          new Set(scheduleMatches.map((s) => s.targetClasses.trim()).filter(Boolean))
+        );
+        const targetClassesText = targetTexts.join(', ') || 'Kelas 1 – 6';
+        const targetClassSet = new Set<string>();
+        scheduleMatches.forEach((s) => {
+          resolveTargetClassesForText(s.targetClasses, allRealClasses).forEach((cls) =>
+            targetClassSet.add(cls)
+          );
+        });
+        const targetClassList = allRealClasses.filter((cls) => targetClassSet.has(cls));
+        const scheduleTimeLabel = scheduleMatches
+          .map((s) => (s.timeStart ? `${s.day} ${s.timeStart}–${s.timeEnd}` : s.day))
+          .join(', ');
+
+        return {
+          isScheduled: true,
+          canonicalName,
+          coordinatorName,
+          coordinatorNip,
+          targetClassesText,
+          targetClassList: targetClassList.length > 0 ? targetClassList : allRealClasses,
+          scheduleTimeLabel,
+          firstSchedule: scheduleMatches[0],
+          scheduleMatches,
+          location: scheduleMatches[0]?.location || pj?.room || 'Madrasah',
+          pj,
+        };
+      }
+
+      const coordinatorName = pj?.coordinatorName?.trim() || '';
+      const matchedTeacher = teachers.find(
+        (t) => normalizeNameKey(t.name) === normalizeNameKey(coordinatorName)
+      );
+      const rawNip = pj?.coordinatorNip || matchedTeacher?.nip || '';
+      const coordinatorNip = formatNip(rawNip) !== '-' ? formatNip(rawNip) : '';
+      const targetClassesText = pj?.targetClasses?.trim() || 'Semua Kelas';
+      const targetClassList = resolveTargetClassesForText(targetClassesText, allRealClasses);
+
+      return {
+        isScheduled: false,
+        canonicalName: ekskulName || pj?.ekskulName || '',
+        coordinatorName,
+        coordinatorNip,
+        targetClassesText,
+        targetClassList: targetClassList.length > 0 ? targetClassList : allRealClasses,
+        scheduleTimeLabel: pj?.scheduleDay || '-',
+        firstSchedule: undefined,
+        scheduleMatches: [] as EkstraScheduleEntry[],
+        location: pj?.room || 'Madrasah',
+        pj,
+      };
+    },
+    [workspace.schedules, workspace.penanggungjawab, teachers, allRealClasses]
+  );
 
   // ========================
   // 1. JADWAL PELAJARAN CRUD
@@ -1206,66 +1475,273 @@ export const EkstrakurikulerView: React.FC = () => {
   };
 
   // ========================
-  // 3. DAFTAR HADIR GURU EKSTRA
+  // 3. DAFTAR HADIR GURU EKSTRA (OTOMATIS PER KEGIATAN & KELAS)
   // ========================
-  const teacherSessionRecords = useMemo(() => {
-    return workspace.teacherAttendance.filter((rec) => {
+  const teacherActivityMeta = useMemo(
+    () => (teacherAttEkskul !== 'ALL' ? resolveActivityMeta(teacherAttEkskul) : null),
+    [teacherAttEkskul, resolveActivityMeta]
+  );
+
+  const teacherAvailableClasses = useMemo(() => {
+    if (teacherAttEkskul === 'ALL' || !teacherActivityMeta) {
+      return allRealClasses;
+    }
+    return teacherActivityMeta.targetClassList;
+  }, [teacherAttEkskul, teacherActivityMeta, allRealClasses]);
+
+  useEffect(() => {
+    if (
+      teacherAttClass !== 'ALL_TARGET' &&
+      teacherAvailableClasses.length > 0 &&
+      !teacherAvailableClasses.includes(teacherAttClass)
+    ) {
+      setTeacherAttClass('ALL_TARGET');
+    }
+  }, [teacherAttClass, teacherAvailableClasses]);
+
+  const teacherSelectedClassLabel = useMemo(() => {
+    if (teacherAttClass === 'ALL_TARGET') {
+      if (teacherAttEkskul !== 'ALL' && teacherActivityMeta) {
+        return `Semua Kelas Sasaran (${teacherActivityMeta.targetClassesText})`;
+      }
+      return 'Semua Kelas Sasaran';
+    }
+    return formatClassDisplayLabel(teacherAttClass);
+  }, [teacherAttClass, teacherAttEkskul, teacherActivityMeta]);
+
+  interface TeacherSessionDisplayRow {
+    entry: EkstraTeacherAttendanceEntry;
+    isAutoPreview: boolean;
+  }
+
+  const teacherSessionRows = useMemo<TeacherSessionDisplayRow[]>(() => {
+    const selectedEkskulKey = teacherAttEkskul === 'ALL' ? null : normalizeEkskulKey(teacherAttEkskul);
+    const selectedClassKey =
+      teacherAttClass === 'ALL_TARGET' ? null : normalizeClassKey(teacherAttClass);
+
+    const savedMatching = workspace.teacherAttendance.filter((rec) => {
       if (rec.date !== teacherAttDate) return false;
-      if (teacherAttEkskul !== 'ALL' && rec.ekskulName !== teacherAttEkskul) return false;
+      if (selectedEkskulKey && normalizeEkskulKey(rec.ekskulName) !== selectedEkskulKey) {
+        return false;
+      }
+      if (selectedClassKey) {
+        return normalizeClassKey(rec.className) === selectedClassKey;
+      }
       return true;
     });
-  }, [workspace.teacherAttendance, teacherAttDate, teacherAttEkskul]);
+
+    const rows: TeacherSessionDisplayRow[] = savedMatching.map((entry) => ({
+      entry,
+      isAutoPreview: false,
+    }));
+
+    const buildExpectedSlots = (): Array<{
+      ekskulName: string;
+      coordinatorName: string;
+      coordinatorNip: string;
+      classLabel: string;
+      scheduleInfo: string;
+      timeIn: string;
+      timeOut: string;
+      roleLabel: string;
+    }> => {
+      if (teacherAttEkskul !== 'ALL' && teacherActivityMeta) {
+        if (!teacherActivityMeta.coordinatorName) return [];
+        const classLabel =
+          teacherAttClass === 'ALL_TARGET'
+            ? `Semua Kelas Sasaran (${teacherActivityMeta.targetClassesText})`
+            : formatClassDisplayLabel(teacherAttClass);
+        return [
+          {
+            ekskulName: teacherActivityMeta.canonicalName,
+            coordinatorName: teacherActivityMeta.coordinatorName,
+            coordinatorNip: teacherActivityMeta.coordinatorNip,
+            classLabel,
+            scheduleInfo: teacherActivityMeta.scheduleTimeLabel,
+            timeIn: teacherActivityMeta.firstSchedule?.timeStart || '13.30',
+            timeOut: teacherActivityMeta.firstSchedule?.timeEnd || '15.00',
+            roleLabel: `Pembina ${teacherActivityMeta.canonicalName}`,
+          },
+        ];
+      }
+
+      const seenSlot = new Set<string>();
+      const slots: Array<{
+        ekskulName: string;
+        coordinatorName: string;
+        coordinatorNip: string;
+        classLabel: string;
+        scheduleInfo: string;
+        timeIn: string;
+        timeOut: string;
+        roleLabel: string;
+      }> = [];
+
+      const sortedSchedules = [...workspace.schedules].sort(
+        (a, b) =>
+          EKSTRA_DAYS.indexOf(a.day) - EKSTRA_DAYS.indexOf(b.day) ||
+          a.timeStart.localeCompare(b.timeStart)
+      );
+
+      sortedSchedules.forEach((sched) => {
+        const meta = resolveActivityMeta(sched.ekskulName);
+        if (
+          teacherAttClass !== 'ALL_TARGET' &&
+          !meta.targetClassList.includes(teacherAttClass)
+        ) {
+          return;
+        }
+        const coordName = sched.coordinatorName.trim() || meta.coordinatorName;
+        if (!coordName) return;
+        const slotKey = `${normalizeEkskulKey(sched.ekskulName)}::${normalizeNameKey(coordName)}`;
+        if (seenSlot.has(slotKey)) return;
+        seenSlot.add(slotKey);
+
+        const classLabel =
+          teacherAttClass === 'ALL_TARGET'
+            ? `Semua Kelas Sasaran (${meta.targetClassesText})`
+            : formatClassDisplayLabel(teacherAttClass);
+
+        slots.push({
+          ekskulName: sched.ekskulName.trim(),
+          coordinatorName: coordName,
+          coordinatorNip: meta.coordinatorNip,
+          classLabel,
+          scheduleInfo: sched.timeStart
+            ? `${sched.day} ${sched.timeStart}–${sched.timeEnd}`
+            : sched.day,
+          timeIn: sched.timeStart || '13.30',
+          timeOut: sched.timeEnd || '15.00',
+          roleLabel: `Pembina ${sched.ekskulName.trim()}`,
+        });
+      });
+
+      return slots;
+    };
+
+    const expectedSlots = buildExpectedSlots();
+    expectedSlots.forEach((slot, idx) => {
+      const slotEkskulKey = normalizeEkskulKey(slot.ekskulName);
+      const slotCoordKey = normalizeNameKey(slot.coordinatorName);
+
+      const alreadySaved = savedMatching.some((rec) => {
+        if (
+          normalizeEkskulKey(rec.ekskulName) !== slotEkskulKey ||
+          normalizeNameKey(rec.teacherName) !== slotCoordKey
+        ) {
+          return false;
+        }
+        if (selectedClassKey) {
+          return normalizeClassKey(rec.className) === selectedClassKey;
+        }
+        return !rec.className || isAllTargetClassValue(rec.className);
+      });
+
+      if (!alreadySaved) {
+        const matchedTeacher = teachers.find(
+          (t) => normalizeNameKey(t.name) === slotCoordKey
+        );
+        rows.push({
+          isAutoPreview: true,
+          entry: {
+            id: `auto-eta-${teacherAttDate}-${slotEkskulKey}-${normalizeClassKey(slot.classLabel)}-${idx}`,
+            date: teacherAttDate,
+            ekskulName: slot.ekskulName,
+            className: slot.classLabel,
+            scheduleInfo: slot.scheduleInfo,
+            teacherId: matchedTeacher?.id || `sched-pembina-${idx}`,
+            teacherName: slot.coordinatorName,
+            teacherNip: slot.coordinatorNip || matchedTeacher?.nip || '',
+            roleLabel: slot.roleLabel,
+            status: 'HADIR',
+            timeIn: slot.timeIn,
+            timeOut: slot.timeOut,
+            topic: teacherAttTopic || `Latihan Rutin ${slot.ekskulName}`,
+            notes: '',
+          },
+        });
+      }
+    });
+
+    return rows;
+  }, [
+    workspace.teacherAttendance,
+    workspace.schedules,
+    teacherAttDate,
+    teacherAttEkskul,
+    teacherAttClass,
+    teacherAttTopic,
+    teacherActivityMeta,
+    resolveActivityMeta,
+    teachers,
+  ]);
+
+  const teacherSessionRecords = useMemo(
+    () => teacherSessionRows.map((r) => r.entry),
+    [teacherSessionRows]
+  );
+
+  const buildMergedTeacherAttendanceList = (
+    currentList: EkstraTeacherAttendanceEntry[],
+    rowsToInclude: TeacherSessionDisplayRow[],
+    overrideStatus?: EkstraTeacherAttendanceStatus
+  ): EkstraTeacherAttendanceEntry[] => {
+    const nextList = [...currentList];
+    const additions: EkstraTeacherAttendanceEntry[] = [];
+
+    rowsToInclude.forEach((row, idx) => {
+      const rowEkskulKey = normalizeEkskulKey(row.entry.ekskulName);
+      const rowTeacherKey = normalizeNameKey(row.entry.teacherName);
+      const rowClassKey = normalizeClassKey(row.entry.className);
+      const rowIsAllTarget = isAllTargetClassValue(row.entry.className);
+
+      const existingIdx = nextList.findIndex((rec) => {
+        if (rec.date !== row.entry.date) return false;
+        if (normalizeEkskulKey(rec.ekskulName) !== rowEkskulKey) return false;
+        if (normalizeNameKey(rec.teacherName) !== rowTeacherKey) return false;
+        if (rowIsAllTarget) {
+          return !rec.className || isAllTargetClassValue(rec.className);
+        }
+        return normalizeClassKey(rec.className) === rowClassKey;
+      });
+
+      if (existingIdx >= 0) {
+        if (overrideStatus) {
+          nextList[existingIdx] = {
+            ...nextList[existingIdx],
+            status: overrideStatus,
+          };
+        }
+      } else {
+        additions.push({
+          ...row.entry,
+          id: `eta-${row.entry.date}-${Date.now()}-${idx}`,
+          status: overrideStatus || row.entry.status,
+        });
+      }
+    });
+
+    return [...additions, ...nextList];
+  };
 
   const handleLoadPembinaForSession = () => {
-    const sourcePj = workspace.penanggungjawab.filter((p) => {
-      if (p.status !== 'Aktif') return false;
-      if (teacherAttEkskul !== 'ALL' && p.ekskulName !== teacherAttEkskul) return false;
-      return true;
-    });
-
-    if (sourcePj.length === 0) {
-      showWarningToast('Tidak ada data pembina/penanggungjawab aktif untuk filter terpilih.');
+    const autoRows = teacherSessionRows.filter((r) => r.isAutoPreview);
+    if (autoRows.length === 0) {
+      if (teacherSessionRows.length > 0) {
+        showSuccessToast('Pembina kegiatan dan kelas terpilih sudah termuat di daftar hadir.');
+      } else {
+        showWarningToast('Tidak ada data pembina pada Jadwal Pelajaran untuk filter terpilih.');
+      }
       return;
     }
 
-    updateWorkspace((prev) => {
-      const existingKeys = new Set(
-        prev.teacherAttendance
-          .filter((r) => r.date === teacherAttDate)
-          .map((r) => `${r.ekskulName}::${r.teacherName}`)
-      );
-      const additions: EkstraTeacherAttendanceEntry[] = [];
-      sourcePj.forEach((pj, idx) => {
-        const key = `${pj.ekskulName}::${pj.coordinatorName}`;
-        if (!existingKeys.has(key)) {
-          const matchedTeacher = teachers.find(
-            (t) => t.name.toLowerCase() === pj.coordinatorName.toLowerCase()
-          );
-          additions.push({
-            id: `eta-${teacherAttDate}-${Date.now()}-${idx}`,
-            date: teacherAttDate,
-            ekskulName: pj.ekskulName,
-            teacherId: matchedTeacher?.id || `custom-${idx}`,
-            teacherName: pj.coordinatorName,
-            teacherNip: pj.coordinatorNip || matchedTeacher?.nip || '',
-            roleLabel: `Pembina ${pj.subjectCategory}`,
-            status: 'HADIR',
-            timeIn: '13.30',
-            timeOut: '15.00',
-            topic: teacherAttTopic || `Latihan Rutin ${pj.ekskulName}`,
-            notes: '',
-          });
-        }
-      });
-      if (additions.length === 0) {
-        return prev;
-      }
-      return {
-        ...prev,
-        teacherAttendance: [...additions, ...prev.teacherAttendance],
-      };
-    });
-    showSuccessToast('Daftar pembina ekstra dimuat ke draf. Klik Simpan Presensi untuk menyimpan ke cloud.');
+    updateWorkspace((prev) => ({
+      ...prev,
+      teacherAttendance: buildMergedTeacherAttendanceList(prev.teacherAttendance, autoRows),
+    }));
+    showSuccessToast(
+      `${autoRows.length} pembina otomatis dari Jadwal Pelajaran ditambahkan ke draf. Klik Simpan Presensi untuk menyimpan ke cloud.`
+    );
   };
 
   const handleAddSingleTeacherAtt = () => {
@@ -1277,6 +1753,24 @@ export const EkstrakurikulerView: React.FC = () => {
     if (!found) return;
     const chosenEkskul =
       teacherAttEkskul !== 'ALL' ? teacherAttEkskul : activeEkskulNames[0] || 'Ekstrakurikuler';
+    const meta = resolveActivityMeta(chosenEkskul);
+    const chosenClass =
+      teacherAttClass === 'ALL_TARGET'
+        ? `Semua Kelas Sasaran (${meta.targetClassesText})`
+        : formatClassDisplayLabel(teacherAttClass);
+
+    const exists = workspaceRef.current.teacherAttendance.some(
+      (rec) =>
+        rec.date === teacherAttDate &&
+        normalizeEkskulKey(rec.ekskulName) === normalizeEkskulKey(chosenEkskul) &&
+        normalizeNameKey(rec.teacherName) === normalizeNameKey(found.name) &&
+        normalizeClassKey(rec.className) === normalizeClassKey(chosenClass)
+    );
+    if (exists) {
+      showWarningToast(`${found.name} sudah tercatat untuk kegiatan & kelas ini pada tanggal tersebut.`);
+      return;
+    }
+
     updateWorkspace((prev) => ({
       ...prev,
       teacherAttendance: [
@@ -1284,13 +1778,17 @@ export const EkstrakurikulerView: React.FC = () => {
           id: `eta-${Date.now()}`,
           date: teacherAttDate,
           ekskulName: chosenEkskul,
+          className: chosenClass,
+          scheduleInfo: meta.scheduleTimeLabel,
           teacherId: found.id,
           teacherName: found.name,
           teacherNip: found.nip || '',
-          roleLabel: found.assignedClass ? `Wali Kelas ${found.assignedClass}` : 'Guru Pembina',
+          roleLabel: found.assignedClass
+            ? `Wali Kelas ${found.assignedClass}`
+            : `Pendamping ${chosenEkskul}`,
           status: 'HADIR',
-          timeIn: '13.30',
-          timeOut: '15.00',
+          timeIn: meta.firstSchedule?.timeStart || '13.30',
+          timeOut: meta.firstSchedule?.timeEnd || '15.00',
           topic: teacherAttTopic || `Pembinaan ${chosenEkskul}`,
           notes: '',
         },
@@ -1301,28 +1799,78 @@ export const EkstrakurikulerView: React.FC = () => {
     showSuccessToast(`${found.name} ditambahkan ke draf. Klik Simpan Presensi untuk menyimpan ke cloud.`);
   };
 
-  const handleUpdateTeacherAtt = (
-    id: string,
+  const handleUpdateTeacherAttRow = (
+    row: TeacherSessionDisplayRow,
     patch: Partial<EkstraTeacherAttendanceEntry>
   ) => {
-    updateWorkspace((prev) => ({
-      ...prev,
-      teacherAttendance: prev.teacherAttendance.map((r) =>
-        r.id === id ? { ...r, ...patch } : r
-      ),
-    }));
+    updateWorkspace((prev) => {
+      if (!row.isAutoPreview) {
+        return {
+          ...prev,
+          teacherAttendance: prev.teacherAttendance.map((r) =>
+            r.id === row.entry.id ? { ...r, ...patch } : r
+          ),
+        };
+      }
+
+      const rowEkskulKey = normalizeEkskulKey(row.entry.ekskulName);
+      const rowTeacherKey = normalizeNameKey(row.entry.teacherName);
+      const rowClassKey = normalizeClassKey(row.entry.className);
+      const rowIsAllTarget = isAllTargetClassValue(row.entry.className);
+
+      const existingIdx = prev.teacherAttendance.findIndex((rec) => {
+        if (rec.date !== row.entry.date) return false;
+        if (normalizeEkskulKey(rec.ekskulName) !== rowEkskulKey) return false;
+        if (normalizeNameKey(rec.teacherName) !== rowTeacherKey) return false;
+        if (rowIsAllTarget) {
+          return !rec.className || isAllTargetClassValue(rec.className);
+        }
+        return normalizeClassKey(rec.className) === rowClassKey;
+      });
+
+      if (existingIdx >= 0) {
+        const updated = [...prev.teacherAttendance];
+        updated[existingIdx] = { ...updated[existingIdx], ...patch };
+        return { ...prev, teacherAttendance: updated };
+      }
+
+      const materialized: EkstraTeacherAttendanceEntry = {
+        ...row.entry,
+        ...patch,
+        id: `eta-${row.entry.date}-${Date.now()}`,
+      };
+      return {
+        ...prev,
+        teacherAttendance: [materialized, ...prev.teacherAttendance],
+      };
+    });
   };
 
   const handleMarkAllTeacherAtt = (status: EkstraTeacherAttendanceStatus) => {
-    if (teacherSessionRecords.length === 0) return;
-    const targetIds = new Set(teacherSessionRecords.map((r) => r.id));
+    if (teacherSessionRows.length === 0) return;
     updateWorkspace((prev) => ({
       ...prev,
-      teacherAttendance: prev.teacherAttendance.map((r) =>
-        targetIds.has(r.id) ? { ...r, status } : r
+      teacherAttendance: buildMergedTeacherAttendanceList(
+        prev.teacherAttendance,
+        teacherSessionRows,
+        status
       ),
     }));
-    showSuccessToast(`Semua pembina pada draf sesi ini ditandai ${status}. Klik Simpan Presensi untuk menyimpan ke cloud.`);
+    showSuccessToast(
+      `Semua pembina (${teacherSessionRows.length}) pada draf sesi ini ditandai ${status}. Klik Simpan Presensi untuk menyimpan ke cloud.`
+    );
+  };
+
+  const handleSaveTeacherAttendance = async () => {
+    const mergedList = buildMergedTeacherAttendanceList(
+      workspaceRef.current.teacherAttendance,
+      teacherSessionRows
+    );
+    await commitSlicesToCloud({
+      slices: ['teacherAttendance'],
+      nextPatch: { teacherAttendance: mergedList },
+      successMessage: 'Daftar Hadir Guru Ekstrakurikuler berhasil tersimpan ke cloud.',
+    });
   };
 
   const handleDeleteTeacherAtt = (id: string) => {
@@ -1333,17 +1881,42 @@ export const EkstrakurikulerView: React.FC = () => {
   };
 
   // ========================
-  // 4. DAFTAR HADIR SISWA EKSTRA
+  // 4. DAFTAR HADIR SISWA EKSTRA (OTOMATIS PER KELAS + GABUNG PESERTA MANUAL)
   // ========================
+  const studentActivityMeta = useMemo(
+    () => resolveActivityMeta(studentAttEkskul),
+    [studentAttEkskul, resolveActivityMeta]
+  );
+
+  const studentAvailableClasses = useMemo(
+    () => studentActivityMeta.targetClassList,
+    [studentActivityMeta]
+  );
+
+  useEffect(() => {
+    if (
+      studentAttClass !== 'ALL_TARGET' &&
+      studentAvailableClasses.length > 0 &&
+      !studentAvailableClasses.includes(studentAttClass)
+    ) {
+      setStudentAttClass('ALL_TARGET');
+    }
+  }, [studentAttClass, studentAvailableClasses]);
+
   const currentEkskulRosterIds = useMemo(() => {
     if (!studentAttEkskul) return [];
-    return workspace.rosters[studentAttEkskul] || [];
+    const targetKey = normalizeEkskulKey(studentAttEkskul);
+    const mergedIds = new Set<string>();
+    Object.entries(workspace.rosters || {}).forEach(([ekskulKeyName, ids]) => {
+      if (normalizeEkskulKey(ekskulKeyName) === targetKey && Array.isArray(ids)) {
+        ids.forEach((id) => mergedIds.add(id));
+      }
+    });
+    return Array.from(mergedIds);
   }, [workspace.rosters, studentAttEkskul]);
 
-  const enrolledStudents = useMemo(() => {
-    if (currentEkskulRosterIds.length === 0) {
-      return [];
-    }
+  const manualEnrolledStudents = useMemo(() => {
+    if (currentEkskulRosterIds.length === 0) return [];
     const idSet = new Set(currentEkskulRosterIds);
     return accessibleStudents
       .filter((s) => idSet.has(s.id))
@@ -1352,13 +1925,99 @@ export const EkstrakurikulerView: React.FC = () => {
 
   const studentAttMapForSession = useMemo(() => {
     const map = new Map<string, EkstraStudentAttendanceEntry>();
+    const targetKey = normalizeEkskulKey(studentAttEkskul);
     workspace.studentAttendance.forEach((rec) => {
-      if (rec.date === studentAttDate && rec.ekskulName === studentAttEkskul) {
+      if (rec.date === studentAttDate && normalizeEkskulKey(rec.ekskulName) === targetKey) {
         map.set(rec.studentId, rec);
       }
     });
     return map;
   }, [workspace.studentAttendance, studentAttDate, studentAttEkskul]);
+
+  const autoTargetStudentsCount = useMemo(() => {
+    const targetSet = new Set(studentAvailableClasses);
+    return accessibleStudents.filter((s) => targetSet.has(s.className)).length;
+  }, [accessibleStudents, studentAvailableClasses]);
+
+  const displayedStudentParticipants = useMemo<Student[]>(() => {
+    if (!studentAttEkskul) return [];
+    const targetClassSet =
+      studentAttClass === 'ALL_TARGET'
+        ? new Set(studentAvailableClasses)
+        : new Set([studentAttClass]);
+
+    const result: Student[] = [];
+    const seenIds = new Set<string>();
+    const seenNis = new Set<string>();
+
+    const pushUnique = (st: Student) => {
+      if (seenIds.has(st.id)) return;
+      const cleanNis = (st.nis || '').trim();
+      if (cleanNis && seenNis.has(cleanNis)) return;
+      seenIds.add(st.id);
+      if (cleanNis) seenNis.add(cleanNis);
+      result.push(st);
+    };
+
+    // 1. Otomatis dari Data Siswa sesuai kelas sasaran jadwal
+    accessibleStudents.forEach((st) => {
+      if (targetClassSet.has(st.className)) {
+        pushUnique(st);
+      }
+    });
+
+    // 2. Gabungkan peserta manual yang sudah tersimpan di rosters (tanpa menghapus kelas di luar sasaran)
+    manualEnrolledStudents.forEach((st) => {
+      if (studentAttClass === 'ALL_TARGET' || st.className === studentAttClass) {
+        pushUnique(st);
+      }
+    });
+
+    // 3. Pertahankan catatan absensi yang sudah tersimpan pada tanggal ini bila ada siswa di luar master
+    studentAttMapForSession.forEach((rec) => {
+      if (studentAttClass === 'ALL_TARGET' || rec.className === studentAttClass) {
+        pushUnique({
+          id: rec.studentId,
+          nis: rec.nis || '-',
+          name: rec.studentName,
+          className: rec.className,
+          gender: 'L',
+          rfidUid: '',
+          status: 'aktif',
+          createdAt: rec.date || '',
+        });
+      }
+    });
+
+    const classOrder = new Map<string, number>();
+    allRealClasses.forEach((cls, idx) => classOrder.set(cls, idx));
+
+    return result.sort((a, b) => {
+      const ca = classOrder.get(a.className) ?? extractGradeNumber(a.className) ?? 99;
+      const cb = classOrder.get(b.className) ?? extractGradeNumber(b.className) ?? 99;
+      if (ca !== cb) return ca - cb;
+      const clsCmp = a.className.localeCompare(b.className, 'id');
+      if (clsCmp !== 0) return clsCmp;
+      return a.name.localeCompare(b.name, 'id');
+    });
+  }, [
+    studentAttEkskul,
+    studentAttClass,
+    studentAvailableClasses,
+    accessibleStudents,
+    manualEnrolledStudents,
+    studentAttMapForSession,
+    allRealClasses,
+  ]);
+
+  const studentSelectedClassHeaderLabel = useMemo(() => {
+    if (studentAttClass === 'ALL_TARGET') {
+      return `Semua Kelas Sasaran (${studentActivityMeta.targetClassesText})`;
+    }
+    return formatClassDisplayLabel(studentAttClass);
+  }, [studentAttClass, studentActivityMeta]);
+
+  const enrolledStudents = manualEnrolledStudents;
 
   const handleToggleRosterStudent = (studentId: string) => {
     if (!studentAttEkskul) return;
@@ -1405,13 +2064,16 @@ export const EkstrakurikulerView: React.FC = () => {
     status: EkstraStudentAttendanceStatus,
     notes?: string
   ) => {
-    const st = accessibleStudents.find((s) => s.id === studentId);
+    const st =
+      displayedStudentParticipants.find((s) => s.id === studentId) ||
+      accessibleStudents.find((s) => s.id === studentId);
     if (!st || !studentAttEkskul) return;
+    const targetEkskulKey = normalizeEkskulKey(studentAttEkskul);
     updateWorkspace((prev) => {
       const idx = prev.studentAttendance.findIndex(
         (r) =>
           r.date === studentAttDate &&
-          r.ekskulName === studentAttEkskul &&
+          normalizeEkskulKey(r.ekskulName) === targetEkskulKey &&
           r.studentId === studentId
       );
       if (idx >= 0) {
@@ -1442,12 +2104,20 @@ export const EkstrakurikulerView: React.FC = () => {
   };
 
   const handleMarkAllStudents = (status: EkstraStudentAttendanceStatus) => {
-    if (!studentAttEkskul || enrolledStudents.length === 0) return;
+    if (!studentAttEkskul || displayedStudentParticipants.length === 0) return;
+    const targetEkskulKey = normalizeEkskulKey(studentAttEkskul);
+    const displayedIds = new Set(displayedStudentParticipants.map((s) => s.id));
     updateWorkspace((prev) => {
+      // Pertahankan catatan kelas lain pada tanggal & kegiatan yang sama agar tidak terhapus
       const remaining = prev.studentAttendance.filter(
-        (r) => !(r.date === studentAttDate && r.ekskulName === studentAttEkskul)
+        (r) =>
+          !(
+            r.date === studentAttDate &&
+            normalizeEkskulKey(r.ekskulName) === targetEkskulKey &&
+            displayedIds.has(r.studentId)
+          )
       );
-      const batch: EkstraStudentAttendanceEntry[] = enrolledStudents.map((st, idx) => ({
+      const batch: EkstraStudentAttendanceEntry[] = displayedStudentParticipants.map((st, idx) => ({
         id: `esa-${studentAttDate}-${st.id}-${idx}`,
         date: studentAttDate,
         ekskulName: studentAttEkskul,
@@ -1464,7 +2134,7 @@ export const EkstrakurikulerView: React.FC = () => {
       };
     });
     showSuccessToast(
-      `Seluruh siswa (${enrolledStudents.length}) ditandai ${status} di draf. Klik Simpan Absen Siswa untuk menyimpan ke cloud.`
+      `Seluruh siswa pada tampilan ini (${displayedStudentParticipants.length}) ditandai ${status} di draf. Klik Simpan Absen Siswa untuk menyimpan ke cloud.`
     );
   };
 
@@ -1738,64 +2408,75 @@ export const EkstrakurikulerView: React.FC = () => {
     }
 
     if (tab === 'absen_guru') {
-      const activeRows = blanko
-        ? workspace.penanggungjawab.filter((p) => p.status === 'Aktif')
-        : teacherSessionRecords;
+      const activeRows = teacherSessionRecords;
 
       const rowsHtml = blanko
-        ? activeRows
-            .map(
-              (p, i) => `
+        ? activeRows.length > 0
+          ? activeRows
+              .map(
+                (r, i) => `
           <tr>
             <td style="text-align:center;">${i + 1}</td>
-            <td style="font-weight:700;">${escHtml(p.coordinatorName)}</td>
-            <td>${escHtml(p.ekskulName)}</td>
-            <td></td>
+            <td style="font-weight:700;">${escHtml(r.teacherName)}<br/><span style="font-size:9.5px;font-weight:400;">${escHtml(r.roleLabel)}</span></td>
+            <td>${escHtml(r.ekskulName)}</td>
+            <td style="text-align:center;">${escHtml(r.className || teacherSelectedClassLabel)}</td>
+            <td style="text-align:center;">${escHtml(r.scheduleInfo || `${r.timeIn || ''}–${r.timeOut || ''}`)}</td>
             <td style="text-align:center;">H / I / S / A</td>
             <td style="height:28px;">${
                 i % 2 === 0 ? `${i + 1}.` : `&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;${i + 1}.`
               }</td>
           </tr>`
-            )
-            .join('')
+              )
+              .join('')
+          : `<tr><td colspan="7" style="text-align:center;padding:16px;">Belum ada jadwal pembina untuk filter kegiatan &amp; kelas yang dipilih.</td></tr>`
         : activeRows.length > 0
-        ? (activeRows as EkstraTeacherAttendanceEntry[])
+        ? activeRows
             .map(
               (r, i) => `
           <tr>
             <td style="text-align:center;">${i + 1}</td>
-            <td style="font-weight:700;">${escHtml(r.teacherName)}</td>
+            <td style="font-weight:700;">${escHtml(r.teacherName)}<br/><span style="font-size:9.5px;font-weight:400;">${escHtml(r.roleLabel)}</span></td>
             <td>${escHtml(r.ekskulName)}</td>
-            <td>${escHtml(r.topic || '-')}</td>
+            <td style="text-align:center;">${escHtml(r.className || teacherSelectedClassLabel)}</td>
+            <td style="text-align:center;">${escHtml(r.scheduleInfo || `${r.timeIn || ''}–${r.timeOut || ''}`)}</td>
             <td style="text-align:center;font-weight:700;">${escHtml(r.status)}</td>
-            <td>${escHtml(r.notes || `${r.timeIn || ''}–${r.timeOut || ''}`)}</td>
+            <td>${escHtml(r.notes || r.topic || '-')}</td>
           </tr>`
             )
             .join('')
-        : `<tr><td colspan="6" style="text-align:center;padding:16px;">Belum ada catatan absensi guru pembina pada tanggal ini.</td></tr>`;
+        : `<tr><td colspan="7" style="text-align:center;padding:16px;">Belum ada catatan absensi guru pembina pada filter ini.</td></tr>`;
 
       const bodyHtml = `
         <div class="doc-title">DAFTAR HADIR GURU / PEMBINA EKSTRAKURIKULER</div>
         <div class="doc-subtitle">MI ISLAMIYAH ROWOSARI · TAHUN PELAJARAN ${escHtml(workspace.academicYear)}</div>
         <table class="meta-table">
           <tr>
-            <td style="width:130px;font-weight:700;">Hari / Tanggal</td>
+            <td style="width:120px;font-weight:700;">Hari / Tanggal</td>
             <td style="width:12px;">:</td>
             <td>${escHtml(formatDateId(teacherAttDate))}</td>
-            <td style="width:130px;font-weight:700;">Kegiatan Ekstra</td>
+            <td style="width:120px;font-weight:700;">Kegiatan Ekstra</td>
             <td style="width:12px;">:</td>
-            <td>${escHtml(teacherAttEkskul === 'ALL' ? 'Semua Ekstrakurikuler' : teacherAttEkskul)}</td>
+            <td>${escHtml(teacherAttEkskul === 'ALL' ? 'Semua Kegiatan Terjadwal' : teacherAttEkskul)}</td>
+          </tr>
+          <tr>
+            <td style="font-weight:700;">Kelas / Sasaran</td>
+            <td>:</td>
+            <td>${escHtml(teacherSelectedClassLabel)}</td>
+            <td style="font-weight:700;">Jumlah Pembina</td>
+            <td>:</td>
+            <td>${activeRows.length} Guru Pembina</td>
           </tr>
         </table>
         <table class="data-table">
           <thead>
             <tr>
-              <th style="width:32px;">No</th>
-              <th>Nama Guru / Pembina</th>
+              <th style="width:28px;">No</th>
+              <th>Nama Guru / Jabatan</th>
               <th>Kegiatan Ekstrakurikuler</th>
-              <th>Materi / Topik Pembinaan</th>
-              <th style="width:90px;">Status</th>
-              <th style="width:120px;">${blanko ? 'Tanda Tangan' : 'Waktu / Catatan'}</th>
+              <th style="width:95px;">Kelas</th>
+              <th style="width:98px;">Hari / Jam</th>
+              <th style="width:74px;">Status</th>
+              <th style="width:120px;">${blanko ? 'Paraf / TTD' : 'Paraf / Catatan'}</th>
             </tr>
           </thead>
           <tbody>${rowsHtml}</tbody>
@@ -1826,50 +2507,20 @@ export const EkstrakurikulerView: React.FC = () => {
 
     if (tab === 'absen_siswa') {
       const effectiveVariant = studentVariantOverride || studentPrintFormat;
-      const normalizedSelected = studentAttEkskul.trim().toLowerCase();
-      const pj = workspace.penanggungjawab.find(
-        (p) => p.ekskulName.trim().toLowerCase() === normalizedSelected
-      );
+      const meta = studentActivityMeta;
+      const resolvedPembinaName =
+        meta.coordinatorName || currentUser?.name || 'Pembina Ekstrakurikuler';
+      const resolvedPembinaNip = meta.coordinatorNip;
 
       if (effectiveVariant === 'bulanan_landscape') {
-        const scheduleMatches = workspace.schedules.filter(
-          (s) => s.ekskulName.trim().toLowerCase() === normalizedSelected
-        );
-
-        // Prioritas Pembina dari Jadwal Ekstrakurikuler terbaru, lalu Penanggungjawab
-        const scheduleCoordinator =
-          scheduleMatches.find((s) => s.coordinatorName.trim())?.coordinatorName.trim() || '';
-        const resolvedPembinaName =
-          scheduleCoordinator ||
-          pj?.coordinatorName?.trim() ||
-          currentUser?.name ||
-          'Pembina Ekstrakurikuler';
-
-        const matchedPjByCoordinator = workspace.penanggungjawab.find(
-          (p) => p.coordinatorName.trim().toLowerCase() === resolvedPembinaName.toLowerCase()
-        );
-        const matchedTeacher = teachers.find(
-          (t) => t.name.trim().toLowerCase() === resolvedPembinaName.toLowerCase()
-        );
-        const rawPembinaNip =
-          matchedPjByCoordinator?.coordinatorNip ||
-          (pj?.coordinatorName.trim().toLowerCase() === resolvedPembinaName.toLowerCase()
-            ? pj?.coordinatorNip
-            : '') ||
-          matchedTeacher?.nip ||
-          '';
-        const resolvedPembinaNip =
-          formatNip(rawPembinaNip) !== '-' ? formatNip(rawPembinaNip) : '';
-
-        // Prioritas hari latihan dari Jadwal Ekstrakurikuler, lalu fallback Penanggungjawab
         const scheduledWeekdays: number[] = [];
-        scheduleMatches.forEach((s) => {
+        meta.scheduleMatches.forEach((s) => {
           parseWeekdaysFromDayText(s.day).forEach((d) => {
             if (!scheduledWeekdays.includes(d)) scheduledWeekdays.push(d);
           });
         });
-        if (scheduledWeekdays.length === 0 && pj?.scheduleDay) {
-          parseWeekdaysFromDayText(pj.scheduleDay).forEach((d) => {
+        if (scheduledWeekdays.length === 0 && meta.pj?.scheduleDay) {
+          parseWeekdaysFromDayText(meta.pj.scheduleDay).forEach((d) => {
             if (!scheduledWeekdays.includes(d)) scheduledWeekdays.push(d);
           });
         }
@@ -1881,13 +2532,9 @@ export const EkstrakurikulerView: React.FC = () => {
         const isDenseColumns = !usesScheduledDays || columns.length > 12;
         const monthYearLabel = formatMonthYearId(studentAttMonth);
         const scheduleDisplayLabel =
-          scheduleMatches.length > 0
-            ? scheduleMatches
-                .map((s) =>
-                  s.timeStart ? `${s.day} (${s.timeStart}–${s.timeEnd})` : s.day
-                )
-                .join(', ')
-            : pj?.scheduleDay || 'Setiap Hari (1 Bulan Penuh)';
+          meta.scheduleTimeLabel && meta.scheduleTimeLabel !== '-'
+            ? meta.scheduleTimeLabel
+            : 'Setiap Hari (1 Bulan Penuh)';
 
         const headerDateCells = columns
           .map((col) =>
@@ -1900,11 +2547,12 @@ export const EkstrakurikulerView: React.FC = () => {
           .join('');
 
         const emptyDateCells = columns.map(() => '<td></td>').join('');
-        const rowHeightPx = enrolledStudents.length > 22 || enrolledStudents.length === 0 ? 20 : 23;
+        const printStudents = displayedStudentParticipants;
+        const rowHeightPx = printStudents.length > 22 || printStudents.length === 0 ? 20 : 23;
 
         const monthlyRowsHtml =
-          enrolledStudents.length > 0
-            ? enrolledStudents
+          printStudents.length > 0
+            ? printStudents
                 .map(
                   (st, i) => `
               <tr style="height:${rowHeightPx}px;">
@@ -1945,12 +2593,17 @@ export const EkstrakurikulerView: React.FC = () => {
               <td style="font-weight:700;">${escHtml(monthYearLabel)}</td>
             </tr>
             <tr>
-              <td style="font-weight:700;">Pembina</td>
+              <td style="font-weight:700;">Kelas / Sasaran</td>
               <td>:</td>
-              <td>${escHtml(resolvedPembinaName)}</td>
+              <td style="font-weight:700;">${escHtml(studentSelectedClassHeaderLabel)} (${printStudents.length} Siswa)</td>
               <td style="font-weight:700;">Jadwal Latihan</td>
               <td>:</td>
               <td>${escHtml(scheduleDisplayLabel)}</td>
+            </tr>
+            <tr>
+              <td style="font-weight:700;">Pembina</td>
+              <td>:</td>
+              <td colspan="4">${escHtml(resolvedPembinaName)}</td>
             </tr>
           </table>
           <table class="ekstra-monthly-landscape-table${isDenseColumns ? ' is-dense' : ''}">
@@ -2003,7 +2656,7 @@ export const EkstrakurikulerView: React.FC = () => {
         `;
 
         return {
-          title: `Daftar Hadir Bulanan ${studentAttEkskul || 'Ekstrakurikuler'} - ${monthYearLabel}`,
+          title: `Daftar Hadir Bulanan ${studentAttEkskul || 'Ekstrakurikuler'} - ${studentSelectedClassHeaderLabel} - ${monthYearLabel}`,
           orientation: 'landscape',
           supportsBlanko: false,
           extraStyles: monthlyLandscapeExtraCss,
@@ -2031,7 +2684,7 @@ export const EkstrakurikulerView: React.FC = () => {
         };
       }
 
-      const rowsSource = enrolledStudents;
+      const rowsSource = displayedStudentParticipants;
       const rowsHtml =
         rowsSource.length > 0
           ? rowsSource
@@ -2050,7 +2703,7 @@ export const EkstrakurikulerView: React.FC = () => {
             </tr>`;
               })
               .join('')
-          : `<tr><td colspan="6" style="text-align:center;padding:16px;">Belum ada siswa yang didaftarkan pada ekstrakurikuler ini.</td></tr>`;
+          : `<tr><td colspan="6" style="text-align:center;padding:16px;">Belum ada siswa yang sesuai untuk kegiatan dan kelas ini.</td></tr>`;
 
       const bodyHtml = `
         <div class="doc-title">DAFTAR HADIR PESERTA DIDIK KEGIATAN EKSTRAKURIKULER</div>
@@ -2065,12 +2718,20 @@ export const EkstrakurikulerView: React.FC = () => {
             <td>${escHtml(formatDateId(studentAttDate))}</td>
           </tr>
           <tr>
+            <td style="font-weight:700;">Kelas / Sasaran</td>
+            <td>:</td>
+            <td>${escHtml(studentSelectedClassHeaderLabel)} (${rowsSource.length} Siswa)</td>
+            <td style="font-weight:700;">Jadwal</td>
+            <td>:</td>
+            <td>${escHtml(meta.scheduleTimeLabel || '-')}</td>
+          </tr>
+          <tr>
             <td style="font-weight:700;">Pembina</td>
             <td>:</td>
-            <td>${escHtml(pj?.coordinatorName || '-')}</td>
+            <td>${escHtml(resolvedPembinaName)}</td>
             <td style="font-weight:700;">Tempat</td>
             <td>:</td>
-            <td>${escHtml(pj?.room || 'Madrasah')}</td>
+            <td>${escHtml(meta.location)}</td>
           </tr>
         </table>
         <table class="data-table">
@@ -2089,7 +2750,7 @@ export const EkstrakurikulerView: React.FC = () => {
       `;
 
       return {
-        title: 'Daftar Hadir Siswa Ekstrakurikuler',
+        title: `Daftar Hadir Siswa Ekstrakurikuler - ${studentSelectedClassHeaderLabel}`,
         orientation: 'portrait',
         supportsBlanko: true,
         wrapperKop: kopHtml,
@@ -2106,8 +2767,8 @@ export const EkstrakurikulerView: React.FC = () => {
               leftName: headmasterName,
               leftNip: headmasterNip,
               rightTitle: 'Pembina Ekstrakurikuler',
-              rightName: pj?.coordinatorName || currentUser?.name || 'Pembina Ekstra',
-              rightNip: formatNip(pj?.coordinatorNip) !== '-' ? formatNip(pj?.coordinatorNip) : '',
+              rightName: resolvedPembinaName,
+              rightNip: resolvedPembinaNip,
               headmasterOnLeft: true,
             },
           },
@@ -2472,13 +3133,17 @@ export const EkstrakurikulerView: React.FC = () => {
   }, [teacherSessionRecords]);
 
   const studentSessionSummary = useMemo(() => {
-    const c = { HADIR: 0, IZIN: 0, SAKIT: 0, ALPA: 0 };
-    enrolledStudents.forEach((st) => {
+    const c = { HADIR: 0, IZIN: 0, SAKIT: 0, ALPA: 0, UNSET: 0 };
+    displayedStudentParticipants.forEach((st) => {
       const stRec = studentAttMapForSession.get(st.id);
-      if (stRec) c[stRec.status] = (c[stRec.status] || 0) + 1;
+      if (stRec) {
+        c[stRec.status] = (c[stRec.status] || 0) + 1;
+      } else {
+        c.UNSET += 1;
+      }
     });
     return c;
-  }, [enrolledStudents, studentAttMapForSession]);
+  }, [displayedStudentParticipants, studentAttMapForSession]);
 
   const modalFilteredStudents = useMemo(() => {
     const q = rosterSearch.trim().toLowerCase();
@@ -3016,7 +3681,7 @@ export const EkstrakurikulerView: React.FC = () => {
                 Daftar Hadir Guru / Pembina Ekstrakurikuler
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Catat kehadiran pembina per pertemuan atau cetak blanko daftar hadir pembina.
+                Pilih kegiatan dan kelas sasaran untuk memuat guru pembina otomatis sesuai Jadwal Pelajaran terbaru.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -3024,10 +3689,10 @@ export const EkstrakurikulerView: React.FC = () => {
                 type="button"
                 disabled={isCloudBlocked || isSaving}
                 onClick={handleLoadPembinaForSession}
-                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Plus className="w-4 h-4" />
-                <span>Muat Pembina Ekstra</span>
+                <RefreshCw className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Muat Pembina ke Draf</span>
               </button>
               <button
                 type="button"
@@ -3041,13 +3706,8 @@ export const EkstrakurikulerView: React.FC = () => {
               <button
                 type="button"
                 disabled={isCloudBlocked || isSaving}
-                onClick={() =>
-                  void saveWorkspaceNow(
-                    'Daftar Hadir Guru Ekstrakurikuler berhasil tersimpan ke cloud.',
-                    ['teacherAttendance']
-                  )
-                }
-                className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-800 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                onClick={() => void handleSaveTeacherAttendance()}
+                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
               >
                 <Save className="w-3.5 h-3.5" />
                 <span>{isSaving ? 'Menyimpan...' : 'Simpan Presensi'}</span>
@@ -3063,7 +3723,41 @@ export const EkstrakurikulerView: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-3 bg-slate-50 border border-slate-200 rounded-xl p-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-slate-50 border border-slate-200 rounded-xl p-3.5">
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 mb-1">Kegiatan / Mapel Ekstra</label>
+              <select
+                value={teacherAttEkskul}
+                onChange={(e) => setTeacherAttEkskul(e.target.value)}
+                className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 cursor-pointer"
+              >
+                <option value="ALL">Semua Kegiatan Terjadwal</option>
+                {attendanceEkskulOptions.map((opt) => (
+                  <option key={opt.key} value={opt.name}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 mb-1">Pilih Kelas Sasaran</label>
+              <select
+                value={teacherAttClass}
+                onChange={(e) => setTeacherAttClass(e.target.value)}
+                className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 cursor-pointer"
+              >
+                <option value="ALL_TARGET">
+                  {teacherAttEkskul !== 'ALL' && teacherActivityMeta
+                    ? `Semua Kelas Sasaran (${teacherActivityMeta.targetClassesText})`
+                    : 'Semua Kelas Sasaran'}
+                </option>
+                {teacherAvailableClasses.map((cls) => (
+                  <option key={cls} value={cls}>
+                    {formatClassDisplayLabel(cls)}
+                  </option>
+                ))}
+              </select>
+            </div>
             <div>
               <label className="block text-[11px] font-bold text-slate-600 mb-1">Tanggal Pertemuan</label>
               <input
@@ -3074,64 +3768,52 @@ export const EkstrakurikulerView: React.FC = () => {
               />
             </div>
             <div>
-              <label className="block text-[11px] font-bold text-slate-600 mb-1">Filter Kegiatan Ekstra</label>
-              <select
-                value={teacherAttEkskul}
-                onChange={(e) => setTeacherAttEkskul(e.target.value)}
-                className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 cursor-pointer"
-              >
-                <option value="ALL">Semua Ekstrakurikuler</option>
-                {activeEkskulNames.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
               <label className="block text-[11px] font-bold text-slate-600 mb-1">Topik / Materi Default</label>
               <input
                 type="text"
                 value={teacherAttTopic}
                 onChange={(e) => setTeacherAttTopic(e.target.value)}
-                placeholder="Contoh: Latihan PBB & Tali Temali"
+                placeholder="Contoh: Latihan Rutin & Evaluasi"
                 className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-800"
               />
             </div>
-            <div>
-              <label className="block text-[11px] font-bold text-slate-600 mb-1">Tambah Guru Manual</label>
-              <div className="flex gap-1.5">
-                <select
-                  value={customTeacherId}
-                  onChange={(e) => setCustomTeacherId(e.target.value)}
-                  className="flex-1 min-w-0 px-2.5 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 cursor-pointer"
-                >
-                  <option value="">-- Pilih Guru --</option>
-                  {teachers.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={handleAddSingleTeacherAtt}
-                  className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold shrink-0 cursor-pointer"
-                >
-                  Tambah
-                </button>
-              </div>
-            </div>
           </div>
 
-          <div className="text-xs text-slate-600 font-semibold flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
-            <span className="text-slate-900 font-bold">{formatDateId(teacherAttDate)}</span>
-            <span aria-hidden="true">·</span>
-            <span className="text-emerald-700">Hadir: {teacherSessionSummary.HADIR}</span>
-            <span className="text-sky-700">Izin: {teacherSessionSummary.IZIN}</span>
-            <span className="text-amber-700">Sakit: {teacherSessionSummary.SAKIT}</span>
-            <span className="text-indigo-700">Tugas: {teacherSessionSummary.TUGAS}</span>
-            <span className="text-rose-700">Alpa: {teacherSessionSummary.ALPA}</span>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-white border border-slate-200 rounded-xl px-3.5 py-2.5">
+            <div className="text-xs text-slate-600 font-semibold flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
+              <span className="text-slate-900 font-bold">{formatDateId(teacherAttDate)}</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-slate-800 font-bold">{teacherSelectedClassLabel}</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-emerald-700">Hadir: {teacherSessionSummary.HADIR}</span>
+              <span className="text-sky-700">Izin: {teacherSessionSummary.IZIN}</span>
+              <span className="text-amber-700">Sakit: {teacherSessionSummary.SAKIT}</span>
+              <span className="text-indigo-700">Tugas: {teacherSessionSummary.TUGAS}</span>
+              <span className="text-rose-700">Alpa: {teacherSessionSummary.ALPA}</span>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <select
+                value={customTeacherId}
+                onChange={(e) => setCustomTeacherId(e.target.value)}
+                className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 cursor-pointer max-w-[200px]"
+              >
+                <option value="">+ Tambah Guru Pendamping...</option>
+                {teachers.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={!customTeacherId}
+                onClick={handleAddSingleTeacherAtt}
+                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 disabled:opacity-40 text-white text-xs font-bold shrink-0 cursor-pointer"
+              >
+                Tambah
+              </button>
+            </div>
           </div>
 
           <div className="overflow-x-auto border border-slate-200 rounded-xl">
@@ -3139,99 +3821,122 @@ export const EkstrakurikulerView: React.FC = () => {
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
                   <th className="py-2.5 px-3 w-10 text-center">No</th>
-                  <th className="py-2.5 px-3">Nama Guru / Pembina</th>
-                  <th className="py-2.5 px-3">Kegiatan Ekstra</th>
+                  <th className="py-2.5 px-3">Nama Guru / Jabatan</th>
+                  <th className="py-2.5 px-3">Kegiatan &amp; Kelas</th>
+                  <th className="py-2.5 px-3">Hari / Jam Jadwal</th>
                   <th className="py-2.5 px-3">Materi Pembinaan</th>
-                  <th className="py-2.5 px-3 w-36">Jam Hadir – Selesai</th>
                   <th className="py-2.5 px-3 w-32">Status</th>
-                  <th className="py-2.5 px-3">Catatan</th>
-                  <th className="py-2.5 px-3 text-right">Hapus</th>
+                  <th className="py-2.5 px-3">Paraf / Catatan</th>
+                  <th className="py-2.5 px-3 text-right">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {teacherSessionRecords.length === 0 ? (
+                {teacherSessionRows.length === 0 ? (
                   <tr>
                     <td colSpan={8} className="py-10 text-center text-slate-500 font-medium">
-                      Belum ada daftar hadir guru untuk tanggal ini. Klik <strong>Muat Pembina Ekstra</strong> untuk mengisi otomatis.
+                      Belum ada pembina pada Jadwal Pelajaran untuk kegiatan &amp; kelas ini. Tambahkan guru secara manual di atas atau atur di Jadwal Pelajaran.
                     </td>
                   </tr>
                 ) : (
-                  teacherSessionRecords.map((rec, idx) => (
-                    <tr key={rec.id} className="hover:bg-slate-50/80">
-                      <td className="py-2 px-3 text-center tabular-nums text-slate-500 font-semibold">
-                        {idx + 1}
-                      </td>
-                      <td className="py-2 px-3">
-                        <div className="font-bold text-slate-900">{rec.teacherName}</div>
-                        <div className="text-[11px] text-slate-500">{rec.roleLabel}</div>
-                      </td>
-                      <td className="py-2 px-3 font-semibold text-emerald-800">
-                        {rec.ekskulName}
-                      </td>
-                      <td className="py-2 px-3">
-                        <input
-                          type="text"
-                          value={rec.topic || ''}
-                          onChange={(e) => handleUpdateTeacherAtt(rec.id, { topic: e.target.value })}
-                          placeholder="Materi pertemuan..."
-                          className="w-full min-w-[160px] px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs"
-                        />
-                      </td>
-                      <td className="py-2 px-3 whitespace-nowrap">
-                        <div className="flex items-center gap-1 tabular-nums">
+                  teacherSessionRows.map((row, idx) => {
+                    const rec = row.entry;
+                    return (
+                      <tr key={rec.id} className="hover:bg-slate-50/80">
+                        <td className="py-2 px-3 text-center tabular-nums text-slate-500 font-semibold">
+                          {idx + 1}
+                        </td>
+                        <td className="py-2 px-3">
+                          <div className="font-bold text-slate-900">{rec.teacherName}</div>
+                          <div className="text-[11px] text-slate-500">{rec.roleLabel}</div>
+                        </td>
+                        <td className="py-2 px-3">
+                          <div className="font-bold text-emerald-800">{rec.ekskulName}</div>
+                          <div className="text-[11px] font-semibold text-slate-600">
+                            {rec.className || teacherSelectedClassLabel}
+                          </div>
+                        </td>
+                        <td className="py-2 px-3 whitespace-nowrap">
+                          <div className="text-[11px] font-bold text-slate-800">
+                            {rec.scheduleInfo || 'Sesuai Jadwal'}
+                          </div>
+                          <div className="flex items-center gap-1 tabular-nums mt-1">
+                            <input
+                              type="text"
+                              value={rec.timeIn || ''}
+                              onChange={(e) =>
+                                handleUpdateTeacherAttRow(row, { timeIn: e.target.value })
+                              }
+                              className="w-12 px-1 py-0.5 bg-slate-50 border border-slate-200 rounded text-[11px] text-center"
+                            />
+                            <span>–</span>
+                            <input
+                              type="text"
+                              value={rec.timeOut || ''}
+                              onChange={(e) =>
+                                handleUpdateTeacherAttRow(row, { timeOut: e.target.value })
+                              }
+                              className="w-12 px-1 py-0.5 bg-slate-50 border border-slate-200 rounded text-[11px] text-center"
+                            />
+                          </div>
+                        </td>
+                        <td className="py-2 px-3">
                           <input
                             type="text"
-                            value={rec.timeIn || ''}
-                            onChange={(e) => handleUpdateTeacherAtt(rec.id, { timeIn: e.target.value })}
-                            className="w-14 px-1.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs text-center"
+                            value={rec.topic || ''}
+                            onChange={(e) =>
+                              handleUpdateTeacherAttRow(row, { topic: e.target.value })
+                            }
+                            placeholder="Materi pertemuan..."
+                            className="w-full min-w-[150px] px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs"
                           />
-                          <span>–</span>
+                        </td>
+                        <td className="py-2 px-3">
+                          <select
+                            value={rec.status}
+                            onChange={(e) =>
+                              handleUpdateTeacherAttRow(row, {
+                                status: e.target.value as EkstraTeacherAttendanceStatus,
+                              })
+                            }
+                            className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-800 cursor-pointer"
+                          >
+                            <option value="HADIR">HADIR</option>
+                            <option value="IZIN">IZIN</option>
+                            <option value="SAKIT">SAKIT</option>
+                            <option value="TUGAS">TUGAS</option>
+                            <option value="ALPA">ALPA</option>
+                          </select>
+                        </td>
+                        <td className="py-2 px-3">
                           <input
                             type="text"
-                            value={rec.timeOut || ''}
-                            onChange={(e) => handleUpdateTeacherAtt(rec.id, { timeOut: e.target.value })}
-                            className="w-14 px-1.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs text-center"
+                            value={rec.notes || ''}
+                            onChange={(e) =>
+                              handleUpdateTeacherAttRow(row, { notes: e.target.value })
+                            }
+                            placeholder="Paraf / catatan..."
+                            className="w-full min-w-[120px] px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs"
                           />
-                        </div>
-                      </td>
-                      <td className="py-2 px-3">
-                        <select
-                          value={rec.status}
-                          onChange={(e) =>
-                            handleUpdateTeacherAtt(rec.id, {
-                              status: e.target.value as EkstraTeacherAttendanceStatus,
-                            })
-                          }
-                          className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-800 cursor-pointer"
-                        >
-                          <option value="HADIR">HADIR</option>
-                          <option value="IZIN">IZIN</option>
-                          <option value="SAKIT">SAKIT</option>
-                          <option value="TUGAS">TUGAS</option>
-                          <option value="ALPA">ALPA</option>
-                        </select>
-                      </td>
-                      <td className="py-2 px-3">
-                        <input
-                          type="text"
-                          value={rec.notes || ''}
-                          onChange={(e) => handleUpdateTeacherAtt(rec.id, { notes: e.target.value })}
-                          placeholder="Keterangan..."
-                          className="w-full min-w-[120px] px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs"
-                        />
-                      </td>
-                      <td className="py-2 px-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteTeacherAtt(rec.id)}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
-                          title="Hapus Baris"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))
+                        </td>
+                        <td className="py-2 px-3 text-right whitespace-nowrap">
+                          {row.isAutoPreview ? (
+                            <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
+                              Otomatis
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteTeacherAtt(rec.id)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
+                              title="Hapus Baris Tersimpan"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -3250,7 +3955,7 @@ export const EkstrakurikulerView: React.FC = () => {
                 Daftar Hadir Siswa Kegiatan Ekstrakurikuler
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Kelola peserta terdaftar per cabang ekstrakurikuler dan catat kehadiran siswa setiap pertemuan.
+                Siswa dimuat otomatis sesuai kelas sasaran dari Jadwal Pelajaran; pilih kegiatan dan kelas lalu catat kehadiran.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -3258,14 +3963,15 @@ export const EkstrakurikulerView: React.FC = () => {
                 type="button"
                 disabled={isCloudBlocked || isSaving}
                 onClick={() => setIsRosterModalOpen(true)}
-                className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                title="Kelola peserta tambahan manual (di luar otomatis per kelas)"
               >
                 <Users className="w-3.5 h-3.5" />
-                <span>Kelola Peserta ({enrolledStudents.length})</span>
+                <span>Peserta Tambahan ({enrolledStudents.length})</span>
               </button>
               <button
                 type="button"
-                disabled={isCloudBlocked || isSaving}
+                disabled={isCloudBlocked || isSaving || displayedStudentParticipants.length === 0}
                 onClick={() => handleMarkAllStudents('HADIR')}
                 className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
@@ -3277,8 +3983,8 @@ export const EkstrakurikulerView: React.FC = () => {
                 disabled={isCloudBlocked || isSaving}
                 onClick={() =>
                   void saveWorkspaceNow(
-                    `Daftar Hadir Siswa ${studentAttEkskul || 'Ekstrakurikuler'} berhasil tersimpan ke cloud.`,
-                    ['studentAttendance', 'rosters']
+                    `Daftar Hadir Siswa ${studentAttEkskul || 'Ekstrakurikuler'} (${studentSelectedClassHeaderLabel}) berhasil tersimpan ke cloud.`,
+                    ['studentAttendance']
                   )
                 }
                 className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-800 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
@@ -3305,7 +4011,7 @@ export const EkstrakurikulerView: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 border border-slate-200 rounded-xl p-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-slate-50 border border-slate-200 rounded-xl p-3.5">
             <div>
               <label className="block text-[11px] font-bold text-slate-600 mb-1">Pilih Kegiatan Ekstrakurikuler</label>
               <select
@@ -3313,9 +4019,26 @@ export const EkstrakurikulerView: React.FC = () => {
                 onChange={(e) => setStudentAttEkskul(e.target.value)}
                 className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 cursor-pointer"
               >
-                {activeEkskulNames.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
+                {attendanceEkskulOptions.map((opt) => (
+                  <option key={opt.key} value={opt.name}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 mb-1">Pilih Kelas Sasaran</label>
+              <select
+                value={studentAttClass}
+                onChange={(e) => setStudentAttClass(e.target.value)}
+                className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 cursor-pointer"
+              >
+                <option value="ALL_TARGET">
+                  Semua Kelas Sasaran ({studentActivityMeta.targetClassesText}) — {autoTargetStudentsCount} siswa
+                </option>
+                {studentAvailableClasses.map((cls) => (
+                  <option key={cls} value={cls}>
+                    {formatClassDisplayLabel(cls)} ({studentCountByClass.get(cls) || 0} siswa)
                   </option>
                 ))}
               </select>
@@ -3345,6 +4068,14 @@ export const EkstrakurikulerView: React.FC = () => {
           <div className="text-xs text-slate-600 font-semibold flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
             <span className="text-slate-900 font-bold">{studentAttEkskul}</span>
             <span aria-hidden="true">·</span>
+            <span className="text-slate-800 font-bold">{studentSelectedClassHeaderLabel}</span>
+            <span aria-hidden="true">·</span>
+            <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold">
+              Jumlah Peserta: {displayedStudentParticipants.length} siswa
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>Pembina: {studentActivityMeta.coordinatorName || '-'}</span>
+            <span aria-hidden="true">·</span>
             <span>{formatDateId(studentAttDate)}</span>
             <span aria-hidden="true">·</span>
             <span className="text-emerald-700">Hadir: {studentSessionSummary.HADIR}</span>
@@ -3366,52 +4097,14 @@ export const EkstrakurikulerView: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {enrolledStudents.length === 0 ? (
+                {displayedStudentParticipants.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-8 px-4 text-center text-slate-600">
-                      <div className="max-w-2xl mx-auto space-y-3">
-                        <p className="font-semibold text-slate-800">
-                          Belum ada peserta terdaftar pada ekstrakurikuler{' '}
-                          <span className="text-emerald-700 font-bold">{studentAttEkskul}</span>.
-                        </p>
-                        <p className="text-xs text-slate-500">
-                          Tambahkan peserta langsung dari {accessibleStudents.length} siswa aktif berdasarkan rombel/kelas atau pilih secara manual:
-                        </p>
-                        <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1">
-                          <button
-                            type="button"
-                            onClick={() => handleAddClassToRoster('ALL')}
-                            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
-                          >
-                            + Semua Siswa ({accessibleStudents.length})
-                          </button>
-                          {accessibleClasses.map((cls) => {
-                            const count = accessibleStudents.filter((s) => s.className === cls.name).length;
-                            if (count === 0) return null;
-                            return (
-                              <button
-                                key={cls.id}
-                                type="button"
-                                onClick={() => handleAddClassToRoster(cls.name)}
-                                className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-emerald-50 hover:border-emerald-200 text-slate-700 hover:text-emerald-800 text-xs font-bold cursor-pointer tabular-nums"
-                              >
-                                + {cls.name} ({count})
-                              </button>
-                            );
-                          })}
-                          <button
-                            type="button"
-                            onClick={() => setIsRosterModalOpen(true)}
-                            className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
-                          >
-                            Pilih Manual
-                          </button>
-                        </div>
-                      </div>
+                    <td colSpan={6} className="py-8 px-4 text-center text-slate-600 font-medium">
+                      Belum ada data siswa untuk kelas sasaran yang dipilih.
                     </td>
                   </tr>
                 ) : (
-                  enrolledStudents.map((st, idx) => {
+                  displayedStudentParticipants.map((st, idx) => {
                     const rec = studentAttMapForSession.get(st.id);
                     const curStatus = rec?.status;
                     return (
@@ -5197,9 +5890,23 @@ export const EkstrakurikulerView: React.FC = () => {
                       onChange={(e) => setStudentAttEkskul(e.target.value)}
                       className="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-800 cursor-pointer"
                     >
-                      {activeEkskulNames.map((name) => (
-                        <option key={name} value={name}>
-                          {name}
+                      {attendanceEkskulOptions.map((opt) => (
+                        <option key={opt.key} value={opt.name}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={studentAttClass}
+                      onChange={(e) => setStudentAttClass(e.target.value)}
+                      className="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-800 cursor-pointer"
+                    >
+                      <option value="ALL_TARGET">
+                        Semua Kelas Sasaran ({studentActivityMeta.targetClassesText})
+                      </option>
+                      {studentAvailableClasses.map((cls) => (
+                        <option key={cls} value={cls}>
+                          {formatClassDisplayLabel(cls)}
                         </option>
                       ))}
                     </select>
