@@ -682,6 +682,7 @@ export interface EkstraPreviewPage {
   kopHtml: string;
   bodyHtml: string;
   signatureSpec?: EkstraSignatureSpec;
+  pageLabel?: string;
 }
 
 interface EkstraPrintStudioModalProps {
@@ -1404,6 +1405,13 @@ export const EkstraPrintStudioModal: React.FC<EkstraPrintStudioModalProps> = ({
               .ekstra-preview-paper table.ekstra-monthly-landscape-table.is-dense td {
                 padding: 3px 1.5px;
               }
+              .ekstra-preview-paper table.ekstra-monthly-landscape-table.is-compact-rows {
+                font-size: 9.2px;
+              }
+              .ekstra-preview-paper table.ekstra-monthly-landscape-table.is-compact-rows th,
+              .ekstra-preview-paper table.ekstra-monthly-landscape-table.is-compact-rows td {
+                padding: 1.5px 4px;
+              }
               .ekstra-preview-paper .sk-page {
                 font-size: 10.6px;
                 line-height: 1.3;
@@ -1432,7 +1440,11 @@ export const EkstraPrintStudioModal: React.FC<EkstraPrintStudioModalProps> = ({
                     <div className="print:hidden text-[10px] font-sans font-bold uppercase tracking-wider text-slate-400 mb-2 flex items-center justify-between gap-2">
                       <span>
                         {pages.length > 1
-                          ? `Halaman ${pageIdx + 1} dari ${pages.length}`
+                          ? `Halaman ${pageIdx + 1} dari ${pages.length}${
+                              page.pageLabel ? ` · ${page.pageLabel}` : ''
+                            }`
+                          : page.pageLabel
+                          ? `${page.pageLabel} · Kertas A4 Landscape (297 × 210 mm)`
                           : 'Pratinjau Kertas A4 Landscape (297 × 210 mm)'}
                       </span>
                       {isLandscape && (

@@ -2785,7 +2785,7 @@ export const EkstrakurikulerView: React.FC = () => {
           : teacherPrintFormat;
 
       if (effectiveTeacherVariant === 'landscape') {
-        const periodRes = buildPeriodAttendanceColumns({
+        const periodCheck = buildPeriodAttendanceColumns({
           mode: teacherPrintPeriodMode,
           monthIso: teacherPrintMonth,
           startDateIso: teacherPrintStartDate,
@@ -2794,33 +2794,23 @@ export const EkstrakurikulerView: React.FC = () => {
         });
 
         const isAllActivities = teacherAttEkskul === 'ALL';
-        const singleRow = teacherLandscapeRows.length === 1 ? teacherLandscapeRows[0] : null;
-        const rightSignerName = !isAllActivities
+        const fallbackRightName = !isAllActivities
           ? teacherActivityMeta?.coordinatorName ||
-            singleRow?.teacherName ||
             currentUser?.name ||
             'Pembina Ekstrakurikuler'
-          : singleRow
-          ? singleRow.teacherName
           : currentUser?.name || 'Koordinator Ekstrakurikuler';
-        const rightSignerNip = !isAllActivities
-          ? teacherActivityMeta?.coordinatorNip || singleRow?.nip || ''
-          : singleRow
-          ? singleRow.nip
-          : '';
-        const rightRoleTitle =
-          !isAllActivities || singleRow ? 'Pembina Ekstrakurikuler' : 'Koordinator Ekstrakurikuler';
+        const fallbackRightNip = !isAllActivities ? teacherActivityMeta?.coordinatorNip || '' : '';
 
-        const signatureSpec: EkstraSignatureSpec = {
+        const fallbackSignatureSpec: EkstraSignatureSpec = {
           city: workspace.skData.city || 'Rowosari',
-          dateLabel: periodRes.signatureDateLabel,
+          dateLabel: periodCheck.signatureDateLabel,
           leftTitle: 'Mengetahui,',
           leftSubtitle: 'Kepala MI Islamiyah Rowosari',
           leftName: headmasterName,
           leftNip: headmasterNip,
-          rightTitle: rightRoleTitle,
-          rightName: rightSignerName,
-          rightNip: rightSignerNip,
+          rightTitle: !isAllActivities ? 'Pembina Ekstrakurikuler' : 'Koordinator Ekstrakurikuler',
+          rightName: fallbackRightName,
+          rightNip: fallbackRightNip,
           headmasterOnLeft: true,
           compact: true,
         };
@@ -2860,14 +2850,14 @@ export const EkstrakurikulerView: React.FC = () => {
           }
         `;
 
-        if (!periodRes.valid) {
+        if (!periodCheck.valid) {
           return {
             title: `Daftar Hadir Guru Ekstrakurikuler - ${teacherSelectedClassLabel}`,
             orientation: 'landscape',
             supportsBlanko: false,
             extraStyles: landscapeExtraCss,
             wrapperKop: '',
-            validationError: periodRes.errorMessage,
+            validationError: periodCheck.errorMessage,
             pages: [
               {
                 id: 'absen-guru-landscape-invalid',
@@ -2878,174 +2868,377 @@ export const EkstrakurikulerView: React.FC = () => {
                     workspace.academicYear
                   )}</div>
                   <div style="margin:18px 0;padding:14px 16px;border:1.5px solid #dc2626;background:#fef2f2;color:#991b1b;font-weight:700;border-radius:6px;text-align:center;">
-                    ${escHtml(periodRes.errorMessage)}
+                    ${escHtml(periodCheck.errorMessage)}
                   </div>
                 `,
-                signatureSpec,
+                signatureSpec: fallbackSignatureSpec,
               },
             ],
           };
         }
 
-        const columnChunks = chunkAttendanceColumns(
-          periodRes.columns,
-          teacherPrintPeriodMode,
-          periodRes.usesScheduledDays,
-          periodRes.isCrossMonth
-        );
-        const totalPages = columnChunks.length;
-        const hasAnyMultiSchedule = isAllActivities && teacherLandscapeRows.length > 1;
+        interface TeacherClassGroup {
+          classKey: string;
+          classLabel: string;
+          rows: TeacherLandscapeRow[];
+        }
+
+        const buildTeacherClassGroups = (): TeacherClassGroup[] => {
+          if (teacherAttClass !== 'ALL_TARGET') {
+            return [
+              {
+                classKey: normalizeClassKey(teacherAttClass),
+                classLabel: formatClassDisplayLabel(teacherAttClass),
+                rows: teacherLandscapeRows,
+              },
+            ];
+          }
+
+          const targetClassesSource =
+            teacherAttEkskul === 'ALL' ? allRealClasses : teacherAvailableClasses;
+
+          if (targetClassesSource.length <= 1) {
+            const singleCls = targetClassesSource[0];
+            return [
+              {
+                classKey: singleCls ? normalizeClassKey(singleCls) : 'all',
+                classLabel: singleCls ? formatClassDisplayLabel(singleCls) : teacherSelectedClassLabel,
+                rows: teacherLandscapeRows,
+              },
+            ];
+          }
+
+          const groups: TeacherClassGroup[] = [];
+
+          targetClassesSource.forEach((cls) => {
+            const clsKey = normalizeClassKey(cls);
+            const clsLabel = formatClassDisplayLabel(cls);
+
+            if (isAllActivities) {
+              const sortedSchedules = [...workspace.schedules].sort(
+                (a, b) =>
+                  EKSTRA_DAYS.indexOf(a.day) - EKSTRA_DAYS.indexOf(b.day) ||
+                  a.timeStart.localeCompare(b.timeStart)
+              );
+              const grouped = new Map<string, TeacherLandscapeRow>();
+
+              sortedSchedules.forEach((sched) => {
+                const schedMeta = resolveActivityMeta(sched.ekskulName);
+                if (!schedMeta.targetClassList.some((c) => normalizeClassKey(c) === clsKey)) {
+                  return;
+                }
+                const coordName = sched.coordinatorName.trim() || schedMeta.coordinatorName;
+                if (!coordName) return;
+                const key = `${normalizeEkskulKey(sched.ekskulName)}::${normalizeNameKey(coordName)}`;
+                const weekdays = parseWeekdaysFromDayText(sched.day);
+                const slotText = sched.timeStart
+                  ? `${sched.day} ${sched.timeStart}–${sched.timeEnd}`
+                  : sched.day;
+
+                const existing = grouped.get(key);
+                if (existing) {
+                  weekdays.forEach((d) => {
+                    if (!existing.scheduledWeekdays.includes(d)) existing.scheduledWeekdays.push(d);
+                  });
+                  if (slotText && !existing.scheduleInfo.includes(slotText)) {
+                    existing.scheduleInfo = existing.scheduleInfo
+                      ? `${existing.scheduleInfo}, ${slotText}`
+                      : slotText;
+                  }
+                  return;
+                }
+
+                const matchedTeacher = teachers.find(
+                  (t) => normalizeNameKey(t.name) === normalizeNameKey(coordName)
+                );
+
+                grouped.set(key, {
+                  teacherName: coordName,
+                  nip:
+                    schedMeta.coordinatorNip ||
+                    (matchedTeacher?.nip ? formatNip(matchedTeacher.nip) : ''),
+                  roleLabel: `Pembina ${sched.ekskulName.trim()}`,
+                  ekskulName: sched.ekskulName.trim(),
+                  classLabel: clsLabel,
+                  scheduleInfo: slotText,
+                  scheduledWeekdays: [...weekdays],
+                });
+              });
+
+              const groupRows = Array.from(grouped.values());
+              if (groupRows.length > 0) {
+                groups.push({ classKey: clsKey, classLabel: clsLabel, rows: groupRows });
+              }
+            } else {
+              const groupRows = teacherLandscapeRows.map((row) => ({
+                ...row,
+                classLabel: clsLabel,
+              }));
+              groups.push({ classKey: clsKey, classLabel: clsLabel, rows: groupRows });
+            }
+          });
+
+          if (groups.length === 0) {
+            return [
+              {
+                classKey: 'all',
+                classLabel: teacherSelectedClassLabel,
+                rows: teacherLandscapeRows,
+              },
+            ];
+          }
+          return groups;
+        };
+
+        const teacherClassGroups = buildTeacherClassGroups();
+        const totalClassGroups = teacherClassGroups.length;
         const activityDisplayLabel = isAllActivities
           ? 'Semua Kegiatan Terjadwal'
           : teacherAttEkskul;
-        const scheduleDisplayLabel = isAllActivities
-          ? 'Sesuai Jadwal Masing-Masing (Senin, Jumat, Sabtu)'
-          : teacherActivityMeta?.scheduleTimeLabel && teacherActivityMeta.scheduleTimeLabel !== '-'
-          ? teacherActivityMeta.scheduleTimeLabel
-          : 'Sesuai Jadwal';
+        const pages: EkstraPreviewPage[] = [];
+        const MAX_TEACHER_ROWS_PER_PAGE = 16;
 
-        const pages: EkstraPreviewPage[] = columnChunks.map((cols, pageIdx) => {
-          const isLastPage = pageIdx === totalPages - 1;
-          const isDenseColumns = !periodRes.usesScheduledDays || cols.length > 10;
+        teacherClassGroups.forEach((group, groupIdx) => {
+          const groupWeekdaysSet = new Set<number>();
+          group.rows.forEach((r) => {
+            r.scheduledWeekdays.forEach((d) => groupWeekdaysSet.add(d));
+          });
+          const groupWeekdays =
+            groupWeekdaysSet.size > 0 ? Array.from(groupWeekdaysSet) : teacherLandscapeWeekdays;
 
-          const headerDateCells =
-            cols.length > 0
-              ? cols
-                  .map((col) =>
-                    col.dayLabel
-                      ? `<th style="text-align:center;line-height:1.15;padding:3px 2px;"><div>${escHtml(
-                          col.dayLabel
-                        )}</div><div>${escHtml(col.dateHeaderText)}</div></th>`
-                      : `<th style="text-align:center;padding:3px 1px;white-space:nowrap;">${escHtml(
-                          col.dateHeaderText
-                        )}</th>`
-                  )
-                  .join('')
-              : '<th style="text-align:center;">Tanggal Pertemuan</th>';
+          const groupPeriodRes = buildPeriodAttendanceColumns({
+            mode: teacherPrintPeriodMode,
+            monthIso: teacherPrintMonth,
+            startDateIso: teacherPrintStartDate,
+            endDateIso: teacherPrintEndDate,
+            scheduledWeekdays: groupWeekdays,
+          });
 
-          const rowsHtml =
-            teacherLandscapeRows.length === 0
-              ? `<tr><td colspan="${
-                  4 + Math.max(cols.length, 1)
-                }" style="text-align:center;padding:18px;">Belum ada pembina pada Jadwal Pelajaran untuk filter kegiatan dan kelas yang dipilih.</td></tr>`
-              : teacherLandscapeRows
-                  .map((row, idx) => {
-                    const dateCells =
-                      cols.length > 0
-                        ? cols
-                            .map((col) => {
-                              const isScheduledDay =
-                                row.scheduledWeekdays.length === 0 ||
-                                row.scheduledWeekdays.includes(col.weekday);
-                              if (!isScheduledDay) {
-                                return '<td style="text-align:center;color:#64748b;background:#f8fafc;">—</td>';
-                              }
-                              return '<td></td>';
-                            })
-                            .join('')
-                        : `<td style="text-align:center;color:#64748b;">Tidak ada jadwal pertemuan pada periode ini</td>`;
+          const columnChunks = chunkAttendanceColumns(
+            groupPeriodRes.columns,
+            teacherPrintPeriodMode,
+            groupPeriodRes.usesScheduledDays,
+            groupPeriodRes.isCrossMonth
+          );
 
-                    return `
-                      <tr style="height:28px;">
-                        <td style="text-align:center;">${idx + 1}</td>
-                        <td style="padding-left:6px;padding-right:5px;">
-                          <div style="font-weight:700;">${escHtml(row.teacherName)}</div>
-                          <div style="font-size:9px;color:#334155;">${escHtml(row.roleLabel)}</div>
-                        </td>
-                        <td style="padding-left:6px;padding-right:5px;">
-                          <div style="font-weight:700;">${escHtml(row.ekskulName)}</div>
-                          <div style="font-size:9px;color:#334155;">${escHtml(row.classLabel)}${
-                      isAllActivities && row.scheduleInfo ? ` · ${escHtml(row.scheduleInfo)}` : ''
-                    }</div>
-                        </td>
-                        ${dateCells}
-                        <td></td>
-                      </tr>`;
-                  })
-                  .join('');
+          const rowChunks: Array<{ startIdx: number; rows: TeacherLandscapeRow[] }> = [];
+          if (group.rows.length === 0) {
+            rowChunks.push({ startIdx: 0, rows: [] });
+          } else {
+            for (let i = 0; i < group.rows.length; i += MAX_TEACHER_ROWS_PER_PAGE) {
+              rowChunks.push({
+                startIdx: i,
+                rows: group.rows.slice(i, i + MAX_TEACHER_ROWS_PER_PAGE),
+              });
+            }
+          }
 
-          const noWidth = isDenseColumns ? '24px' : '28px';
-          const namaWidth = isDenseColumns ? '160px' : '190px';
-          const kegWidth = isDenseColumns ? '136px' : '160px';
-          const ketWidth = isDenseColumns ? '68px' : '96px';
-
-          const pageInfoBadge =
-            totalPages > 1
-              ? `<div style="text-align:right;font-size:9.5px;margin-top:4px;font-style:italic;">Halaman ${
-                  pageIdx + 1
-                } dari ${totalPages}${
-                  !isLastPage ? ' · Bersambung ke halaman berikutnya' : ''
-                }</div>`
-              : '';
-
-          const offDayLegend = hasAnyMultiSchedule
-            ? `<tr>
-                <td style="font-weight:700;">Keterangan Kolom</td>
-                <td>:</td>
-                <td colspan="4">Kotak kosong = hari jadwal aktif untuk ceklist/paraf; tanda (—) = di luar hari jadwal kegiatan tersebut.</td>
-              </tr>`
+          const hasAnyMultiSchedule = group.rows.length > 1;
+          const singleGroupRow = group.rows.length === 1 ? group.rows[0] : null;
+          const groupRightSignerName = !isAllActivities
+            ? teacherActivityMeta?.coordinatorName ||
+              singleGroupRow?.teacherName ||
+              fallbackRightName
+            : singleGroupRow
+            ? singleGroupRow.teacherName
+            : currentUser?.name || 'Koordinator Ekstrakurikuler';
+          const groupRightSignerNip = !isAllActivities
+            ? teacherActivityMeta?.coordinatorNip || singleGroupRow?.nip || ''
+            : singleGroupRow
+            ? singleGroupRow.nip
             : '';
+          const groupRightRoleTitle =
+            !isAllActivities || singleGroupRow
+              ? 'Pembina Ekstrakurikuler'
+              : 'Koordinator Ekstrakurikuler';
 
-          const bodyHtml = `
-            <div class="doc-title">DAFTAR HADIR GURU / PEMBINA EKSTRAKURIKULER</div>
-            <div class="doc-subtitle">MI ISLAMIYAH ROWOSARI · TAHUN PELAJARAN ${escHtml(
-              workspace.academicYear
-            )}</div>
-            <table class="meta-table">
-              <tr>
-                <td style="width:118px;font-weight:700;">Kegiatan Ekstra</td>
-                <td style="width:10px;">:</td>
-                <td style="width:42%;font-weight:700;">${escHtml(activityDisplayLabel)}</td>
-                <td style="width:108px;font-weight:700;">Periode Cetak</td>
-                <td style="width:10px;">:</td>
-                <td style="font-weight:700;">${escHtml(periodRes.periodLabel)}</td>
-              </tr>
-              <tr>
-                <td style="font-weight:700;">Kelas / Sasaran</td>
-                <td>:</td>
-                <td style="font-weight:700;">${escHtml(teacherSelectedClassLabel)}</td>
-                <td style="font-weight:700;">Jadwal Latihan</td>
-                <td>:</td>
-                <td>${escHtml(scheduleDisplayLabel)}</td>
-              </tr>
-              <tr>
-                <td style="font-weight:700;">Pembina</td>
-                <td>:</td>
-                <td colspan="4">${escHtml(
-                  isAllActivities
-                    ? `${teacherLandscapeRows.length} Pembina Terjadwal (${teacherLandscapeRows
-                        .map((r) => r.teacherName)
-                        .join(', ')})`
-                    : rightSignerName
-                )}</td>
-              </tr>
-              ${offDayLegend}
-            </table>
-            <table class="ekstra-monthly-landscape-table${isDenseColumns ? ' is-dense' : ''}">
-              <thead>
-                <tr>
-                  <th style="width:${noWidth};">No</th>
-                  <th style="width:${namaWidth};">Nama Guru / Pembina</th>
-                  <th style="width:${kegWidth};">Kegiatan / Kelas</th>
-                  ${headerDateCells}
-                  <th style="width:${ketWidth};">Keterangan</th>
-                </tr>
-              </thead>
-              <tbody>${rowsHtml}</tbody>
-            </table>
-            ${pageInfoBadge}
-          `;
-
-          return {
-            id: `absen-guru-landscape-page-${pageIdx + 1}`,
-            kopHtml: compactKopHtml,
-            bodyHtml,
-            signatureSpec: isLastPage ? signatureSpec : undefined,
+          const groupSignatureSpec: EkstraSignatureSpec = {
+            city: workspace.skData.city || 'Rowosari',
+            dateLabel: groupPeriodRes.signatureDateLabel,
+            leftTitle: 'Mengetahui,',
+            leftSubtitle: 'Kepala MI Islamiyah Rowosari',
+            leftName: headmasterName,
+            leftNip: headmasterNip,
+            rightTitle: groupRightRoleTitle,
+            rightName: groupRightSignerName,
+            rightNip: groupRightSignerNip,
+            headmasterOnLeft: true,
+            compact: true,
           };
+
+          const groupScheduleLabel = !isAllActivities
+            ? teacherActivityMeta?.scheduleTimeLabel && teacherActivityMeta.scheduleTimeLabel !== '-'
+              ? teacherActivityMeta.scheduleTimeLabel
+              : 'Sesuai Jadwal'
+            : singleGroupRow
+            ? singleGroupRow.scheduleInfo || 'Sesuai Jadwal'
+            : Array.from(new Set(group.rows.map((r) => r.scheduleInfo).filter(Boolean))).join(', ') ||
+              'Sesuai Jadwal';
+
+          const totalPagesInGroup = columnChunks.length * rowChunks.length;
+
+          columnChunks.forEach((cols, dateChunkIdx) => {
+            rowChunks.forEach((rowChunk, rowChunkIdx) => {
+              const pageInGroupIdx = dateChunkIdx * rowChunks.length + rowChunkIdx;
+              const isLastPageOfClass = pageInGroupIdx === totalPagesInGroup - 1;
+              const isDenseColumns = !groupPeriodRes.usesScheduledDays || cols.length > 10;
+
+              const headerDateCells =
+                cols.length > 0
+                  ? cols
+                      .map((col) =>
+                        col.dayLabel
+                          ? `<th style="text-align:center;line-height:1.15;padding:3px 2px;"><div>${escHtml(
+                              col.dayLabel
+                            )}</div><div>${escHtml(col.dateHeaderText)}</div></th>`
+                          : `<th style="text-align:center;padding:3px 1px;white-space:nowrap;">${escHtml(
+                              col.dateHeaderText
+                            )}</th>`
+                      )
+                      .join('')
+                  : '<th style="text-align:center;">Tanggal Pertemuan</th>';
+
+              const rowsHtml =
+                rowChunk.rows.length === 0
+                  ? `<tr><td colspan="${
+                      4 + Math.max(cols.length, 1)
+                    }" style="text-align:center;padding:18px;">Belum ada pembina pada Jadwal Pelajaran untuk filter kegiatan dan kelas yang dipilih.</td></tr>`
+                  : rowChunk.rows
+                      .map((row, idx) => {
+                        const rowNumber = rowChunk.startIdx + idx + 1;
+                        const dateCells =
+                          cols.length > 0
+                            ? cols
+                                .map((col) => {
+                                  const isScheduledDay =
+                                    row.scheduledWeekdays.length === 0 ||
+                                    row.scheduledWeekdays.includes(col.weekday);
+                                  if (!isScheduledDay) {
+                                    return '<td style="text-align:center;color:#64748b;background:#f8fafc;">—</td>';
+                                  }
+                                  return '<td></td>';
+                                })
+                                .join('')
+                            : `<td style="text-align:center;color:#64748b;">Tidak ada jadwal pertemuan pada periode ini</td>`;
+
+                        return `
+                          <tr style="height:28px;">
+                            <td style="text-align:center;">${rowNumber}</td>
+                            <td style="padding-left:6px;padding-right:5px;">
+                              <div style="font-weight:700;">${escHtml(row.teacherName)}</div>
+                              <div style="font-size:9px;color:#334155;">${escHtml(row.roleLabel)}</div>
+                            </td>
+                            <td style="padding-left:6px;padding-right:5px;">
+                              <div style="font-weight:700;">${escHtml(row.ekskulName)}</div>
+                              <div style="font-size:9px;color:#334155;">${escHtml(row.classLabel)}${
+                          hasAnyMultiSchedule && row.scheduleInfo
+                            ? ` · ${escHtml(row.scheduleInfo)}`
+                            : ''
+                        }</div>
+                            </td>
+                            ${dateCells}
+                            <td></td>
+                          </tr>`;
+                      })
+                      .join('');
+
+              const noWidth = isDenseColumns ? '24px' : '28px';
+              const namaWidth = isDenseColumns ? '160px' : '190px';
+              const kegWidth = isDenseColumns ? '136px' : '160px';
+              const ketWidth = isDenseColumns ? '68px' : '96px';
+
+              const pageInfoParts: string[] = [];
+              if (totalClassGroups > 1) {
+                pageInfoParts.push(`Lembar ${group.classLabel} (${groupIdx + 1}/${totalClassGroups})`);
+              }
+              if (totalPagesInGroup > 1) {
+                pageInfoParts.push(
+                  `Halaman ${pageInGroupIdx + 1} dari ${totalPagesInGroup}${
+                    !isLastPageOfClass ? ' · Bersambung' : ''
+                  }`
+                );
+              }
+              const pageInfoBadge =
+                pageInfoParts.length > 0
+                  ? `<div style="text-align:right;font-size:9.5px;margin-top:4px;font-style:italic;">${escHtml(
+                      pageInfoParts.join(' · ')
+                    )}</div>`
+                  : '';
+
+              const offDayLegend = hasAnyMultiSchedule
+                ? `<tr>
+                    <td style="font-weight:700;">Keterangan Kolom</td>
+                    <td>:</td>
+                    <td colspan="4">Kotak kosong = hari jadwal aktif untuk ceklist/paraf; tanda (—) = di luar hari jadwal kegiatan tersebut.</td>
+                  </tr>`
+                : '';
+
+              const bodyHtml = `
+                <div class="doc-title">DAFTAR HADIR GURU / PEMBINA EKSTRAKURIKULER</div>
+                <div class="doc-subtitle">MI ISLAMIYAH ROWOSARI · TAHUN PELAJARAN ${escHtml(
+                  workspace.academicYear
+                )}</div>
+                <table class="meta-table">
+                  <tr>
+                    <td style="width:118px;font-weight:700;">Kegiatan Ekstra</td>
+                    <td style="width:10px;">:</td>
+                    <td style="width:42%;font-weight:700;">${escHtml(activityDisplayLabel)}</td>
+                    <td style="width:108px;font-weight:700;">Periode Cetak</td>
+                    <td style="width:10px;">:</td>
+                    <td style="font-weight:700;">${escHtml(groupPeriodRes.periodLabel)}</td>
+                  </tr>
+                  <tr>
+                    <td style="font-weight:700;">Kelas / Sasaran</td>
+                    <td>:</td>
+                    <td style="font-weight:700;">${escHtml(group.classLabel)}</td>
+                    <td style="font-weight:700;">Jadwal Latihan</td>
+                    <td>:</td>
+                    <td>${escHtml(groupScheduleLabel)}</td>
+                  </tr>
+                  <tr>
+                    <td style="font-weight:700;">Pembina</td>
+                    <td>:</td>
+                    <td colspan="4">${escHtml(
+                      group.rows.length > 1
+                        ? `${group.rows.length} Pembina Terjadwal (${group.rows
+                            .map((r) => r.teacherName)
+                            .join(', ')})`
+                        : groupRightSignerName
+                    )}</td>
+                  </tr>
+                  ${offDayLegend}
+                </table>
+                <table class="ekstra-monthly-landscape-table${isDenseColumns ? ' is-dense' : ''}">
+                  <thead>
+                    <tr>
+                      <th style="width:${noWidth};">No</th>
+                      <th style="width:${namaWidth};">Nama Guru / Pembina</th>
+                      <th style="width:${kegWidth};">Kegiatan / Kelas</th>
+                      ${headerDateCells}
+                      <th style="width:${ketWidth};">Keterangan</th>
+                    </tr>
+                  </thead>
+                  <tbody>${rowsHtml}</tbody>
+                </table>
+                ${pageInfoBadge}
+              `;
+
+              pages.push({
+                id: `absen-guru-landscape-${group.classKey}-${pageInGroupIdx + 1}`,
+                kopHtml: compactKopHtml,
+                bodyHtml,
+                signatureSpec: isLastPageOfClass ? groupSignatureSpec : undefined,
+                pageLabel:
+                  totalPagesInGroup > 1
+                    ? `${group.classLabel} · Bag. ${pageInGroupIdx + 1}/${totalPagesInGroup}`
+                    : group.classLabel,
+              });
+            });
+          });
         });
 
         return {
-          title: `Daftar Hadir Guru Ekstrakurikuler - ${activityDisplayLabel} - ${periodRes.periodLabel}`,
+          title: `Daftar Hadir Guru Ekstrakurikuler - ${activityDisplayLabel} - ${periodCheck.periodLabel}`,
           orientation: 'landscape',
           supportsBlanko: false,
           extraStyles: landscapeExtraCss,
@@ -3231,6 +3424,13 @@ export const EkstrakurikulerView: React.FC = () => {
           table.ekstra-monthly-landscape-table.is-dense td {
             padding: 2.5px 1.5px;
           }
+          table.ekstra-monthly-landscape-table.is-compact-rows {
+            font-size: 9.2px;
+          }
+          table.ekstra-monthly-landscape-table.is-compact-rows th,
+          table.ekstra-monthly-landscape-table.is-compact-rows td {
+            padding: 1.5px 4px;
+          }
         `;
 
         if (!periodRes.valid) {
@@ -3266,128 +3466,237 @@ export const EkstrakurikulerView: React.FC = () => {
           periodRes.usesScheduledDays,
           periodRes.isCrossMonth
         );
-        const totalPages = columnChunks.length;
         const scheduleDisplayLabel =
           meta.scheduleTimeLabel && meta.scheduleTimeLabel !== '-'
             ? meta.scheduleTimeLabel
             : 'Setiap Hari';
-        const printStudents = displayedStudentParticipants;
-        const rowHeightPx = printStudents.length > 22 || printStudents.length === 0 ? 20 : 23;
 
-        const pages: EkstraPreviewPage[] = columnChunks.map((cols, pageIdx) => {
-          const isLastPage = pageIdx === totalPages - 1;
-          const isDenseColumns = !periodRes.usesScheduledDays || cols.length > 12;
+        interface StudentClassGroup {
+          classKey: string;
+          classLabel: string;
+          students: Student[];
+        }
 
-          const headerDateCells =
-            cols.length > 0
-              ? cols
-                  .map((col) =>
-                    col.dayLabel
-                      ? `<th style="text-align:center;line-height:1.15;padding:3px 2px;"><div>${escHtml(
-                          col.dayLabel
-                        )}</div><div>${escHtml(col.dateHeaderText)}</div></th>`
-                      : `<th style="text-align:center;padding:3px 1px;white-space:nowrap;">${escHtml(
-                          col.dateHeaderText
-                        )}</th>`
-                  )
-                  .join('')
-              : '<th style="text-align:center;">Tanggal Pertemuan</th>';
+        const buildStudentClassGroups = (): StudentClassGroup[] => {
+          if (studentAttClass !== 'ALL_TARGET') {
+            return [
+              {
+                classKey: normalizeClassKey(studentAttClass),
+                classLabel: formatClassDisplayLabel(studentAttClass),
+                students: displayedStudentParticipants,
+              },
+            ];
+          }
 
-          const emptyDateCells =
-            cols.length > 0
-              ? cols.map(() => '<td></td>').join('')
-              : '<td style="text-align:center;color:#64748b;">Tidak ada jadwal pada rentang ini</td>';
+          if (displayedStudentParticipants.length === 0) {
+            return [
+              {
+                classKey: 'empty',
+                classLabel: studentSelectedClassHeaderLabel,
+                students: [],
+              },
+            ];
+          }
 
-          const monthlyRowsHtml =
-            cols.length === 0
-              ? `<tr><td colspan="5" style="text-align:center;padding:18px;font-weight:700;">Tidak ada jadwal pertemuan (${escHtml(
-                  scheduleDisplayLabel
-                )}) pada ${escHtml(periodRes.periodLabel)}.</td></tr>`
-              : printStudents.length > 0
-              ? printStudents
-                  .map(
-                    (st, i) => `
-              <tr style="height:${rowHeightPx}px;">
-                <td style="text-align:center;">${i + 1}</td>
-                <td style="font-weight:700;padding-left:6px;padding-right:5px;">${escHtml(st.name)}</td>
-                <td style="text-align:center;">${escHtml(st.className)}</td>
-                ${emptyDateCells}
-                <td></td>
-              </tr>`
-                  )
-                  .join('')
-              : Array.from({ length: 30 }, (_, i) => `
-              <tr style="height:${rowHeightPx}px;">
-                <td style="text-align:center;">${i + 1}</td>
-                <td></td>
-                <td></td>
-                ${emptyDateCells}
-                <td></td>
-              </tr>`).join('');
+          const bucketMap = new Map<string, StudentClassGroup>();
+          displayedStudentParticipants.forEach((st) => {
+            const clsKey = normalizeClassKey(st.className) || 'lainnya';
+            const existing = bucketMap.get(clsKey);
+            if (existing) {
+              existing.students.push(st);
+            } else {
+              bucketMap.set(clsKey, {
+                classKey: clsKey,
+                classLabel: formatClassDisplayLabel(st.className),
+                students: [st],
+              });
+            }
+          });
 
-          const noWidth = isDenseColumns ? '24px' : '28px';
-          const namaWidth = isDenseColumns ? '170px' : '220px';
-          const kelasWidth = isDenseColumns ? '46px' : '64px';
-          const ketWidth = isDenseColumns ? '70px' : '130px';
+          const classOrderMap = new Map<string, number>();
+          allRealClasses.forEach((cls, idx) => {
+            const k = normalizeClassKey(cls);
+            if (!classOrderMap.has(k)) classOrderMap.set(k, idx);
+          });
 
-          const pageInfoBadge =
-            totalPages > 1
-              ? `<div style="text-align:right;font-size:9.5px;margin-top:4px;font-style:italic;">Halaman ${
-                  pageIdx + 1
-                } dari ${totalPages}${
-                  !isLastPage ? ' · Bersambung ke halaman berikutnya' : ''
-                }</div>`
-              : '';
+          return Array.from(bucketMap.values())
+            .sort((a, b) => {
+              const oa = classOrderMap.get(a.classKey) ?? extractGradeNumber(a.classLabel) ?? 99;
+              const ob = classOrderMap.get(b.classKey) ?? extractGradeNumber(b.classLabel) ?? 99;
+              if (oa !== ob) return oa - ob;
+              return a.classLabel.localeCompare(b.classLabel, 'id');
+            })
+            .map((grp) => ({
+              ...grp,
+              students: [...grp.students].sort((a, b) => a.name.localeCompare(b.name, 'id')),
+            }));
+        };
 
-          const bodyHtml = `
-            <div class="doc-title" style="font-size:13.5px;margin:4px 0 2px 0;">DAFTAR HADIR PESERTA DIDIK KEGIATAN EKSTRAKURIKULER</div>
-            <div class="doc-subtitle" style="font-size:11.2px;margin:0 0 7px 0;">MI ISLAMIYAH ROWOSARI · TAHUN PELAJARAN ${escHtml(
-              workspace.academicYear
-            )}</div>
-            <table class="meta-table" style="margin-bottom:6px;font-size:10.8px;">
-              <tr>
-                <td style="width:118px;font-weight:700;">Kegiatan Ekstra</td>
-                <td style="width:10px;">:</td>
-                <td style="width:42%;font-weight:700;">${escHtml(studentAttEkskul || '-')}</td>
-                <td style="width:108px;font-weight:700;">Periode Cetak</td>
-                <td style="width:10px;">:</td>
-                <td style="font-weight:700;">${escHtml(periodRes.periodLabel)}</td>
-              </tr>
-              <tr>
-                <td style="font-weight:700;">Kelas / Sasaran</td>
-                <td>:</td>
-                <td style="font-weight:700;">${escHtml(studentSelectedClassHeaderLabel)} (${printStudents.length} Siswa)</td>
-                <td style="font-weight:700;">Jadwal Latihan</td>
-                <td>:</td>
-                <td>${escHtml(scheduleDisplayLabel)}</td>
-              </tr>
-              <tr>
-                <td style="font-weight:700;">Pembina</td>
-                <td>:</td>
-                <td colspan="4">${escHtml(resolvedPembinaName)}</td>
-              </tr>
-            </table>
-            <table class="ekstra-monthly-landscape-table${isDenseColumns ? ' is-dense' : ''}">
-              <thead>
-                <tr>
-                  <th style="width:${noWidth};">No</th>
-                  <th style="width:${namaWidth};">Nama Peserta</th>
-                  <th style="width:${kelasWidth};">Kelas</th>
-                  ${headerDateCells}
-                  <th style="width:${ketWidth};">Keterangan</th>
-                </tr>
-              </thead>
-              <tbody>${monthlyRowsHtml}</tbody>
-            </table>
-            ${pageInfoBadge}
-          `;
+        const studentClassGroups = buildStudentClassGroups();
+        const totalClassGroups = studentClassGroups.length;
+        const MAX_STUDENTS_PER_LANDSCAPE_PAGE = 23;
+        const pages: EkstraPreviewPage[] = [];
 
-          return {
-            id: `absen-siswa-bulanan-landscape-page-${pageIdx + 1}`,
-            kopHtml: compactKopHtml,
-            bodyHtml,
-            signatureSpec: isLastPage ? signatureSpec : undefined,
-          };
+        studentClassGroups.forEach((group, groupIdx) => {
+          const rowChunks: Array<{ startIdx: number; students: Student[] }> = [];
+          if (group.students.length === 0) {
+            rowChunks.push({ startIdx: 0, students: [] });
+          } else {
+            for (let i = 0; i < group.students.length; i += MAX_STUDENTS_PER_LANDSCAPE_PAGE) {
+              rowChunks.push({
+                startIdx: i,
+                students: group.students.slice(i, i + MAX_STUDENTS_PER_LANDSCAPE_PAGE),
+              });
+            }
+          }
+
+          const totalPagesInClass = columnChunks.length * rowChunks.length;
+
+          columnChunks.forEach((cols, dateChunkIdx) => {
+            rowChunks.forEach((rowChunk, rowChunkIdx) => {
+              const classPageIdx = dateChunkIdx * rowChunks.length + rowChunkIdx;
+              const isLastPageOfClass = classPageIdx === totalPagesInClass - 1;
+              const isDenseColumns = !periodRes.usesScheduledDays || cols.length > 12;
+              const isCompactRows = rowChunk.students.length >= 20;
+
+              const headerDateCells =
+                cols.length > 0
+                  ? cols
+                      .map((col) =>
+                        col.dayLabel
+                          ? `<th style="text-align:center;line-height:1.15;padding:3px 2px;"><div>${escHtml(
+                              col.dayLabel
+                            )}</div><div>${escHtml(col.dateHeaderText)}</div></th>`
+                          : `<th style="text-align:center;padding:3px 1px;white-space:nowrap;">${escHtml(
+                              col.dateHeaderText
+                            )}</th>`
+                      )
+                      .join('')
+                  : '<th style="text-align:center;">Tanggal Pertemuan</th>';
+
+              const emptyDateCells =
+                cols.length > 0
+                  ? cols.map(() => '<td></td>').join('')
+                  : '<td style="text-align:center;color:#64748b;">Tidak ada jadwal pada rentang ini</td>';
+
+              const rowHeightPx =
+                rowChunk.students.length === 0
+                  ? 20
+                  : isCompactRows
+                  ? 16
+                  : rowChunk.students.length >= 16
+                  ? 19
+                  : 22;
+
+              const monthlyRowsHtml =
+                cols.length === 0
+                  ? `<tr><td colspan="5" style="text-align:center;padding:18px;font-weight:700;">Tidak ada jadwal pertemuan (${escHtml(
+                      scheduleDisplayLabel
+                    )}) pada ${escHtml(periodRes.periodLabel)}.</td></tr>`
+                  : rowChunk.students.length > 0
+                  ? rowChunk.students
+                      .map(
+                        (st, i) => `
+                  <tr style="height:${rowHeightPx}px;">
+                    <td style="text-align:center;">${rowChunk.startIdx + i + 1}</td>
+                    <td style="font-weight:700;padding-left:6px;padding-right:5px;">${escHtml(st.name)}</td>
+                    <td style="text-align:center;">${escHtml(st.className)}</td>
+                    ${emptyDateCells}
+                    <td></td>
+                  </tr>`
+                      )
+                      .join('')
+                  : Array.from({ length: 30 }, (_, i) => `
+                  <tr style="height:${rowHeightPx}px;">
+                    <td style="text-align:center;">${i + 1}</td>
+                    <td></td>
+                    <td></td>
+                    ${emptyDateCells}
+                    <td></td>
+                  </tr>`).join('');
+
+              const noWidth = isDenseColumns ? '24px' : '28px';
+              const namaWidth = isDenseColumns ? '170px' : '220px';
+              const kelasWidth = isDenseColumns ? '46px' : '64px';
+              const ketWidth = isDenseColumns ? '70px' : '130px';
+
+              const pageInfoParts: string[] = [];
+              if (totalClassGroups > 1) {
+                pageInfoParts.push(
+                  `Lembar ${group.classLabel} (${groupIdx + 1}/${totalClassGroups})`
+                );
+              }
+              if (totalPagesInClass > 1) {
+                pageInfoParts.push(
+                  `Halaman ${classPageIdx + 1} dari ${totalPagesInClass}${
+                    !isLastPageOfClass ? ' · Bersambung' : ''
+                  }`
+                );
+              }
+              const pageInfoBadge =
+                pageInfoParts.length > 0
+                  ? `<div style="text-align:right;font-size:9px;margin-top:3px;font-style:italic;">${escHtml(
+                      pageInfoParts.join(' · ')
+                    )}</div>`
+                  : '';
+
+              const bodyHtml = `
+                <div class="doc-title" style="font-size:13.5px;margin:4px 0 2px 0;">DAFTAR HADIR PESERTA DIDIK KEGIATAN EKSTRAKURIKULER</div>
+                <div class="doc-subtitle" style="font-size:11.2px;margin:0 0 7px 0;">MI ISLAMIYAH ROWOSARI · TAHUN PELAJARAN ${escHtml(
+                  workspace.academicYear
+                )}</div>
+                <table class="meta-table" style="margin-bottom:6px;font-size:10.8px;">
+                  <tr>
+                    <td style="width:118px;font-weight:700;">Kegiatan Ekstra</td>
+                    <td style="width:10px;">:</td>
+                    <td style="width:42%;font-weight:700;">${escHtml(studentAttEkskul || '-')}</td>
+                    <td style="width:108px;font-weight:700;">Periode Cetak</td>
+                    <td style="width:10px;">:</td>
+                    <td style="font-weight:700;">${escHtml(periodRes.periodLabel)}</td>
+                  </tr>
+                  <tr>
+                    <td style="font-weight:700;">Kelas</td>
+                    <td>:</td>
+                    <td style="font-weight:700;">${escHtml(group.classLabel)} (${group.students.length} Siswa)</td>
+                    <td style="font-weight:700;">Jadwal Latihan</td>
+                    <td>:</td>
+                    <td>${escHtml(scheduleDisplayLabel)}</td>
+                  </tr>
+                  <tr>
+                    <td style="font-weight:700;">Pembina</td>
+                    <td>:</td>
+                    <td colspan="4">${escHtml(resolvedPembinaName)}</td>
+                  </tr>
+                </table>
+                <table class="ekstra-monthly-landscape-table${isDenseColumns ? ' is-dense' : ''}${
+                  isCompactRows && !isDenseColumns ? ' is-compact-rows' : ''
+                }">
+                  <thead>
+                    <tr>
+                      <th style="width:${noWidth};">No</th>
+                      <th style="width:${namaWidth};">Nama Peserta</th>
+                      <th style="width:${kelasWidth};">Kelas</th>
+                      ${headerDateCells}
+                      <th style="width:${ketWidth};">Keterangan</th>
+                    </tr>
+                  </thead>
+                  <tbody>${monthlyRowsHtml}</tbody>
+                </table>
+                ${pageInfoBadge}
+              `;
+
+              pages.push({
+                id: `absen-siswa-bulanan-landscape-${group.classKey}-${classPageIdx + 1}`,
+                kopHtml: compactKopHtml,
+                bodyHtml,
+                signatureSpec: isLastPageOfClass ? signatureSpec : undefined,
+                pageLabel:
+                  totalPagesInClass > 1
+                    ? `${group.classLabel} (${group.students.length} Siswa) · Bag. ${classPageIdx + 1}/${totalPagesInClass}`
+                    : `${group.classLabel} (${group.students.length} Siswa)`,
+              });
+            });
+          });
         });
 
         return {
