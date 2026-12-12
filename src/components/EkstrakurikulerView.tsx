@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CalendarDays,
   CheckCircle2,
   ClipboardCheck,
@@ -8,8 +9,10 @@ import {
   FileSpreadsheet,
   FileText,
   GraduationCap,
+  Loader2,
   Plus,
   Printer,
+  RefreshCw,
   RotateCcw,
   Save,
   ScrollText,
@@ -39,8 +42,10 @@ import {
   SharedSchoolAssets,
 } from '../types';
 import {
+  EkstraWorkspaceSliceKey,
+  fetchCloudEkstrakurikulerFromServer,
   isFirestoreQuotaError,
-  saveCloudEkstrakurikulerWithStatus,
+  saveCloudEkstrakurikulerSliceTx,
   subscribeCloudEkstrakurikuler,
   subscribeCloudSchoolAssets,
 } from '../services/firestoreService';
@@ -70,6 +75,102 @@ type EkstraSubTab =
 
 const STORAGE_PREFIX = 'mi_rowosari_ekstrakurikuler_v1_';
 
+const EKSTRA_SLICE_KEYS: EkstraWorkspaceSliceKey[] = [
+  'penanggungjawab',
+  'schedules',
+  'teacherAttendance',
+  'rosters',
+  'studentAttendance',
+  'minutes',
+  'meetingMeta',
+  'meetingAttendees',
+  'skData',
+];
+
+const SLICE_LABELS: Record<EkstraWorkspaceSliceKey, string> = {
+  penanggungjawab: 'Penanggungjawab',
+  schedules: 'Jadwal',
+  teacherAttendance: 'Daftar Hadir Guru',
+  rosters: 'Peserta Ekstrakurikuler',
+  studentAttendance: 'Daftar Hadir Siswa',
+  minutes: 'Notulen Rapat',
+  meetingMeta: 'Info Rapat',
+  meetingAttendees: 'Daftar Hadir Rapat',
+  skData: 'SK Pembagian Tugas',
+};
+
+function getSubTabDefaultSlices(tab: EkstraSubTab): EkstraWorkspaceSliceKey[] {
+  switch (tab) {
+    case 'jadwal':
+      return ['schedules'];
+    case 'penanggungjawab':
+      return ['penanggungjawab'];
+    case 'absen_guru':
+      return ['teacherAttendance'];
+    case 'absen_siswa':
+      return ['studentAttendance', 'rosters'];
+    case 'notulen':
+      return ['minutes'];
+    case 'absen_rapat':
+      return ['meetingMeta', 'meetingAttendees'];
+    case 'sk_tugas':
+      return ['skData'];
+  }
+}
+
+function areEkstraSliceEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (a === null || b === null || typeof a !== typeof b) return false;
+  if (typeof a !== 'object') return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!areEkstraSliceEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keysA = Object.keys(objA).filter((k) => objA[k] !== undefined);
+  const keysB = Object.keys(objB).filter((k) => objB[k] !== undefined);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(objB, key)) return false;
+    if (!areEkstraSliceEqual(objA[key], objB[key])) return false;
+  }
+  return true;
+}
+
+function readLocalEkstraMirror(
+  key: string,
+  expectedAcademicYear: string
+): EkstrakurikulerWorkspace | null {
+  try {
+    const saved = localStorage.getItem(key);
+    if (!saved) return null;
+    const parsed = JSON.parse(saved) as EkstrakurikulerWorkspace;
+    if (
+      parsed &&
+      parsed.skData &&
+      parsed.minutes &&
+      (!expectedAcademicYear || parsed.academicYear === expectedAcademicYear)
+    ) {
+      return parsed;
+    }
+  } catch {
+    // ignore storage read errors
+  }
+  return null;
+}
+
+function writeLocalEkstraMirror(key: string, workspace: EkstrakurikulerWorkspace): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(workspace));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 function escHtml(value: string | undefined | null): string {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -78,6 +179,31 @@ function escHtml(value: string | undefined | null): string {
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 }
+
+const MONTHS_ID = [
+  'Januari',
+  'Februari',
+  'Maret',
+  'April',
+  'Mei',
+  'Juni',
+  'Juli',
+  'Agustus',
+  'September',
+  'Oktober',
+  'November',
+  'Desember',
+];
+
+const PRINT_WEEKDAY_LABELS: Record<number, string> = {
+  0: 'Minggu',
+  1: 'Senin',
+  2: 'Selasa',
+  3: 'Rabu',
+  4: 'Kamis',
+  5: "Jum'at",
+  6: 'Sabtu',
+};
 
 function getTodayIso(): string {
   const now = new Date();
@@ -90,38 +216,101 @@ function getTodayIso(): string {
 function formatDateId(isoDate: string): string {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return isoDate;
   const [y, m, d] = isoDate.split('-').map(Number);
-  const months = [
-    'Januari',
-    'Februari',
-    'Maret',
-    'April',
-    'Mei',
-    'Juni',
-    'Juli',
-    'Agustus',
-    'September',
-    'Oktober',
-    'November',
-    'Desember',
-  ];
   const dayNames = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
   const dt = new Date(y, m - 1, d);
-  return `${dayNames[dt.getDay()]}, ${d} ${months[m - 1] || ''} ${y}`;
+  return `${dayNames[dt.getDay()]}, ${d} ${MONTHS_ID[m - 1] || ''} ${y}`;
+}
+
+function formatMonthYearId(monthIso: string): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(monthIso);
+  if (!match) return monthIso;
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  return `${MONTHS_ID[m - 1] || ''} ${y}`;
+}
+
+function parseWeekdaysFromDayText(text: string | undefined | null): number[] {
+  const normalized = String(text ?? '')
+    .toLowerCase()
+    .replace(/['’`]/g, '');
+  if (!normalized.trim()) return [];
+  const tokenMap: Array<[string, number]> = [
+    ['minggu', 0],
+    ['ahad', 0],
+    ['senin', 1],
+    ['selasa', 2],
+    ['rabu', 3],
+    ['kamis', 4],
+    ['jumat', 5],
+    ['sabtu', 6],
+  ];
+  const found: number[] = [];
+  tokenMap.forEach(([token, dayNum]) => {
+    if (normalized.includes(token) && !found.includes(dayNum)) {
+      found.push(dayNum);
+    }
+  });
+  return found;
+}
+
+interface MonthlyAttendanceColumn {
+  dayNum: number;
+  dayLabel: string;
+}
+
+function buildMonthlyAttendanceColumns(
+  monthIso: string,
+  scheduledWeekdays: number[]
+): { columns: MonthlyAttendanceColumn[]; usesScheduledDays: boolean } {
+  const match = /^(\d{4})-(\d{2})$/.exec(monthIso);
+  const now = new Date();
+  const year = match ? Number(match[1]) : now.getFullYear();
+  const month = match ? Number(match[2]) : now.getMonth() + 1;
+  const daysInMonth = new Date(year, month, 0).getDate();
+
+  if (scheduledWeekdays.length > 0) {
+    const weekdaySet = new Set<number>(scheduledWeekdays);
+    const cols: MonthlyAttendanceColumn[] = [];
+    for (let day = 1; day <= daysInMonth; day += 1) {
+      const weekday = new Date(year, month - 1, day).getDay();
+      if (weekdaySet.has(weekday)) {
+        cols.push({
+          dayNum: day,
+          dayLabel: PRINT_WEEKDAY_LABELS[weekday] || '',
+        });
+      }
+    }
+    if (cols.length > 0) {
+      return { columns: cols, usesScheduledDays: true };
+    }
+  }
+
+  const allDays: MonthlyAttendanceColumn[] = [];
+  for (let day = 1; day <= daysInMonth; day += 1) {
+    allDays.push({ dayNum: day, dayLabel: '' });
+  }
+  return { columns: allDays, usesScheduledDays: false };
 }
 
 function buildPrintDocumentShell(
   title: string,
   bodyHtml: string,
   kopHtml: string,
-  extraStyles = ''
+  extraStyles = '',
+  orientation: 'portrait' | 'landscape' = 'portrait'
 ): string {
+  const pageRule =
+    orientation === 'landscape'
+      ? '@page { size: A4 landscape; margin: 8.5mm 10mm; }'
+      : '@page { size: A4 portrait; margin: 11mm 13mm; }';
+
   return `<!DOCTYPE html>
 <html lang="id">
 <head>
   <meta charset="UTF-8" />
   <title>${escHtml(title)}</title>
   <style>
-    @page { size: A4 portrait; margin: 11mm 13mm; }
+    ${pageRule}
     @media print { .no-print { display: none !important; } }
     * { box-sizing: border-box; }
     body {
@@ -205,20 +394,9 @@ export const EkstrakurikulerView: React.FC = () => {
   );
   const storageKey = `${STORAGE_PREFIX}${yearSlug}`;
 
-  const [workspace, setWorkspace] = useState<EkstrakurikulerWorkspace>(() => {
-    try {
-      const saved = localStorage.getItem(`${STORAGE_PREFIX}${yearSlug}`);
-      if (saved) {
-        const parsed = JSON.parse(saved) as EkstrakurikulerWorkspace;
-        if (parsed && parsed.skData && parsed.minutes) {
-          return parsed;
-        }
-      }
-    } catch {
-      // ignore storage errors
-    }
-    return createDefaultEkstrakurikulerWorkspace(activeAcademicYear, settings, teachers);
-  });
+  const [workspace, setWorkspace] = useState<EkstrakurikulerWorkspace>(() =>
+    createDefaultEkstrakurikulerWorkspace(activeAcademicYear, settings, teachers)
+  );
 
   const [activeSubTab, setActiveSubTab] = useState<EkstraSubTab>('jadwal');
   const [schoolAssets, setSchoolAssets] = useState<SharedSchoolAssets | null>(null);
@@ -286,13 +464,40 @@ export const EkstrakurikulerView: React.FC = () => {
     showSuccessToast('Posisi & ukuran TTD serta stempel dikembalikan ke default.');
   };
 
+  const [cloudLoadState, setCloudLoadState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [cloudNotice, setCloudNotice] = useState<string | null>(null);
-  const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'local_only'>('saved');
-  const [lastSavedAt, setLastSavedAt] = useState<number>(() => workspace.updatedAt || Date.now());
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveStatus, setSaveStatus] = useState<'saved' | 'unsaved' | 'saving' | 'error'>('saved');
+  const [dirtySlices, setDirtySlices] = useState<EkstraWorkspaceSliceKey[]>([]);
+  const [conflictCloudDoc, setConflictCloudDoc] = useState<EkstrakurikulerWorkspace | null>(null);
+  const [lastSavedAt, setLastSavedAt] = useState<number>(0);
+
   const workspaceRef = useRef<EkstrakurikulerWorkspace>(workspace);
   workspaceRef.current = workspace;
-  const saveTimerRef = useRef<number | null>(null);
-  const skipCloudSaveRef = useRef(false);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const teachersRef = useRef(teachers);
+  teachersRef.current = teachers;
+  const cloudLoadStateRef = useRef<'loading' | 'ready' | 'error'>(cloudLoadState);
+  cloudLoadStateRef.current = cloudLoadState;
+  const confirmedCloudDocRef = useRef<EkstrakurikulerWorkspace | null>(null);
+  const dirtySlicesRef = useRef<Set<EkstraWorkspaceSliceKey>>(
+    new Set<EkstraWorkspaceSliceKey>()
+  );
+  const ownCommittedVersionsRef = useRef<Set<number>>(new Set<number>());
+  const loadRequestIdRef = useRef(0);
+  const isSavingRef = useRef(false);
+  const pendingRetrySaveRef = useRef<{
+    slices: EkstraWorkspaceSliceKey[];
+    nextPatch?: Partial<Pick<EkstrakurikulerWorkspace, EkstraWorkspaceSliceKey>>;
+    successMessage?: string;
+  } | null>(null);
+
+  const setDirtySlicesList = useCallback((nextSet: Set<EkstraWorkspaceSliceKey>) => {
+    dirtySlicesRef.current = nextSet;
+    setDirtySlices(Array.from<EkstraWorkspaceSliceKey>(nextSet));
+  }, []);
 
   // Filters & active editors
   const [searchQuery, setSearchQuery] = useState('');
@@ -336,6 +541,10 @@ export const EkstrakurikulerView: React.FC = () => {
 
   // Absen Siswa state
   const [studentAttDate, setStudentAttDate] = useState<string>(getTodayIso);
+  const [studentAttMonth, setStudentAttMonth] = useState<string>(() => getTodayIso().slice(0, 7));
+  const [studentPrintFormat, setStudentPrintFormat] = useState<'pertemuan' | 'bulanan_landscape'>(
+    'pertemuan'
+  );
   const [studentAttEkskul, setStudentAttEkskul] = useState<string>('');
   const [isRosterModalOpen, setIsRosterModalOpen] = useState(false);
   const [rosterClassFilter, setRosterClassFilter] = useState<string>('ALL');
@@ -362,23 +571,69 @@ export const EkstrakurikulerView: React.FC = () => {
   });
   const [showSkPreview, setShowSkPreview] = useState(false);
 
-  // Load workspace when academic year switches
-  useEffect(() => {
-    skipCloudSaveRef.current = true;
-    try {
-      const saved = localStorage.getItem(storageKey);
-      if (saved) {
-        const parsed = JSON.parse(saved) as EkstrakurikulerWorkspace;
-        if (parsed && parsed.skData && parsed.minutes) {
-          setWorkspace(parsed);
-          return;
-        }
+  const loadFromServer = useCallback(async () => {
+    const reqId = ++loadRequestIdRef.current;
+    setCloudLoadState('loading');
+    cloudLoadStateRef.current = 'loading';
+    setLoadError(null);
+    setSaveError(null);
+    setConflictCloudDoc(null);
+    pendingRetrySaveRef.current = null;
+    confirmedCloudDocRef.current = null;
+    ownCommittedVersionsRef.current.clear();
+    setDirtySlicesList(new Set());
+
+    const result = await fetchCloudEkstrakurikulerFromServer(activeAcademicYear);
+    if (reqId !== loadRequestIdRef.current) return;
+
+    if (!result.ok) {
+      const mirror = readLocalEkstraMirror(storageKey, activeAcademicYear);
+      if (mirror) {
+        workspaceRef.current = mirror;
+        setWorkspace(mirror);
+        setLastSavedAt(mirror.updatedAt || 0);
       }
-    } catch {
-      // ignore
+      setCloudLoadState('error');
+      cloudLoadStateRef.current = 'error';
+      const errText = result.quotaExceeded
+        ? 'Kuota harian Firestore habis saat memuat data Ekstrakurikuler. Cache lokal ditampilkan dalam mode baca-saja agar data cloud tidak tertimpa.'
+        : result.offline
+        ? 'Perangkat sedang offline atau server Firestore tidak terjangkau. Cache lokal ditampilkan dalam mode baca-saja; penyuntingan dinonaktifkan sementara.'
+        : `Gagal memuat data Ekstrakurikuler dari server cloud (${result.errorMessage || 'kesalahan jaringan'}). Penyuntingan dinonaktifkan sementara agar cache lokal tidak menimpa data cloud.`;
+      setLoadError(errText);
+      setCloudNotice(null);
+      setSaveStatus('error');
+      return;
     }
-    setWorkspace(createDefaultEkstrakurikulerWorkspace(activeAcademicYear, settings, teachers));
-  }, [storageKey, activeAcademicYear]);
+
+    setCloudLoadState('ready');
+    cloudLoadStateRef.current = 'ready';
+    setLoadError(null);
+
+    if (result.workspace) {
+      confirmedCloudDocRef.current = result.workspace;
+      workspaceRef.current = result.workspace;
+      setWorkspace(result.workspace);
+      writeLocalEkstraMirror(storageKey, result.workspace);
+      setLastSavedAt(result.workspace.updatedAt || Date.now());
+      setSaveStatus('saved');
+      setCloudNotice(null);
+    } else {
+      confirmedCloudDocRef.current = null;
+      const draft = createDefaultEkstrakurikulerWorkspace(
+        activeAcademicYear,
+        settingsRef.current,
+        teachersRef.current
+      );
+      workspaceRef.current = draft;
+      setWorkspace(draft);
+      setLastSavedAt(0);
+      setSaveStatus('saved');
+      setCloudNotice(
+        `Belum ada dokumen Ekstrakurikuler di server cloud untuk Tahun Ajaran ${activeAcademicYear}. Data bawaan ditampilkan sebagai draf awal dan baru akan dibuat di cloud setelah Anda menekan tombol Simpan.`
+      );
+    }
+  }, [activeAcademicYear, storageKey, setDirtySlicesList]);
 
   // Ensure default studentAttEkskul is selected
   useEffect(() => {
@@ -387,119 +642,315 @@ export const EkstrakurikulerView: React.FC = () => {
     }
   }, [studentAttEkskul, workspace.penanggungjawab]);
 
-  // Subscribe to cloud workspace + shared stamp/signature assets
+  // Authoritative server-first load & live subscription (ignoring stale fromCache/hasPendingWrites)
   useEffect(() => {
+    let active = true;
+
     const unsubAssets = subscribeCloudSchoolAssets((assets) => {
-      if (assets) setSchoolAssets(assets);
+      if (active && assets) setSchoolAssets(assets);
     });
+
+    void loadFromServer();
 
     const unsubWorkspace = subscribeCloudEkstrakurikuler(
       activeAcademicYear,
       (cloudDoc) => {
-        if (!cloudDoc) return;
-        setCloudNotice(null);
-        setWorkspace((prev) => {
-          if ((cloudDoc.updatedAt || 0) > (prev.updatedAt || 0)) {
-            skipCloudSaveRef.current = true;
-            try {
-              localStorage.setItem(storageKey, JSON.stringify(cloudDoc));
-            } catch {
-              // ignore
-            }
-            return cloudDoc;
+        if (!active) return;
+        if (cloudLoadStateRef.current === 'loading') return;
+
+        if (!cloudDoc) {
+          if (cloudLoadStateRef.current === 'error' && dirtySlicesRef.current.size === 0) {
+            confirmedCloudDocRef.current = null;
+            setCloudLoadState('ready');
+            cloudLoadStateRef.current = 'ready';
+            setLoadError(null);
+            setSaveStatus('saved');
+          } else if (confirmedCloudDocRef.current !== null && dirtySlicesRef.current.size === 0) {
+            confirmedCloudDocRef.current = null;
+            setCloudNotice('Dokumen cloud belum ditemukan; menampilkan draf awal secara lokal.');
           }
-          return prev;
+          return;
+        }
+
+        if (ownCommittedVersionsRef.current.has(cloudDoc.updatedAt)) {
+          ownCommittedVersionsRef.current.delete(cloudDoc.updatedAt);
+          return;
+        }
+
+        if (cloudLoadStateRef.current === 'error') {
+          if (dirtySlicesRef.current.size === 0) {
+            confirmedCloudDocRef.current = cloudDoc;
+            workspaceRef.current = cloudDoc;
+            setWorkspace(cloudDoc);
+            writeLocalEkstraMirror(storageKey, cloudDoc);
+            setCloudLoadState('ready');
+            cloudLoadStateRef.current = 'ready';
+            setLoadError(null);
+            setLastSavedAt(cloudDoc.updatedAt || Date.now());
+            setSaveStatus('saved');
+          }
+          return;
+        }
+
+        const currentDirty = dirtySlicesRef.current;
+        if (currentDirty.size === 0) {
+          confirmedCloudDocRef.current = cloudDoc;
+          workspaceRef.current = cloudDoc;
+          setWorkspace(cloudDoc);
+          writeLocalEkstraMirror(storageKey, cloudDoc);
+          setLastSavedAt(cloudDoc.updatedAt || Date.now());
+          setSaveStatus('saved');
+          setSaveError(null);
+          setConflictCloudDoc(null);
+          setCloudNotice(null);
+          return;
+        }
+
+        const baseline = confirmedCloudDocRef.current;
+        const conflictedOnRemote: EkstraWorkspaceSliceKey[] = [];
+        currentDirty.forEach((slice) => {
+          if (!baseline || !areEkstraSliceEqual(cloudDoc[slice], baseline[slice])) {
+            if (!areEkstraSliceEqual(cloudDoc[slice], workspaceRef.current[slice])) {
+              conflictedOnRemote.push(slice);
+            }
+          }
+        });
+
+        if (conflictedOnRemote.length > 0) {
+          setConflictCloudDoc(cloudDoc);
+          setSaveError(
+            `Data cloud diperbarui dari perangkat lain pada bagian: ${conflictedOnRemote
+              .map((s) => SLICE_LABELS[s])
+              .join(', ')}. Muat data terbaru cloud agar tidak menimpa perubahan tersebut.`
+          );
+          return;
+        }
+
+        // Only unrelated slices changed remotely: merge remote clean slices without touching local drafts
+        confirmedCloudDocRef.current = cloudDoc;
+        writeLocalEkstraMirror(storageKey, cloudDoc);
+        setWorkspace((prev) => {
+          const merged: EkstrakurikulerWorkspace = { ...cloudDoc };
+          currentDirty.forEach((slice) => {
+            (merged as unknown as Record<string, unknown>)[slice] = prev[slice];
+          });
+          workspaceRef.current = merged;
+          return merged;
         });
       },
       (err) => {
+        if (!active) return;
         if (isFirestoreQuotaError(err)) {
-          setSaveStatus('local_only');
-          setCloudNotice('Kuota harian Firestore tercapai. Data Ekstrakurikuler tersimpan aman di perangkat ini dan tidak terhapus.');
+          setCloudNotice(
+            'Kuota Firestore habis. Perubahan baru tidak dapat disimpan ke cloud hingga kuota pulih.'
+          );
         }
       }
     );
 
     return () => {
+      active = false;
       unsubAssets();
       unsubWorkspace();
     };
-  }, [activeAcademicYear, storageKey]);
+  }, [activeAcademicYear, storageKey, loadFromServer]);
 
   const updateWorkspace = (updater: (prev: EkstrakurikulerWorkspace) => EkstrakurikulerWorkspace) => {
+    if (cloudLoadStateRef.current !== 'ready') {
+      showWarningToast('Tunggu data server cloud selesai dimuat sebelum mengubah data.');
+      return;
+    }
     setWorkspace((prev) => {
-      const now = Date.now();
-      const next = { ...updater(prev), updatedAt: now };
+      const candidate = updater(prev);
+      if (candidate === prev) return prev;
+      const changedSlices = EKSTRA_SLICE_KEYS.filter((k) => candidate[k] !== prev[k]);
+      if (changedSlices.length === 0) return prev;
+
+      const next: EkstrakurikulerWorkspace = {
+        ...candidate,
+        academicYear: activeAcademicYear || candidate.academicYear,
+      };
       workspaceRef.current = next;
-      setLastSavedAt(now);
-      setSaveStatus('saving');
-      try {
-        localStorage.setItem(storageKey, JSON.stringify(next));
-      } catch {
-        // ignore quota errors
-      }
-      if (saveTimerRef.current) {
-        window.clearTimeout(saveTimerRef.current);
-      }
-      saveTimerRef.current = window.setTimeout(() => {
-        if (skipCloudSaveRef.current) {
-          skipCloudSaveRef.current = false;
-          setSaveStatus('saved');
-          return;
-        }
-        saveCloudEkstrakurikulerWithStatus(next).then((res) => {
-          if (res.ok) {
-            setSaveStatus('saved');
-            setCloudNotice(null);
-          } else if (res.quotaExceeded) {
-            setSaveStatus('local_only');
-            setCloudNotice('Kuota harian Firestore tercapai; perubahan tersimpan aman di perangkat lokal.');
-          } else {
-            setSaveStatus('local_only');
-            setCloudNotice('Disimpan secara lokal (sinkronisasi cloud tertunda).');
-          }
-        });
-      }, 650);
+
+      const nextDirty = new Set(dirtySlicesRef.current);
+      changedSlices.forEach((slice) => nextDirty.add(slice));
+      setDirtySlicesList(nextDirty);
+      setSaveStatus('unsaved');
+      setSaveError(null);
       return next;
     });
   };
 
-  const saveWorkspaceNow = async (successMessage?: string) => {
-    if (saveTimerRef.current) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
+  const commitSlicesToCloud = async (params: {
+    slices: EkstraWorkspaceSliceKey[];
+    nextPatch?: Partial<Pick<EkstrakurikulerWorkspace, EkstraWorkspaceSliceKey>>;
+    successMessage?: string;
+  }): Promise<boolean> => {
+    if (cloudLoadStateRef.current !== 'ready') {
+      const msg =
+        'Data cloud belum siap dimuat. Muat ulang dari cloud terlebih dahulu sebelum menyimpan.';
+      setSaveError(msg);
+      showWarningToast(msg);
+      return false;
     }
-    skipCloudSaveRef.current = false;
-    const now = Date.now();
-    const next: EkstrakurikulerWorkspace = {
-      ...workspaceRef.current,
-      academicYear: activeAcademicYear || workspaceRef.current.academicYear,
-      updatedAt: now,
+    if (isSavingRef.current) {
+      showWarningToast('Penyimpanan ke cloud sedang berlangsung, mohon tunggu...');
+      return false;
+    }
+
+    const uniqueSlices = Array.from(new Set(params.slices));
+    if (uniqueSlices.length === 0) {
+      showSuccessToast('Tidak ada perubahan baru untuk disimpan.');
+      return true;
+    }
+
+    const patch: Partial<Pick<EkstrakurikulerWorkspace, EkstraWorkspaceSliceKey>> = {};
+    uniqueSlices.forEach((slice) => {
+      if (params.nextPatch && slice in params.nextPatch) {
+        (patch as Record<string, unknown>)[slice] = params.nextPatch[slice];
+      } else {
+        (patch as Record<string, unknown>)[slice] = workspaceRef.current[slice];
+      }
+    });
+
+    pendingRetrySaveRef.current = {
+      slices: uniqueSlices,
+      nextPatch: params.nextPatch,
+      successMessage: params.successMessage,
     };
-    workspaceRef.current = next;
-    setWorkspace(next);
-    setLastSavedAt(now);
+
+    isSavingRef.current = true;
     setSaveStatus('saving');
-    try {
-      localStorage.setItem(storageKey, JSON.stringify(next));
-    } catch {
-      // ignore storage quota errors
-    }
-    const res = await saveCloudEkstrakurikulerWithStatus(next);
-    if (res.ok) {
-      setSaveStatus('saved');
+    setSaveError(null);
+
+    const baseDoc = confirmedCloudDocRef.current;
+    const expectedUpdatedAt = baseDoc ? baseDoc.updatedAt || 0 : null;
+
+    const res = await saveCloudEkstrakurikulerSliceTx({
+      academicYear: activeAcademicYear || workspaceRef.current.academicYear,
+      patch,
+      baseWorkspace: baseDoc,
+      expectedUpdatedAt,
+      fallbackWorkspaceForCreate: {
+        ...workspaceRef.current,
+        academicYear: activeAcademicYear || workspaceRef.current.academicYear,
+      },
+    });
+
+    isSavingRef.current = false;
+
+    if (res.ok && res.workspace) {
+      if (typeof res.committedUpdatedAt === 'number') {
+        ownCommittedVersionsRef.current.add(res.committedUpdatedAt);
+      }
+      pendingRetrySaveRef.current = null;
+      confirmedCloudDocRef.current = res.workspace;
+
+      const remainingDirty = new Set<EkstraWorkspaceSliceKey>(
+        Array.from(dirtySlicesRef.current) as EkstraWorkspaceSliceKey[]
+      );
+      uniqueSlices.forEach((slice) => remainingDirty.delete(slice));
+      setDirtySlicesList(remainingDirty);
+
+      setWorkspace((prev) => {
+        const merged: EkstrakurikulerWorkspace = { ...res.workspace! };
+        remainingDirty.forEach((slice) => {
+          (merged as unknown as Record<string, unknown>)[slice] = prev[slice];
+        });
+        workspaceRef.current = merged;
+        return merged;
+      });
+
+      writeLocalEkstraMirror(storageKey, res.workspace);
+      setLastSavedAt(res.workspace.updatedAt || Date.now());
+      setSaveStatus(remainingDirty.size > 0 ? 'unsaved' : 'saved');
+      setSaveError(null);
+      setConflictCloudDoc(null);
       setCloudNotice(null);
-      showSuccessToast(successMessage || 'Seluruh data Ekstrakurikuler tersimpan permanen.');
-    } else {
-      setSaveStatus('local_only');
-      const notice = res.quotaExceeded
-        ? 'Kuota harian Firestore tercapai. Data tersimpan aman di cache perangkat lokal dan tidak hilang saat reload.'
-        : 'Tersimpan aman di perangkat lokal (sinkronisasi cloud tertunda).';
-      setCloudNotice(notice);
-      showWarningToast('Tersimpan aman di perangkat lokal; sinkronisasi cloud tertunda.');
+      showSuccessToast(
+        params.successMessage || 'Data Ekstrakurikuler berhasil tersimpan permanen ke cloud.'
+      );
+      return true;
     }
+
+    setSaveStatus('error');
+    if (res.conflict) {
+      if (res.workspace) {
+        setConflictCloudDoc(res.workspace);
+      }
+      const conflictMsg =
+        res.errorMessage ||
+        'Konflik data: server cloud memiliki versi lebih baru pada bagian yang sama. Muat data terbaru cloud sebelum menyimpan.';
+      setSaveError(conflictMsg);
+      showWarningToast('Gagal menyimpan karena konflik data cloud. Muat data terbaru cloud.');
+      return false;
+    }
+
+    const errMsg = res.quotaExceeded
+      ? 'Kuota Firestore habis sehingga perubahan belum tersimpan ke server cloud. Draf Anda tetap aman di halaman ini — jangan muat ulang sebelum kuota pulih atau klik Coba Simpan Ulang.'
+      : res.offline
+      ? 'Koneksi ke server cloud terputus. Perubahan belum tersimpan ke server dan tetap tersimpan di draf halaman ini.'
+      : `Gagal menyimpan ke server cloud (${res.errorMessage || 'kesalahan jaringan'}). Draf Anda tidak hilang — silakan klik Coba Simpan Ulang.`;
+
+    setSaveError(errMsg);
+    showWarningToast(
+      res.quotaExceeded
+        ? 'Kuota Firestore habis — gagal menyimpan ke cloud.'
+        : 'Gagal menyimpan ke server cloud. Silakan coba lagi.'
+    );
+    return false;
+  };
+
+  const handleApplyCloudLatest = () => {
+    if (conflictCloudDoc) {
+      confirmedCloudDocRef.current = conflictCloudDoc;
+      workspaceRef.current = conflictCloudDoc;
+      setWorkspace(conflictCloudDoc);
+      writeLocalEkstraMirror(storageKey, conflictCloudDoc);
+      setDirtySlicesList(new Set());
+      pendingRetrySaveRef.current = null;
+      setConflictCloudDoc(null);
+      setSaveError(null);
+      setLastSavedAt(conflictCloudDoc.updatedAt || Date.now());
+      setSaveStatus('saved');
+      showSuccessToast('Data terbaru dari server cloud berhasil dimuat.');
+      return;
+    }
+    void loadFromServer();
+  };
+
+  const handleRetrySave = async () => {
+    const pending = pendingRetrySaveRef.current;
+    if (pending) {
+      await commitSlicesToCloud(pending);
+      return;
+    }
+    const targetSlices: EkstraWorkspaceSliceKey[] =
+      dirtySlicesRef.current.size > 0
+        ? (Array.from(dirtySlicesRef.current) as EkstraWorkspaceSliceKey[])
+        : getSubTabDefaultSlices(activeSubTab);
+    await commitSlicesToCloud({ slices: targetSlices });
+  };
+
+  const saveWorkspaceNow = async (
+    successMessage?: string,
+    explicitSlices?: EkstraWorkspaceSliceKey[]
+  ) => {
+    const dirtyList = Array.from(dirtySlicesRef.current) as EkstraWorkspaceSliceKey[];
+    const targetSlices: EkstraWorkspaceSliceKey[] =
+      explicitSlices && explicitSlices.length > 0
+        ? Array.from(new Set<EkstraWorkspaceSliceKey>([...explicitSlices, ...dirtyList]))
+        : dirtyList.length > 0
+        ? dirtyList
+        : getSubTabDefaultSlices(activeSubTab);
+    await commitSlicesToCloud({
+      slices: targetSlices,
+      successMessage,
+    });
   };
 
   const formattedLastSaved = useMemo(() => {
+    if (!lastSavedAt) return 'Belum tersimpan ke cloud';
     try {
       return new Intl.DateTimeFormat('id-ID', {
         hour: '2-digit',
@@ -510,12 +961,6 @@ export const EkstrakurikulerView: React.FC = () => {
       return '-';
     }
   }, [lastSavedAt]);
-
-  useEffect(() => {
-    return () => {
-      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    };
-  }, []);
 
   const headmasterName = settings?.headmaster || workspace.skData.headmasterName || 'Muhamad Mansyur, S.Pd';
   const headmasterNip = settings?.headmasterNip || workspace.skData.headmasterNip || '197605142005011003';
@@ -582,39 +1027,49 @@ export const EkstrakurikulerView: React.FC = () => {
     setIsScheduleModalOpen(true);
   };
 
-  const handleSaveSchedule = (e: React.FormEvent) => {
+  const handleSaveSchedule = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!scheduleForm.ekskulName.trim() || !scheduleForm.coordinatorName.trim()) {
       showWarningToast('Nama kegiatan ekstra dan pembina wajib diisi.');
       return;
     }
-    updateWorkspace((prev) => {
-      if (editingSchedule) {
-        return {
-          ...prev,
-          schedules: prev.schedules.map((s) =>
-            s.id === editingSchedule.id ? { ...scheduleForm, id: editingSchedule.id } : s
-          ),
-        };
-      }
-      const next: EkstraScheduleEntry = {
-        ...scheduleForm,
-        id: `sch-ekstra-${Date.now()}`,
-      };
-      return { ...prev, schedules: [...prev.schedules, next] };
+    const currentSchedules = workspaceRef.current.schedules;
+    const nextSchedules = editingSchedule
+      ? currentSchedules.map((s) =>
+          s.id === editingSchedule.id ? { ...scheduleForm, id: editingSchedule.id } : s
+        )
+      : [...currentSchedules, { ...scheduleForm, id: `sch-ekstra-${Date.now()}` }];
+
+    const ok = await commitSlicesToCloud({
+      slices: ['schedules'],
+      nextPatch: { schedules: nextSchedules },
+      successMessage: editingSchedule
+        ? 'Jadwal ekstrakurikuler diperbarui dan tersimpan ke cloud.'
+        : 'Jadwal ekstrakurikuler ditambahkan dan tersimpan ke cloud.',
     });
-    setIsScheduleModalOpen(false);
-    showSuccessToast(editingSchedule ? 'Jadwal ekstrakurikuler diperbarui.' : 'Jadwal ekstrakurikuler ditambahkan.');
+    if (ok) {
+      setIsScheduleModalOpen(false);
+    }
   };
 
   const handleDeleteSchedule = async (id: string) => {
-    const ok = await showConfirmDialog('Hapus Jadwal?', 'Entri jadwal ini akan dihapus dari daftar.', 'Hapus', 'Batal');
+    if (cloudLoadStateRef.current !== 'ready') {
+      showWarningToast('Tunggu data server cloud selesai dimuat sebelum menghapus jadwal.');
+      return;
+    }
+    const ok = await showConfirmDialog(
+      'Hapus Jadwal?',
+      'Entri jadwal ini akan dihapus permanen dari cloud.',
+      'Hapus',
+      'Batal'
+    );
     if (!ok) return;
-    updateWorkspace((prev) => ({
-      ...prev,
-      schedules: prev.schedules.filter((s) => s.id !== id),
-    }));
-    showSuccessToast('Jadwal berhasil dihapus.');
+    const nextSchedules = workspaceRef.current.schedules.filter((s) => s.id !== id);
+    await commitSlicesToCloud({
+      slices: ['schedules'],
+      nextPatch: { schedules: nextSchedules },
+      successMessage: 'Jadwal berhasil dihapus dari cloud.',
+    });
   };
 
   // ========================
@@ -665,77 +1120,89 @@ export const EkstrakurikulerView: React.FC = () => {
     setIsPjModalOpen(true);
   };
 
-  const handleSavePj = (e: React.FormEvent) => {
+  const handleSavePj = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pjForm.ekskulName.trim() || !pjForm.coordinatorName.trim()) {
       showWarningToast('Nama mapel/kegiatan ekstra dan nama penanggungjawab wajib diisi.');
       return;
     }
-    updateWorkspace((prev) => {
-      if (editingPj) {
-        return {
-          ...prev,
-          penanggungjawab: prev.penanggungjawab.map((p) =>
-            p.id === editingPj.id ? { ...pjForm, id: editingPj.id } : p
-          ),
-        };
-      }
-      return {
-        ...prev,
-        penanggungjawab: [...prev.penanggungjawab, { ...pjForm, id: `pj-${Date.now()}` }],
-      };
+    const currentPj = workspaceRef.current.penanggungjawab;
+    const nextPj = editingPj
+      ? currentPj.map((p) => (p.id === editingPj.id ? { ...pjForm, id: editingPj.id } : p))
+      : [...currentPj, { ...pjForm, id: `pj-${Date.now()}` }];
+
+    const ok = await commitSlicesToCloud({
+      slices: ['penanggungjawab'],
+      nextPatch: { penanggungjawab: nextPj },
+      successMessage: editingPj
+        ? 'Penanggungjawab diperbarui dan tersimpan ke cloud.'
+        : 'Penanggungjawab berhasil ditambahkan dan tersimpan ke cloud.',
     });
-    setIsPjModalOpen(false);
-    showSuccessToast(editingPj ? 'Penanggungjawab diperbarui.' : 'Penanggungjawab berhasil ditambahkan.');
+    if (ok) {
+      setIsPjModalOpen(false);
+    }
   };
 
   const handleDeletePj = async (id: string) => {
-    const ok = await showConfirmDialog('Hapus Penanggungjawab?', 'Data penanggungjawab kegiatan ini akan dihapus.', 'Hapus', 'Batal');
+    if (cloudLoadStateRef.current !== 'ready') {
+      showWarningToast('Tunggu data server cloud selesai dimuat sebelum menghapus data.');
+      return;
+    }
+    const ok = await showConfirmDialog(
+      'Hapus Penanggungjawab?',
+      'Data penanggungjawab kegiatan ini akan dihapus permanen dari cloud.',
+      'Hapus',
+      'Batal'
+    );
     if (!ok) return;
-    updateWorkspace((prev) => ({
-      ...prev,
-      penanggungjawab: prev.penanggungjawab.filter((p) => p.id !== id),
-    }));
-    showSuccessToast('Data penanggungjawab dihapus.');
+    const nextPj = workspaceRef.current.penanggungjawab.filter((p) => p.id !== id);
+    await commitSlicesToCloud({
+      slices: ['penanggungjawab'],
+      nextPatch: { penanggungjawab: nextPj },
+      successMessage: 'Data penanggungjawab dihapus dari cloud.',
+    });
   };
 
-  const handleAppendMissingPjToSk = () => {
-    let addedCount = 0;
-    updateWorkspace((prev) => {
-      const existingActivities = new Set(
-        prev.skData.assignments.map((a) => `${a.teacherName.trim().toLowerCase()}::${a.activityOrSubject.trim().toLowerCase()}`)
-      );
-      const additions: EkstraSkAssignment[] = prev.penanggungjawab
-        .filter((p) => p.status === 'Aktif')
-        .filter((p) => {
-          const actFull = `${p.ekskulName} (${p.subjectCategory})`.trim().toLowerCase();
-          const key = `${p.coordinatorName.trim().toLowerCase()}::${actFull}`;
-          return !existingActivities.has(key);
-        })
-        .map((p, idx) => ({
-          id: `sk-add-${p.id}-${Date.now()}-${idx}`,
-          teacherName: p.coordinatorName,
-          nip: formatNip(p.coordinatorNip) === '-' ? '' : formatNip(p.coordinatorNip),
-          roleTitle: 'Penanggungjawab / Pembina Ekstrakurikuler',
-          activityOrSubject: `${p.ekskulName} (${p.subjectCategory})`,
-          scheduleNote: `${p.scheduleDay} · ${p.targetClasses}`,
-          remarks: p.assistantNames ? `Pendamping: ${p.assistantNames}` : p.room,
-        }));
-      addedCount = additions.length;
-      if (addedCount === 0) return prev;
-      return {
-        ...prev,
-        skData: {
-          ...prev.skData,
-          assignments: [...prev.skData.assignments, ...additions],
-        },
-      };
-    });
-    if (addedCount > 0) {
-      showSuccessToast(`${addedCount} pembina aktif baru ditambahkan ke Lampiran SK tanpa menimpa data lama.`);
-    } else {
-      showSuccessToast('Seluruh pembina aktif sudah ada di dalam Lampiran SK.');
+  const handleAppendMissingPjToSk = async () => {
+    if (cloudLoadStateRef.current !== 'ready') {
+      showWarningToast('Tunggu data server cloud selesai dimuat terlebih dahulu.');
+      return;
     }
+    const prev = workspaceRef.current;
+    const existingActivities = new Set(
+      prev.skData.assignments.map(
+        (a) => `${a.teacherName.trim().toLowerCase()}::${a.activityOrSubject.trim().toLowerCase()}`
+      )
+    );
+    const additions: EkstraSkAssignment[] = prev.penanggungjawab
+      .filter((p) => p.status === 'Aktif')
+      .filter((p) => {
+        const actFull = `${p.ekskulName} (${p.subjectCategory})`.trim().toLowerCase();
+        const key = `${p.coordinatorName.trim().toLowerCase()}::${actFull}`;
+        return !existingActivities.has(key);
+      })
+      .map((p, idx) => ({
+        id: `sk-add-${p.id}-${Date.now()}-${idx}`,
+        teacherName: p.coordinatorName,
+        nip: formatNip(p.coordinatorNip) === '-' ? '' : formatNip(p.coordinatorNip),
+        roleTitle: 'Penanggungjawab / Pembina Ekstrakurikuler',
+        activityOrSubject: `${p.ekskulName} (${p.subjectCategory})`,
+        scheduleNote: `${p.scheduleDay} · ${p.targetClasses}`,
+        remarks: p.assistantNames ? `Pendamping: ${p.assistantNames}` : p.room,
+      }));
+    if (additions.length === 0) {
+      showSuccessToast('Seluruh pembina aktif sudah ada di dalam Lampiran SK.');
+      return;
+    }
+    const nextSkData = {
+      ...prev.skData,
+      assignments: [...prev.skData.assignments, ...additions],
+    };
+    await commitSlicesToCloud({
+      slices: ['skData'],
+      nextPatch: { skData: nextSkData },
+      successMessage: `${additions.length} pembina aktif baru ditambahkan dan tersimpan ke Lampiran SK di cloud.`,
+    });
   };
 
   // ========================
@@ -798,7 +1265,7 @@ export const EkstrakurikulerView: React.FC = () => {
         teacherAttendance: [...additions, ...prev.teacherAttendance],
       };
     });
-    showSuccessToast('Daftar pembina ekstra dimuat ke sesi absen.');
+    showSuccessToast('Daftar pembina ekstra dimuat ke draf. Klik Simpan Presensi untuk menyimpan ke cloud.');
   };
 
   const handleAddSingleTeacherAtt = () => {
@@ -831,7 +1298,7 @@ export const EkstrakurikulerView: React.FC = () => {
       ],
     }));
     setCustomTeacherId('');
-    showSuccessToast(`${found.name} ditambahkan ke daftar hadir guru ekstra.`);
+    showSuccessToast(`${found.name} ditambahkan ke draf. Klik Simpan Presensi untuk menyimpan ke cloud.`);
   };
 
   const handleUpdateTeacherAtt = (
@@ -855,7 +1322,7 @@ export const EkstrakurikulerView: React.FC = () => {
         targetIds.has(r.id) ? { ...r, status } : r
       ),
     }));
-    showSuccessToast(`Semua pembina pada sesi ini ditandai ${status}.`);
+    showSuccessToast(`Semua pembina pada draf sesi ini ditandai ${status}. Klik Simpan Presensi untuk menyimpan ke cloud.`);
   };
 
   const handleDeleteTeacherAtt = (id: string) => {
@@ -928,8 +1395,8 @@ export const EkstrakurikulerView: React.FC = () => {
     });
     showSuccessToast(
       className === 'ALL'
-        ? 'Seluruh siswa ditambahkan ke daftar peserta.'
-        : `Siswa ${className} ditambahkan ke daftar peserta.`
+        ? 'Seluruh siswa ditambahkan ke draf peserta. Klik Simpan untuk menyimpan ke cloud.'
+        : `Siswa ${className} ditambahkan ke draf peserta. Klik Simpan untuk menyimpan ke cloud.`
     );
   };
 
@@ -996,7 +1463,9 @@ export const EkstrakurikulerView: React.FC = () => {
         studentAttendance: [...batch, ...remaining],
       };
     });
-    showSuccessToast(`Seluruh siswa (${enrolledStudents.length}) ditandai ${status}.`);
+    showSuccessToast(
+      `Seluruh siswa (${enrolledStudents.length}) ditandai ${status} di draf. Klik Simpan Absen Siswa untuk menyimpan ke cloud.`
+    );
   };
 
   // ========================
@@ -1029,35 +1498,38 @@ export const EkstrakurikulerView: React.FC = () => {
         meetingAttendees: [...prev.meetingAttendees, ...additions],
       };
     });
-    showSuccessToast('Daftar Dewan Guru dimuat ke absensi rapat.');
+    showSuccessToast('Daftar Dewan Guru dimuat ke draf absensi rapat. Klik Simpan Daftar Hadir untuk menyimpan ke cloud.');
   };
 
-  const handleAddAttendee = (e: React.FormEvent) => {
+  const handleAddAttendee = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newAttendeeName.trim()) {
       showWarningToast('Nama peserta rapat wajib diisi.');
       return;
     }
-    updateWorkspace((prev) => ({
-      ...prev,
-      meetingAttendees: [
-        ...prev.meetingAttendees,
-        {
-          id: `att-rapat-${Date.now()}`,
-          name: newAttendeeName.trim(),
-          nip: newAttendeeNip.trim(),
-          roleOrElement: newAttendeeRole.trim() || 'Dewan Guru',
-          status: newAttendeeStatus,
-          notes: newAttendeeNotes.trim(),
-        },
-      ],
-    }));
-    setNewAttendeeName('');
-    setNewAttendeeNip('');
-    setNewAttendeeRole('Dewan Guru');
-    setNewAttendeeNotes('');
-    setIsAttendeeModalOpen(false);
-    showSuccessToast('Peserta rapat ditambahkan.');
+    const nextAttendees: EkstraMeetingAttendee[] = [
+      ...workspaceRef.current.meetingAttendees,
+      {
+        id: `att-rapat-${Date.now()}`,
+        name: newAttendeeName.trim(),
+        nip: newAttendeeNip.trim(),
+        roleOrElement: newAttendeeRole.trim() || 'Dewan Guru',
+        status: newAttendeeStatus,
+        notes: newAttendeeNotes.trim(),
+      },
+    ];
+    const ok = await commitSlicesToCloud({
+      slices: ['meetingAttendees'],
+      nextPatch: { meetingAttendees: nextAttendees },
+      successMessage: 'Peserta rapat ditambahkan dan tersimpan ke cloud.',
+    });
+    if (ok) {
+      setNewAttendeeName('');
+      setNewAttendeeNip('');
+      setNewAttendeeRole('Dewan Guru');
+      setNewAttendeeNotes('');
+      setIsAttendeeModalOpen(false);
+    }
   };
 
   // ========================
@@ -1088,25 +1560,27 @@ export const EkstrakurikulerView: React.FC = () => {
     setIsSkAssignModalOpen(true);
   };
 
-  const handleSaveSkAssign = (e: React.FormEvent) => {
+  const handleSaveSkAssign = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!skAssignForm.teacherName.trim() || !skAssignForm.activityOrSubject.trim()) {
       showWarningToast('Nama guru dan kegiatan ekstra wajib diisi.');
       return;
     }
-    updateWorkspace((prev) => {
-      const nextList = editingSkAssign
-        ? prev.skData.assignments.map((a) =>
-            a.id === editingSkAssign.id ? { ...skAssignForm, id: editingSkAssign.id } : a
-          )
-        : [...prev.skData.assignments, { ...skAssignForm, id: `sk-assign-${Date.now()}` }];
-      return {
-        ...prev,
-        skData: { ...prev.skData, assignments: nextList },
-      };
+    const prevSk = workspaceRef.current.skData;
+    const nextList = editingSkAssign
+      ? prevSk.assignments.map((a) =>
+          a.id === editingSkAssign.id ? { ...skAssignForm, id: editingSkAssign.id } : a
+        )
+      : [...prevSk.assignments, { ...skAssignForm, id: `sk-assign-${Date.now()}` }];
+
+    const ok = await commitSlicesToCloud({
+      slices: ['skData'],
+      nextPatch: { skData: { ...prevSk, assignments: nextList } },
+      successMessage: 'Baris Lampiran SK berhasil disimpan ke cloud.',
     });
-    setIsSkAssignModalOpen(false);
-    showSuccessToast('Baris Lampiran SK disimpan.');
+    if (ok) {
+      setIsSkAssignModalOpen(false);
+    }
   };
 
   // ========================
@@ -1118,9 +1592,11 @@ export const EkstrakurikulerView: React.FC = () => {
 
   const buildDocumentSpec = (
     tab: EkstraSubTab,
-    blanko = false
+    blanko = false,
+    studentVariantOverride?: 'pertemuan' | 'bulanan_landscape'
   ): {
     title: string;
+    orientation: 'portrait' | 'landscape';
     supportsBlanko: boolean;
     extraStyles?: string;
     wrapperKop: string;
@@ -1178,6 +1654,7 @@ export const EkstrakurikulerView: React.FC = () => {
 
       return {
         title: 'Jadwal Ekstrakurikuler',
+        orientation: 'portrait',
         supportsBlanko: false,
         wrapperKop: kopHtml,
         pages: [
@@ -1240,6 +1717,7 @@ export const EkstrakurikulerView: React.FC = () => {
 
       return {
         title: 'Daftar Penanggungjawab Ekstrakurikuler',
+        orientation: 'portrait',
         supportsBlanko: false,
         wrapperKop: kopHtml,
         pages: [
@@ -1326,6 +1804,7 @@ export const EkstrakurikulerView: React.FC = () => {
 
       return {
         title: 'Daftar Hadir Guru Ekstrakurikuler',
+        orientation: 'portrait',
         supportsBlanko: true,
         wrapperKop: kopHtml,
         pages: [
@@ -1346,8 +1825,213 @@ export const EkstrakurikulerView: React.FC = () => {
     }
 
     if (tab === 'absen_siswa') {
+      const effectiveVariant = studentVariantOverride || studentPrintFormat;
+      const normalizedSelected = studentAttEkskul.trim().toLowerCase();
+      const pj = workspace.penanggungjawab.find(
+        (p) => p.ekskulName.trim().toLowerCase() === normalizedSelected
+      );
+
+      if (effectiveVariant === 'bulanan_landscape') {
+        const scheduleMatches = workspace.schedules.filter(
+          (s) => s.ekskulName.trim().toLowerCase() === normalizedSelected
+        );
+
+        // Prioritas Pembina dari Jadwal Ekstrakurikuler terbaru, lalu Penanggungjawab
+        const scheduleCoordinator =
+          scheduleMatches.find((s) => s.coordinatorName.trim())?.coordinatorName.trim() || '';
+        const resolvedPembinaName =
+          scheduleCoordinator ||
+          pj?.coordinatorName?.trim() ||
+          currentUser?.name ||
+          'Pembina Ekstrakurikuler';
+
+        const matchedPjByCoordinator = workspace.penanggungjawab.find(
+          (p) => p.coordinatorName.trim().toLowerCase() === resolvedPembinaName.toLowerCase()
+        );
+        const matchedTeacher = teachers.find(
+          (t) => t.name.trim().toLowerCase() === resolvedPembinaName.toLowerCase()
+        );
+        const rawPembinaNip =
+          matchedPjByCoordinator?.coordinatorNip ||
+          (pj?.coordinatorName.trim().toLowerCase() === resolvedPembinaName.toLowerCase()
+            ? pj?.coordinatorNip
+            : '') ||
+          matchedTeacher?.nip ||
+          '';
+        const resolvedPembinaNip =
+          formatNip(rawPembinaNip) !== '-' ? formatNip(rawPembinaNip) : '';
+
+        // Prioritas hari latihan dari Jadwal Ekstrakurikuler, lalu fallback Penanggungjawab
+        const scheduledWeekdays: number[] = [];
+        scheduleMatches.forEach((s) => {
+          parseWeekdaysFromDayText(s.day).forEach((d) => {
+            if (!scheduledWeekdays.includes(d)) scheduledWeekdays.push(d);
+          });
+        });
+        if (scheduledWeekdays.length === 0 && pj?.scheduleDay) {
+          parseWeekdaysFromDayText(pj.scheduleDay).forEach((d) => {
+            if (!scheduledWeekdays.includes(d)) scheduledWeekdays.push(d);
+          });
+        }
+
+        const { columns, usesScheduledDays } = buildMonthlyAttendanceColumns(
+          studentAttMonth,
+          scheduledWeekdays
+        );
+        const isDenseColumns = !usesScheduledDays || columns.length > 12;
+        const monthYearLabel = formatMonthYearId(studentAttMonth);
+        const scheduleDisplayLabel =
+          scheduleMatches.length > 0
+            ? scheduleMatches
+                .map((s) =>
+                  s.timeStart ? `${s.day} (${s.timeStart}–${s.timeEnd})` : s.day
+                )
+                .join(', ')
+            : pj?.scheduleDay || 'Setiap Hari (1 Bulan Penuh)';
+
+        const headerDateCells = columns
+          .map((col) =>
+            col.dayLabel
+              ? `<th style="text-align:center;line-height:1.15;padding:3px 2px;"><div>${escHtml(
+                  col.dayLabel
+                )}</div><div>${col.dayNum}</div></th>`
+              : `<th style="text-align:center;padding:3px 1px;white-space:nowrap;">${col.dayNum}</th>`
+          )
+          .join('');
+
+        const emptyDateCells = columns.map(() => '<td></td>').join('');
+        const rowHeightPx = enrolledStudents.length > 22 || enrolledStudents.length === 0 ? 20 : 23;
+
+        const monthlyRowsHtml =
+          enrolledStudents.length > 0
+            ? enrolledStudents
+                .map(
+                  (st, i) => `
+              <tr style="height:${rowHeightPx}px;">
+                <td style="text-align:center;">${i + 1}</td>
+                <td style="font-weight:700;padding-left:6px;padding-right:5px;">${escHtml(st.name)}</td>
+                <td style="text-align:center;">${escHtml(st.className)}</td>
+                ${emptyDateCells}
+                <td></td>
+              </tr>`
+                )
+                .join('')
+            : Array.from({ length: 30 }, (_, i) => `
+              <tr style="height:${rowHeightPx}px;">
+                <td style="text-align:center;">${i + 1}</td>
+                <td></td>
+                <td></td>
+                ${emptyDateCells}
+                <td></td>
+              </tr>`).join('');
+
+        const noWidth = isDenseColumns ? '24px' : '28px';
+        const namaWidth = isDenseColumns ? '170px' : '220px';
+        const kelasWidth = isDenseColumns ? '46px' : '64px';
+        const ketWidth = isDenseColumns ? '70px' : '130px';
+
+        const bodyHtml = `
+          <div class="doc-title" style="font-size:13.5px;margin:4px 0 2px 0;">DAFTAR HADIR PESERTA DIDIK KEGIATAN EKSTRAKURIKULER</div>
+          <div class="doc-subtitle" style="font-size:11.2px;margin:0 0 7px 0;">MI ISLAMIYAH ROWOSARI · TAHUN PELAJARAN ${escHtml(
+            workspace.academicYear
+          )}</div>
+          <table class="meta-table" style="margin-bottom:6px;font-size:10.8px;">
+            <tr>
+              <td style="width:118px;font-weight:700;">Kegiatan Ekstra</td>
+              <td style="width:10px;">:</td>
+              <td style="width:42%;font-weight:700;">${escHtml(studentAttEkskul || '-')}</td>
+              <td style="width:108px;font-weight:700;">Bulan / Tahun</td>
+              <td style="width:10px;">:</td>
+              <td style="font-weight:700;">${escHtml(monthYearLabel)}</td>
+            </tr>
+            <tr>
+              <td style="font-weight:700;">Pembina</td>
+              <td>:</td>
+              <td>${escHtml(resolvedPembinaName)}</td>
+              <td style="font-weight:700;">Jadwal Latihan</td>
+              <td>:</td>
+              <td>${escHtml(scheduleDisplayLabel)}</td>
+            </tr>
+          </table>
+          <table class="ekstra-monthly-landscape-table${isDenseColumns ? ' is-dense' : ''}">
+            <thead>
+              <tr>
+                <th style="width:${noWidth};">No</th>
+                <th style="width:${namaWidth};">Nama Peserta</th>
+                <th style="width:${kelasWidth};">Kelas</th>
+                ${headerDateCells}
+                <th style="width:${ketWidth};">Keterangan</th>
+              </tr>
+            </thead>
+            <tbody>${monthlyRowsHtml}</tbody>
+          </table>
+        `;
+
+        const monthlyLandscapeExtraCss = `
+          .doc-title { font-size: 13.5px; margin: 4px 0 2px 0; }
+          .doc-subtitle { font-size: 11.2px; margin: 0 0 7px 0; }
+          table.meta-table { margin-bottom: 6px; font-size: 10.8px; }
+          table.ekstra-monthly-landscape-table {
+            width: 100%;
+            border-collapse: collapse;
+            table-layout: fixed;
+            font-size: 10px;
+            margin-top: 4px;
+          }
+          table.ekstra-monthly-landscape-table thead { display: table-header-group; }
+          table.ekstra-monthly-landscape-table tr { page-break-inside: avoid; break-inside: avoid; }
+          table.ekstra-monthly-landscape-table th,
+          table.ekstra-monthly-landscape-table td {
+            border: 1px solid #000000;
+            padding: 3.5px 4px;
+            vertical-align: middle;
+            word-wrap: break-word;
+            overflow-wrap: break-word;
+          }
+          table.ekstra-monthly-landscape-table th {
+            background: #f1f5f9;
+            font-weight: 700;
+            text-align: center;
+          }
+          table.ekstra-monthly-landscape-table.is-dense {
+            font-size: 8.6px;
+          }
+          table.ekstra-monthly-landscape-table.is-dense th,
+          table.ekstra-monthly-landscape-table.is-dense td {
+            padding: 2.5px 1.5px;
+          }
+        `;
+
+        return {
+          title: `Daftar Hadir Bulanan ${studentAttEkskul || 'Ekstrakurikuler'} - ${monthYearLabel}`,
+          orientation: 'landscape',
+          supportsBlanko: false,
+          extraStyles: monthlyLandscapeExtraCss,
+          wrapperKop: compactKopHtml,
+          pages: [
+            {
+              id: 'absen-siswa-bulanan-landscape-page',
+              kopHtml: compactKopHtml,
+              bodyHtml,
+              signatureSpec: {
+                city: workspace.skData.city || 'Rowosari',
+                dateLabel: monthYearLabel,
+                leftTitle: 'Mengetahui,',
+                leftSubtitle: 'Kepala MI Islamiyah Rowosari',
+                leftName: headmasterName,
+                leftNip: headmasterNip,
+                rightTitle: 'Pembina Ekstrakurikuler',
+                rightName: resolvedPembinaName,
+                rightNip: resolvedPembinaNip,
+                headmasterOnLeft: true,
+                compact: true,
+              },
+            },
+          ],
+        };
+      }
+
       const rowsSource = enrolledStudents;
-      const pj = workspace.penanggungjawab.find((p) => p.ekskulName === studentAttEkskul);
       const rowsHtml =
         rowsSource.length > 0
           ? rowsSource
@@ -1406,6 +2090,7 @@ export const EkstrakurikulerView: React.FC = () => {
 
       return {
         title: 'Daftar Hadir Siswa Ekstrakurikuler',
+        orientation: 'portrait',
         supportsBlanko: true,
         wrapperKop: kopHtml,
         pages: [
@@ -1469,6 +2154,7 @@ export const EkstrakurikulerView: React.FC = () => {
 
       return {
         title: 'Notulen Rapat Pembentukan Ekstrakurikuler',
+        orientation: 'portrait',
         supportsBlanko: false,
         wrapperKop: kopHtml,
         pages: [
@@ -1537,6 +2223,7 @@ export const EkstrakurikulerView: React.FC = () => {
 
       return {
         title: 'Daftar Hadir Rapat Pembentukan Ekstrakurikuler',
+        orientation: 'portrait',
         supportsBlanko: true,
         wrapperKop: kopHtml,
         pages: [
@@ -1675,6 +2362,7 @@ export const EkstrakurikulerView: React.FC = () => {
 
     return {
       title: 'SK Pembagian Tugas Ekstrakurikuler',
+      orientation: 'portrait',
       supportsBlanko: false,
       extraStyles: skExtraCss,
       wrapperKop: '',
@@ -1710,8 +2398,12 @@ export const EkstrakurikulerView: React.FC = () => {
     };
   };
 
-  const printDocumentForTab = (tab: EkstraSubTab, blanko = false) => {
-    const docSpec = buildDocumentSpec(tab, blanko);
+  const printDocumentForTab = (
+    tab: EkstraSubTab,
+    blanko = false,
+    studentVariantOverride?: 'pertemuan' | 'bulanan_landscape'
+  ) => {
+    const docSpec = buildDocumentSpec(tab, blanko, studentVariantOverride);
     const fullBodyHtml = docSpec.pages
       .map((page, idx) => {
         const signHtml = buildEkstraSignatureBlockHtml({
@@ -1728,7 +2420,13 @@ export const EkstrakurikulerView: React.FC = () => {
       .join('');
 
     printHtmlDocument(
-      buildPrintDocumentShell(docSpec.title, fullBodyHtml, docSpec.wrapperKop, docSpec.extraStyles || '')
+      buildPrintDocumentShell(
+        docSpec.title,
+        fullBodyHtml,
+        docSpec.wrapperKop,
+        docSpec.extraStyles || '',
+        docSpec.orientation
+      )
     );
   };
 
@@ -1737,7 +2435,12 @@ export const EkstrakurikulerView: React.FC = () => {
   const handlePrintTeacherAttendance = (blanko = false) =>
     printDocumentForTab('absen_guru', blanko);
   const handlePrintStudentAttendance = (blanko = false) =>
-    printDocumentForTab('absen_siswa', blanko);
+    printDocumentForTab('absen_siswa', blanko, 'pertemuan');
+  const handleOpenMonthlyLandscapePreview = () => {
+    setStudentPrintFormat('bulanan_landscape');
+    setPreviewBlanko(false);
+    setPrintModalMode('preview');
+  };
   const handlePrintNotulen = () => printDocumentForTab('notulen', false);
   const handlePrintMeetingAttendance = (blanko = false) =>
     printDocumentForTab('absen_rapat', blanko);
@@ -1788,94 +2491,207 @@ export const EkstrakurikulerView: React.FC = () => {
       .sort((a, b) => a.className.localeCompare(b.className) || a.name.localeCompare(b.name));
   }, [accessibleStudents, rosterClassFilter, rosterSearch]);
 
+  const isCloudBlocked = cloudLoadState !== 'ready';
+  const isSaving = saveStatus === 'saving';
+
   return (
     <div className="space-y-5 max-w-[1440px] mx-auto pb-8">
       {/* Header Surface */}
-      <div className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-        <div className="min-w-0">
-          <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
-            Manajemen Kegiatan Ekstrakurikuler
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-600 mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums">
-            <span>Tahun Ajaran {workspace.academicYear}</span>
-            <span aria-hidden="true">·</span>
-            <span>{workspace.penanggungjawab.filter((p) => p.status === 'Aktif').length} Ekstrakurikuler Aktif</span>
-            <span aria-hidden="true">·</span>
-            <span>{workspace.schedules.length} Slot Jadwal</span>
-            <span aria-hidden="true">·</span>
-            <span>{workspace.skData.assignments.length} Pembina dalam SK</span>
-            <span aria-hidden="true">·</span>
-            <span
-              className={`inline-flex items-center gap-1 font-bold ${
-                saveStatus === 'saving'
-                  ? 'text-slate-600'
-                  : saveStatus === 'local_only'
-                  ? 'text-amber-700'
-                  : 'text-emerald-700'
-              }`}
-            >
-              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                {saveStatus === 'saving'
-                  ? 'Menyimpan...'
-                  : saveStatus === 'local_only'
-                  ? `Tersimpan Lokal (${formattedLastSaved})`
-                  : `Tersimpan (${formattedLastSaved})`}
+      <div className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col gap-3">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div className="min-w-0">
+            <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
+              Manajemen Kegiatan Ekstrakurikuler
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-600 mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums">
+              <span>Tahun Ajaran {workspace.academicYear}</span>
+              <span aria-hidden="true">·</span>
+              <span>{workspace.penanggungjawab.filter((p) => p.status === 'Aktif').length} Ekstrakurikuler Aktif</span>
+              <span aria-hidden="true">·</span>
+              <span>{workspace.schedules.length} Slot Jadwal</span>
+              <span aria-hidden="true">·</span>
+              <span>{workspace.skData.assignments.length} Pembina dalam SK</span>
+              <span aria-hidden="true">·</span>
+              <span
+                className={`inline-flex items-center gap-1 font-bold ${
+                  cloudLoadState === 'loading' || isSaving
+                    ? 'text-slate-600'
+                    : cloudLoadState === 'error' || saveStatus === 'error'
+                    ? 'text-rose-700'
+                    : dirtySlices.length > 0 || saveStatus === 'unsaved'
+                    ? 'text-amber-700'
+                    : 'text-emerald-700'
+                }`}
+              >
+                {cloudLoadState === 'loading' || isSaving ? (
+                  <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+                ) : cloudLoadState === 'error' || saveStatus === 'error' ? (
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>
+                  {cloudLoadState === 'loading'
+                    ? 'Memuat dari Cloud...'
+                    : cloudLoadState === 'error'
+                    ? 'Gagal Memuat Cloud (Baca-Saja)'
+                    : isSaving
+                    ? 'Menyimpan ke Cloud...'
+                    : saveStatus === 'error'
+                    ? 'Gagal Simpan ke Cloud'
+                    : dirtySlices.length > 0 || saveStatus === 'unsaved'
+                    ? `Draf Belum Disimpan (${dirtySlices.length} bagian)`
+                    : lastSavedAt > 0
+                    ? `Tersinkron Cloud (${formattedLastSaved})`
+                    : 'Siap Disimpan ke Cloud'}
+                </span>
               </span>
+            </p>
+            {cloudNotice && !loadError && !saveError && (
+              <p className="text-xs text-amber-700 mt-1.5 font-medium">{cloudNotice}</p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => void loadFromServer()}
+              disabled={cloudLoadState === 'loading' || isSaving}
+              className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="Muat ulang data terbaru langsung dari server cloud"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${cloudLoadState === 'loading' ? 'animate-spin' : ''}`} />
+              <span>Muat Ulang Cloud</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setPrintModalMode('assets')}
+              className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                printAssetPrefs.includeHeadSign ||
+                printAssetPrefs.includeStamp ||
+                printAssetPrefs.includePembinaSign
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                  : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+              }`}
+              title="Atur posisi, ukuran, dan gambar TTD Kepala, Stempel, & TTD Pembina"
+            >
+              <Stamp className="w-4 h-4 shrink-0" />
+              <span>Atur TTD &amp; Stempel</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setPreviewBlanko(false);
+                setPrintModalMode('preview');
+              }}
+              className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Eye className="w-4 h-4 shrink-0" />
+              <span>Pratinjau Cetak</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void saveWorkspaceNow()}
+              disabled={isCloudBlocked || isSaving}
+              className="px-3.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-800 text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Save className="w-4 h-4 shrink-0" />
+              <span>{isSaving ? 'Menyimpan...' : 'Simpan Data'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handlePrintCurrentSubTab}
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+            >
+              <Printer className="w-4 h-4 shrink-0" />
+              <span>Cetak Dokumen</span>
+            </button>
+          </div>
+        </div>
+
+        {cloudLoadState === 'loading' && (
+          <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700 font-medium flex items-center gap-2">
+            <Loader2 className="w-4 h-4 animate-spin text-emerald-600 shrink-0" />
+            <span>
+              Memuat data Ekstrakurikuler Tahun Ajaran {activeAcademicYear} langsung dari server cloud. Tombol ubah dan simpan menunggu konfirmasi server...
             </span>
-          </p>
-          {cloudNotice && (
-            <p className="text-xs text-amber-700 mt-1.5 font-medium">{cloudNotice}</p>
-          )}
-        </div>
+          </div>
+        )}
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => setPrintModalMode('assets')}
-            className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              printAssetPrefs.includeHeadSign ||
-              printAssetPrefs.includeStamp ||
-              printAssetPrefs.includePembinaSign
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
-                : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
-            }`}
-            title="Atur posisi, ukuran, dan gambar TTD Kepala, Stempel, & TTD Pembina"
+        {loadError && (
+          <div
+            role="alert"
+            className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
           >
-            <Stamp className="w-4 h-4 shrink-0" />
-            <span>Atur TTD &amp; Stempel</span>
-          </button>
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <div className="font-extrabold">Gagal Memuat Data Cloud (Mode Baca-Saja)</div>
+                <p className="text-rose-800 leading-relaxed">{loadError}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadFromServer()}
+              className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold flex items-center gap-1.5 shrink-0 self-start sm:self-center cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Muat Ulang dari Cloud</span>
+            </button>
+          </div>
+        )}
 
-          <button
-            type="button"
-            onClick={() => {
-              setPreviewBlanko(false);
-              setPrintModalMode('preview');
-            }}
-            className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        {saveError && !loadError && (
+          <div
+            role="alert"
+            className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
           >
-            <Eye className="w-4 h-4 shrink-0" />
-            <span>Pratinjau Cetak</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => saveWorkspaceNow()}
-            className="px-3.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Save className="w-4 h-4 shrink-0" />
-            <span>Simpan Data</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handlePrintCurrentSubTab}
-            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
-          >
-            <Printer className="w-4 h-4 shrink-0" />
-            <span>Cetak Dokumen</span>
-          </button>
-        </div>
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <div className="font-extrabold">Penyimpanan ke Cloud Belum Terkonfirmasi</div>
+                <p className="text-rose-800 leading-relaxed">{saveError}</p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {conflictCloudDoc ? (
+                <button
+                  type="button"
+                  onClick={handleApplyCloudLatest}
+                  className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Muat Data Terbaru Cloud</span>
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={isSaving}
+                    onClick={() => void handleRetrySave()}
+                    className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>Coba Simpan Ulang</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSaving}
+                    onClick={() => void loadFromServer()}
+                    className="px-3 py-2 rounded-xl border border-rose-200 bg-white hover:bg-rose-100 text-rose-800 font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Muat Ulang dari Cloud</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Sub-navigation 7 Module Tabs */}
@@ -1920,16 +2736,23 @@ export const EkstrakurikulerView: React.FC = () => {
             <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
               <button
                 type="button"
-                onClick={() => saveWorkspaceNow('Jadwal Pelajaran Ekstrakurikuler berhasil disimpan.')}
-                className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                disabled={isCloudBlocked || isSaving}
+                onClick={() =>
+                  void saveWorkspaceNow(
+                    'Jadwal Pelajaran Ekstrakurikuler berhasil tersimpan ke cloud.',
+                    ['schedules']
+                  )
+                }
+                className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-800 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />
-                <span>Simpan Jadwal</span>
+                <span>{isSaving ? 'Menyimpan...' : 'Simpan Jadwal'}</span>
               </button>
               <button
                 type="button"
+                disabled={isCloudBlocked || isSaving}
                 onClick={() => openScheduleModal()}
-                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
                 <span>Tambah Jadwal</span>
@@ -2011,16 +2834,18 @@ export const EkstrakurikulerView: React.FC = () => {
                         <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
+                            disabled={isCloudBlocked || isSaving}
                             onClick={() => openScheduleModal(item)}
-                            className="p-1.5 rounded-lg text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 cursor-pointer"
+                            className="p-1.5 rounded-lg text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 disabled:opacity-40 cursor-pointer"
                             title="Edit Jadwal"
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleDeleteSchedule(item.id)}
-                            className="p-1.5 rounded-lg text-slate-500 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
+                            disabled={isCloudBlocked || isSaving}
+                            onClick={() => void handleDeleteSchedule(item.id)}
+                            className="p-1.5 rounded-lg text-slate-500 hover:text-rose-700 hover:bg-rose-50 disabled:opacity-40 cursor-pointer"
                             title="Hapus Jadwal"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -2053,24 +2878,32 @@ export const EkstrakurikulerView: React.FC = () => {
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={handleAppendMissingPjToSk}
-                className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                disabled={isCloudBlocked || isSaving}
+                onClick={() => void handleAppendMissingPjToSk()}
+                className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <ScrollText className="w-3.5 h-3.5" />
                 <span>Tambahkan ke Lampiran SK</span>
               </button>
               <button
                 type="button"
-                onClick={() => saveWorkspaceNow('Data Penanggungjawab Ekstrakurikuler berhasil disimpan.')}
-                className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                disabled={isCloudBlocked || isSaving}
+                onClick={() =>
+                  void saveWorkspaceNow(
+                    'Data Penanggungjawab Ekstrakurikuler berhasil tersimpan ke cloud.',
+                    ['penanggungjawab']
+                  )
+                }
+                className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-800 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />
-                <span>Simpan</span>
+                <span>{isSaving ? 'Menyimpan...' : 'Simpan'}</span>
               </button>
               <button
                 type="button"
+                disabled={isCloudBlocked || isSaving}
                 onClick={() => openPjModal()}
-                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
                 <span>Tambah Penanggungjawab</span>
@@ -2145,16 +2978,18 @@ export const EkstrakurikulerView: React.FC = () => {
                         <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
+                            disabled={isCloudBlocked || isSaving}
                             onClick={() => openPjModal(item)}
-                            className="p-1.5 rounded-lg text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 cursor-pointer"
+                            className="p-1.5 rounded-lg text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 disabled:opacity-40 cursor-pointer"
                             title="Edit Penanggungjawab"
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleDeletePj(item.id)}
-                            className="p-1.5 rounded-lg text-slate-500 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
+                            disabled={isCloudBlocked || isSaving}
+                            onClick={() => void handleDeletePj(item.id)}
+                            className="p-1.5 rounded-lg text-slate-500 hover:text-rose-700 hover:bg-rose-50 disabled:opacity-40 cursor-pointer"
                             title="Hapus"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -2187,27 +3022,35 @@ export const EkstrakurikulerView: React.FC = () => {
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
+                disabled={isCloudBlocked || isSaving}
                 onClick={handleLoadPembinaForSession}
-                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
                 <span>Muat Pembina Ekstra</span>
               </button>
               <button
                 type="button"
+                disabled={isCloudBlocked || isSaving}
                 onClick={() => handleMarkAllTeacherAtt('HADIR')}
-                className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
                 <span>Hadir Semua</span>
               </button>
               <button
                 type="button"
-                onClick={() => saveWorkspaceNow('Daftar Hadir Guru Ekstrakurikuler berhasil disimpan.')}
-                className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                disabled={isCloudBlocked || isSaving}
+                onClick={() =>
+                  void saveWorkspaceNow(
+                    'Daftar Hadir Guru Ekstrakurikuler berhasil tersimpan ke cloud.',
+                    ['teacherAttendance']
+                  )
+                }
+                className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-800 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />
-                <span>Simpan Presensi</span>
+                <span>{isSaving ? 'Menyimpan...' : 'Simpan Presensi'}</span>
               </button>
               <button
                 type="button"
@@ -2413,29 +3256,35 @@ export const EkstrakurikulerView: React.FC = () => {
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
+                disabled={isCloudBlocked || isSaving}
                 onClick={() => setIsRosterModalOpen(true)}
-                className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Users className="w-3.5 h-3.5" />
                 <span>Kelola Peserta ({enrolledStudents.length})</span>
               </button>
               <button
                 type="button"
+                disabled={isCloudBlocked || isSaving}
                 onClick={() => handleMarkAllStudents('HADIR')}
-                className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
                 <span>Hadir Semua</span>
               </button>
               <button
                 type="button"
+                disabled={isCloudBlocked || isSaving}
                 onClick={() =>
-                  saveWorkspaceNow(`Daftar Hadir Siswa ${studentAttEkskul || 'Ekstrakurikuler'} berhasil disimpan.`)
+                  void saveWorkspaceNow(
+                    `Daftar Hadir Siswa ${studentAttEkskul || 'Ekstrakurikuler'} berhasil tersimpan ke cloud.`,
+                    ['studentAttendance', 'rosters']
+                  )
                 }
-                className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-800 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />
-                <span>Simpan Absen Siswa</span>
+                <span>{isSaving ? 'Menyimpan...' : 'Simpan Absen Siswa'}</span>
               </button>
               <button
                 type="button"
@@ -2445,10 +3294,18 @@ export const EkstrakurikulerView: React.FC = () => {
                 <FileSpreadsheet className="w-3.5 h-3.5" />
                 <span>Cetak Blanko</span>
               </button>
+              <button
+                type="button"
+                onClick={handleOpenMonthlyLandscapePreview}
+                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Cetak Bulanan Landscape</span>
+              </button>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 border border-slate-200 rounded-xl p-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 border border-slate-200 rounded-xl p-3.5">
             <div>
               <label className="block text-[11px] font-bold text-slate-600 mb-1">Pilih Kegiatan Ekstrakurikuler</label>
               <select
@@ -2464,11 +3321,22 @@ export const EkstrakurikulerView: React.FC = () => {
               </select>
             </div>
             <div>
-              <label className="block text-[11px] font-bold text-slate-600 mb-1">Tanggal Latihan</label>
+              <label className="block text-[11px] font-bold text-slate-600 mb-1">Tanggal Latihan (Absen Harian)</label>
               <input
                 type="date"
                 value={studentAttDate}
                 onChange={(e) => setStudentAttDate(e.target.value)}
+                className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 mb-1">Bulan &amp; Tahun (Cetak Bulanan Landscape)</label>
+              <input
+                type="month"
+                value={studentAttMonth}
+                onChange={(e) => {
+                  if (e.target.value) setStudentAttMonth(e.target.value);
+                }}
                 className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 tabular-nums"
               />
             </div>
@@ -2625,11 +3493,17 @@ export const EkstrakurikulerView: React.FC = () => {
             <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
               <button
                 type="button"
-                onClick={() => saveWorkspaceNow('Notulen Rapat Pembentukan Ekstrakurikuler berhasil disimpan.')}
-                className="px-3.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                disabled={isCloudBlocked || isSaving}
+                onClick={() =>
+                  void saveWorkspaceNow(
+                    'Notulen Rapat Pembentukan Ekstrakurikuler berhasil tersimpan ke cloud.',
+                    ['minutes']
+                  )
+                }
+                className="px-3.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-800 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Save className="w-4 h-4" />
-                <span>Simpan Notulen</span>
+                <span>{isSaving ? 'Menyimpan...' : 'Simpan Notulen'}</span>
               </button>
               <button
                 type="button"
@@ -2919,27 +3793,35 @@ export const EkstrakurikulerView: React.FC = () => {
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
+                disabled={isCloudBlocked || isSaving}
                 onClick={handleLoadAllTeachersToMeeting}
-                className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Users className="w-3.5 h-3.5" />
                 <span>Muat Semua Dewan Guru</span>
               </button>
               <button
                 type="button"
+                disabled={isCloudBlocked || isSaving}
                 onClick={() => setIsAttendeeModalOpen(true)}
-                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
                 <span>Tambah Peserta</span>
               </button>
               <button
                 type="button"
-                onClick={() => saveWorkspaceNow('Daftar Hadir Rapat Pembentukan berhasil disimpan.')}
-                className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                disabled={isCloudBlocked || isSaving}
+                onClick={() =>
+                  void saveWorkspaceNow(
+                    'Daftar Hadir Rapat Pembentukan berhasil tersimpan ke cloud.',
+                    ['meetingMeta', 'meetingAttendees']
+                  )
+                }
+                className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-800 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />
-                <span>Simpan Daftar Hadir</span>
+                <span>{isSaving ? 'Menyimpan...' : 'Simpan Daftar Hadir'}</span>
               </button>
               <button
                 type="button"
@@ -3123,18 +4005,25 @@ export const EkstrakurikulerView: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={handleAppendMissingPjToSk}
-                className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
+                disabled={isCloudBlocked || isSaving}
+                onClick={() => void handleAppendMissingPjToSk()}
+                className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Lengkapi dari Penanggungjawab
               </button>
               <button
                 type="button"
-                onClick={() => saveWorkspaceNow('SK Pembagian Tugas & Lampiran berhasil disimpan.')}
-                className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                disabled={isCloudBlocked || isSaving}
+                onClick={() =>
+                  void saveWorkspaceNow(
+                    'SK Pembagian Tugas & Lampiran berhasil tersimpan ke cloud.',
+                    ['skData']
+                  )
+                }
+                className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-800 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />
-                <span>Simpan SK</span>
+                <span>{isSaving ? 'Menyimpan...' : 'Simpan SK'}</span>
               </button>
               <button
                 type="button"
@@ -3689,19 +4578,27 @@ export const EkstrakurikulerView: React.FC = () => {
               </div>
             </div>
 
+            {saveError && (
+              <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 font-medium">
+                {saveError}
+              </div>
+            )}
+
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
+                disabled={isSaving}
                 onClick={() => setIsScheduleModalOpen(false)}
-                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                disabled={isCloudBlocked || isSaving}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
               >
-                Simpan Jadwal
+                {isSaving ? 'Menyimpan ke Cloud...' : 'Simpan Jadwal'}
               </button>
             </div>
           </form>
@@ -3846,19 +4743,27 @@ export const EkstrakurikulerView: React.FC = () => {
               </div>
             </div>
 
+            {saveError && (
+              <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 font-medium">
+                {saveError}
+              </div>
+            )}
+
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
+                disabled={isSaving}
                 onClick={() => setIsPjModalOpen(false)}
-                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                disabled={isCloudBlocked || isSaving}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
               >
-                Simpan Data
+                {isSaving ? 'Menyimpan ke Cloud...' : 'Simpan Data'}
               </button>
             </div>
           </form>
@@ -3959,10 +4864,16 @@ export const EkstrakurikulerView: React.FC = () => {
               )}
             </div>
 
+            {saveError && (
+              <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 font-medium shrink-0">
+                {saveError}
+              </div>
+            )}
+
             <div className="flex items-center justify-between gap-2 shrink-0">
               <button
                 type="button"
-                disabled={enrolledStudents.length === 0}
+                disabled={enrolledStudents.length === 0 || isCloudBlocked || isSaving}
                 onClick={async () => {
                   const ok = await showConfirmDialog(
                     `Kosongkan Peserta ${studentAttEkskul}?`,
@@ -3971,14 +4882,15 @@ export const EkstrakurikulerView: React.FC = () => {
                     'Batal'
                   );
                   if (!ok) return;
-                  updateWorkspace((prev) => ({
-                    ...prev,
-                    rosters: {
-                      ...prev.rosters,
-                      [studentAttEkskul]: [],
-                    },
-                  }));
-                  showSuccessToast(`Daftar peserta ${studentAttEkskul} dikosongkan.`);
+                  const nextRosters = {
+                    ...workspaceRef.current.rosters,
+                    [studentAttEkskul]: [],
+                  };
+                  await commitSlicesToCloud({
+                    slices: ['rosters'],
+                    nextPatch: { rosters: nextRosters },
+                    successMessage: `Daftar peserta ${studentAttEkskul} berhasil dikosongkan di cloud.`,
+                  });
                 }}
                 className="px-3 py-2 rounded-xl border border-rose-200 text-rose-700 hover:bg-rose-50 disabled:opacity-40 text-xs font-bold cursor-pointer"
               >
@@ -3986,16 +4898,24 @@ export const EkstrakurikulerView: React.FC = () => {
               </button>
               <button
                 type="button"
+                disabled={isCloudBlocked || isSaving}
                 onClick={async () => {
-                  setIsRosterModalOpen(false);
-                  await saveWorkspaceNow(
-                    `Daftar peserta ${studentAttEkskul} (${enrolledStudents.length} siswa) tersimpan.`
-                  );
+                  const ok = await commitSlicesToCloud({
+                    slices: ['rosters'],
+                    successMessage: `Daftar peserta ${studentAttEkskul} (${enrolledStudents.length} siswa) berhasil tersimpan ke cloud.`,
+                  });
+                  if (ok) {
+                    setIsRosterModalOpen(false);
+                  }
                 }}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />
-                <span>Simpan Peserta ({enrolledStudents.length})</span>
+                <span>
+                  {isSaving
+                    ? 'Menyimpan ke Cloud...'
+                    : `Simpan Peserta (${enrolledStudents.length})`}
+                </span>
               </button>
             </div>
           </div>
@@ -4078,19 +4998,27 @@ export const EkstrakurikulerView: React.FC = () => {
               </div>
             </div>
 
+            {saveError && (
+              <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 font-medium">
+                {saveError}
+              </div>
+            )}
+
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
+                disabled={isSaving}
                 onClick={() => setIsAttendeeModalOpen(false)}
-                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 disabled:opacity-50 cursor-pointer"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                disabled={isCloudBlocked || isSaving}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
               >
-                Tambahkan
+                {isSaving ? 'Menyimpan ke Cloud...' : 'Tambahkan & Simpan'}
               </button>
             </div>
           </form>
@@ -4193,19 +5121,27 @@ export const EkstrakurikulerView: React.FC = () => {
               </div>
             </div>
 
+            {saveError && (
+              <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 font-medium">
+                {saveError}
+              </div>
+            )}
+
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
+                disabled={isSaving}
                 onClick={() => setIsSkAssignModalOpen(false)}
-                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 disabled:opacity-50 cursor-pointer"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                disabled={isCloudBlocked || isSaving}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
               >
-                Simpan Baris SK
+                {isSaving ? 'Menyimpan ke Cloud...' : 'Simpan Baris SK'}
               </button>
             </div>
           </form>
@@ -4219,6 +5155,67 @@ export const EkstrakurikulerView: React.FC = () => {
           onChangeMode={(m) => setPrintModalMode(m)}
           onClose={() => setPrintModalMode(null)}
           docTitle={activeDocumentSpec.title}
+          orientation={activeDocumentSpec.orientation}
+          headerExtra={
+            activeSubTab === 'absen_siswa' ? (
+              <div className="flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-bold text-slate-600">Format Daftar Hadir:</span>
+                  <div className="inline-flex rounded-xl bg-slate-100 p-0.5 border border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setStudentPrintFormat('pertemuan')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                        studentPrintFormat === 'pertemuan'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Format Pertemuan (Portrait)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreviewBlanko(false);
+                        setStudentPrintFormat('bulanan_landscape');
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                        studentPrintFormat === 'bulanan_landscape'
+                          ? 'bg-emerald-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Bulanan (A4 Landscape)
+                    </button>
+                  </div>
+                </div>
+
+                {studentPrintFormat === 'bulanan_landscape' && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={studentAttEkskul}
+                      onChange={(e) => setStudentAttEkskul(e.target.value)}
+                      className="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-800 cursor-pointer"
+                    >
+                      {activeEkskulNames.map((name) => (
+                        <option key={name} value={name}>
+                          {name}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="month"
+                      value={studentAttMonth}
+                      onChange={(e) => {
+                        if (e.target.value) setStudentAttMonth(e.target.value);
+                      }}
+                      className="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-800 tabular-nums"
+                    />
+                  </div>
+                )}
+              </div>
+            ) : undefined
+          }
           pages={activeDocumentSpec.pages}
           activeSignatureSpec={activeDocumentSpec.pages[0].signatureSpec}
           prefs={printAssetPrefs}

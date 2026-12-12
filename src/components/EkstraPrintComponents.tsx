@@ -689,6 +689,8 @@ interface EkstraPrintStudioModalProps {
   onChangeMode: (mode: 'preview' | 'assets') => void;
   onClose: () => void;
   docTitle: string;
+  orientation?: 'portrait' | 'landscape';
+  headerExtra?: React.ReactNode;
   pages: EkstraPreviewPage[];
   activeSignatureSpec: EkstraSignatureSpec;
   prefs: EkstraPrintAssetPrefs;
@@ -707,6 +709,8 @@ export const EkstraPrintStudioModal: React.FC<EkstraPrintStudioModalProps> = ({
   onChangeMode,
   onClose,
   docTitle,
+  orientation = 'portrait',
+  headerExtra,
   pages,
   activeSignatureSpec,
   prefs,
@@ -719,6 +723,7 @@ export const EkstraPrintStudioModal: React.FC<EkstraPrintStudioModalProps> = ({
   blankoMode = false,
   onToggleBlanko,
 }) => {
+  const isLandscape = orientation === 'landscape';
   const [uploadingField, setUploadingField] = useState<
     'customSignatureUrl' | 'customStampUrl' | 'pembinaSign' | null
   >(null);
@@ -1197,7 +1202,9 @@ export const EkstraPrintStudioModal: React.FC<EkstraPrintStudioModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden print:max-w-none print:max-h-none print:shadow-none print:border-0 print:rounded-none"
+        className={`bg-white rounded-3xl shadow-2xl border border-slate-200 w-full ${
+          isLandscape && mode === 'preview' ? 'max-w-[1180px]' : 'max-w-5xl'
+        } max-h-[92vh] flex flex-col overflow-hidden print:max-w-none print:max-h-none print:shadow-none print:border-0 print:rounded-none`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Bar (Hidden on Print) */}
@@ -1205,7 +1212,14 @@ export const EkstraPrintStudioModal: React.FC<EkstraPrintStudioModalProps> = ({
           <div className="flex items-center gap-2.5 min-w-0">
             <Stamp className="w-5 h-5 text-emerald-400 shrink-0" />
             <div className="min-w-0">
-              <h3 className="font-extrabold text-sm truncate">{docTitle}</h3>
+              <div className="flex items-center gap-2">
+                <h3 className="font-extrabold text-sm truncate">{docTitle}</h3>
+                {isLandscape && (
+                  <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[10px] font-bold uppercase tracking-wide shrink-0">
+                    A4 Landscape
+                  </span>
+                )}
+              </div>
               <p className="text-[11px] text-slate-300 truncate">
                 Posisi &amp; ukuran TTD Kepala, Stempel, dan TTD Pembina tersimpan otomatis di perangkat.
               </p>
@@ -1291,6 +1305,10 @@ export const EkstraPrintStudioModal: React.FC<EkstraPrintStudioModalProps> = ({
                 </div>
               </div>
 
+              {headerExtra && (
+                <div className="pt-2 border-t border-slate-100">{headerExtra}</div>
+              )}
+
               {showInlineControls && renderPrecisionSliders(true)}
             </div>
 
@@ -1302,6 +1320,10 @@ export const EkstraPrintStudioModal: React.FC<EkstraPrintStudioModalProps> = ({
                 font-size: 12px;
                 line-height: 1.42;
               }
+              .ekstra-preview-paper.is-landscape {
+                font-size: 11px;
+                line-height: 1.3;
+              }
               .ekstra-preview-paper .doc-title {
                 text-align: center;
                 font-weight: 700;
@@ -1310,17 +1332,29 @@ export const EkstraPrintStudioModal: React.FC<EkstraPrintStudioModalProps> = ({
                 letter-spacing: 0.3px;
                 margin: 8px 0 4px 0;
               }
+              .ekstra-preview-paper.is-landscape .doc-title {
+                font-size: 13.5px;
+                margin: 4px 0 2px 0;
+              }
               .ekstra-preview-paper .doc-subtitle {
                 text-align: center;
                 font-weight: 700;
                 font-size: 12px;
                 margin: 0 0 10px 0;
               }
+              .ekstra-preview-paper.is-landscape .doc-subtitle {
+                font-size: 11.2px;
+                margin: 0 0 7px 0;
+              }
               .ekstra-preview-paper table.meta-table {
                 width: 100%;
                 border-collapse: collapse;
                 margin-bottom: 10px;
                 font-size: 11.5px;
+              }
+              .ekstra-preview-paper.is-landscape table.meta-table {
+                margin-bottom: 6px;
+                font-size: 10.8px;
               }
               .ekstra-preview-paper table.meta-table td {
                 padding: 2px 4px;
@@ -1343,6 +1377,33 @@ export const EkstraPrintStudioModal: React.FC<EkstraPrintStudioModalProps> = ({
                 font-weight: 700;
                 text-align: center;
               }
+              .ekstra-preview-paper table.ekstra-monthly-landscape-table {
+                width: 100%;
+                border-collapse: collapse;
+                table-layout: fixed;
+                font-size: 10px;
+                margin-top: 4px;
+              }
+              .ekstra-preview-paper table.ekstra-monthly-landscape-table th,
+              .ekstra-preview-paper table.ekstra-monthly-landscape-table td {
+                border: 1px solid #000000;
+                padding: 3.5px 4px;
+                vertical-align: middle;
+                word-wrap: break-word;
+                overflow-wrap: break-word;
+              }
+              .ekstra-preview-paper table.ekstra-monthly-landscape-table th {
+                background: #f1f5f9;
+                font-weight: 700;
+                text-align: center;
+              }
+              .ekstra-preview-paper table.ekstra-monthly-landscape-table.is-dense {
+                font-size: 8.6px;
+              }
+              .ekstra-preview-paper table.ekstra-monthly-landscape-table.is-dense th,
+              .ekstra-preview-paper table.ekstra-monthly-landscape-table.is-dense td {
+                padding: 3px 1.5px;
+              }
               .ekstra-preview-paper .sk-page {
                 font-size: 10.6px;
                 line-height: 1.3;
@@ -1357,15 +1418,26 @@ export const EkstraPrintStudioModal: React.FC<EkstraPrintStudioModalProps> = ({
             `}</style>
 
             {/* A4 Sheet Pages */}
-            <div className="space-y-6">
+            <div className={`space-y-6 ${isLandscape ? 'overflow-x-auto pb-2' : ''}`}>
               {pages.map((page, pageIdx) => (
                 <div
                   key={page.id}
-                  className="ekstra-preview-paper mx-auto w-full max-w-[794px] bg-white border border-slate-300 shadow-md rounded-xl px-7 py-6 sm:px-10 sm:py-8 print:shadow-none print:border-0 print:rounded-none print:p-0"
+                  className={`ekstra-preview-paper mx-auto w-full bg-white border border-slate-300 shadow-md rounded-xl print:shadow-none print:border-0 print:rounded-none print:p-0 ${
+                    isLandscape
+                      ? 'is-landscape min-w-[880px] max-w-[1045px] px-7 py-5 sm:px-8 sm:py-6'
+                      : 'max-w-[794px] px-7 py-6 sm:px-10 sm:py-8'
+                  }`}
                 >
-                  {pages.length > 1 && (
-                    <div className="print:hidden text-[10px] font-sans font-bold uppercase tracking-wider text-slate-400 mb-2">
-                      Halaman {pageIdx + 1} dari {pages.length}
+                  {(pages.length > 1 || isLandscape) && (
+                    <div className="print:hidden text-[10px] font-sans font-bold uppercase tracking-wider text-slate-400 mb-2 flex items-center justify-between gap-2">
+                      <span>
+                        {pages.length > 1
+                          ? `Halaman ${pageIdx + 1} dari ${pages.length}`
+                          : 'Pratinjau Kertas A4 Landscape (297 × 210 mm)'}
+                      </span>
+                      {isLandscape && (
+                        <span className="text-emerald-700">Orientasi: Landscape</span>
+                      )}
                     </div>
                   )}
                   {page.kopHtml && <div dangerouslySetInnerHTML={{ __html: page.kopHtml }} />}

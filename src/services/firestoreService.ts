@@ -7,6 +7,7 @@ import {
   setDoc,
   deleteDoc,
   onSnapshot,
+  runTransaction,
   writeBatch,
   query,
   orderBy,
@@ -1939,25 +1940,167 @@ export async function saveCloudTeacherHolidays(
 // ==========================================
 // EKSTRAKURIKULER WORKSPACE (PER TAHUN AJARAN)
 // ==========================================
+export type EkstraWorkspaceSliceKey =
+  | 'penanggungjawab'
+  | 'schedules'
+  | 'teacherAttendance'
+  | 'rosters'
+  | 'studentAttendance'
+  | 'minutes'
+  | 'meetingMeta'
+  | 'meetingAttendees'
+  | 'skData';
+
+export interface EkstraSnapshotMeta {
+  fromCache: boolean;
+  hasPendingWrites: boolean;
+}
+
+export interface FetchEkstraServerResult {
+  ok: boolean;
+  workspace?: EkstrakurikulerWorkspace | null;
+  quotaExceeded?: boolean;
+  offline?: boolean;
+  errorMessage?: string;
+}
+
+export interface SaveEkstraTxResult {
+  ok: boolean;
+  workspace?: EkstrakurikulerWorkspace;
+  committedUpdatedAt?: number;
+  conflict?: boolean;
+  conflictedSlices?: EkstraWorkspaceSliceKey[];
+  quotaExceeded?: boolean;
+  offline?: boolean;
+  errorMessage?: string;
+}
+
 export function getEkstraWorkspaceDocId(academicYear: string): string {
   return sanitizeFirestoreDocId(`ekstra_${academicYear || '2026_2027'}`, 'ekstra_default');
 }
 
+function isOfflineOrNetworkError(error: unknown): boolean {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+  const msg = error instanceof Error ? error.message : String(error ?? '');
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '')
+      : '';
+  const lower = `${code} ${msg}`.toLowerCase();
+  return (
+    lower.includes('unavailable') ||
+    lower.includes('offline') ||
+    lower.includes('network') ||
+    lower.includes('failed to get document because the client is offline')
+  );
+}
+
+function sanitizeEkstraWorkspacePayload(
+  workspace: EkstrakurikulerWorkspace,
+  safeId: string
+): EkstrakurikulerWorkspace {
+  return stripUndefined({
+    id: safeId,
+    academicYear: (workspace.academicYear || '2026/2027').slice(0, 32),
+    penanggungjawab: Array.isArray(workspace.penanggungjawab)
+      ? workspace.penanggungjawab.slice(0, 100)
+      : [],
+    schedules: Array.isArray(workspace.schedules) ? workspace.schedules.slice(0, 150) : [],
+    teacherAttendance: Array.isArray(workspace.teacherAttendance)
+      ? workspace.teacherAttendance.slice(0, 600)
+      : [],
+    rosters:
+      workspace.rosters && typeof workspace.rosters === 'object' && !Array.isArray(workspace.rosters)
+        ? workspace.rosters
+        : {},
+    studentAttendance: Array.isArray(workspace.studentAttendance)
+      ? workspace.studentAttendance.slice(0, 2000)
+      : [],
+    minutes: workspace.minutes,
+    meetingMeta: workspace.meetingMeta,
+    meetingAttendees: Array.isArray(workspace.meetingAttendees)
+      ? workspace.meetingAttendees.slice(0, 150)
+      : [],
+    skData: workspace.skData,
+    updatedAt:
+      typeof workspace.updatedAt === 'number' && Number.isFinite(workspace.updatedAt) && workspace.updatedAt > 0
+        ? workspace.updatedAt
+        : Date.now(),
+  });
+}
+
+function areEkstraValuesEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (a === null || b === null || typeof a !== typeof b) return false;
+  if (typeof a !== 'object') return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!areEkstraValuesEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keysA = Object.keys(objA).filter((k) => objA[k] !== undefined);
+  const keysB = Object.keys(objB).filter((k) => objB[k] !== undefined);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(objB, key)) return false;
+    if (!areEkstraValuesEqual(objA[key], objB[key])) return false;
+  }
+  return true;
+}
+
+export async function fetchCloudEkstrakurikulerFromServer(
+  academicYear: string
+): Promise<FetchEkstraServerResult> {
+  const safeId = getEkstraWorkspaceDocId(academicYear);
+  const docRef = doc(db, EKSTRA_WORKSPACES_COLLECTION, safeId);
+  try {
+    const snap = await getDocFromServer(docRef);
+    if (snap.exists()) {
+      const data = sanitizeEkstraWorkspacePayload(
+        { ...(snap.data() as EkstrakurikulerWorkspace), id: snap.id },
+        snap.id
+      );
+      return { ok: true, workspace: data };
+    }
+    return { ok: true, workspace: null };
+  } catch (err) {
+    const quotaExceeded = isFirestoreQuotaError(err);
+    const offline = isOfflineOrNetworkError(err);
+    const errorMessage = err instanceof Error ? err.message : String(err ?? 'Gagal memuat data cloud.');
+    console.warn('[Firestore] Ekstrakurikuler server fetch notice:', errorMessage);
+    return { ok: false, quotaExceeded, offline, errorMessage };
+  }
+}
+
 export function subscribeCloudEkstrakurikuler(
   academicYear: string,
-  callback: (workspace: EkstrakurikulerWorkspace | null) => void,
+  callback: (workspace: EkstrakurikulerWorkspace | null, meta: EkstraSnapshotMeta) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
   const safeId = getEkstraWorkspaceDocId(academicYear);
   const docRef = doc(db, EKSTRA_WORKSPACES_COLLECTION, safeId);
   return onSnapshot(
     docRef,
+    { includeMetadataChanges: true },
     (snap) => {
-      if (snap.metadata.fromCache && !snap.exists()) return;
+      const meta: EkstraSnapshotMeta = {
+        fromCache: snap.metadata.fromCache,
+        hasPendingWrites: snap.metadata.hasPendingWrites,
+      };
+      // Only propagate authoritative server-confirmed snapshots
+      if (meta.fromCache || meta.hasPendingWrites) return;
       if (snap.exists()) {
-        callback({ ...(snap.data() as EkstrakurikulerWorkspace), id: snap.id });
+        const data = sanitizeEkstraWorkspacePayload(
+          { ...(snap.data() as EkstrakurikulerWorkspace), id: snap.id },
+          snap.id
+        );
+        callback(data, meta);
       } else {
-        callback(null);
+        callback(null, meta);
       }
     },
     (err) => {
@@ -1967,24 +2110,135 @@ export function subscribeCloudEkstrakurikuler(
   );
 }
 
+export async function saveCloudEkstrakurikulerSliceTx(params: {
+  academicYear: string;
+  patch: Partial<Pick<EkstrakurikulerWorkspace, EkstraWorkspaceSliceKey>>;
+  baseWorkspace: EkstrakurikulerWorkspace | null;
+  expectedUpdatedAt: number | null;
+  fallbackWorkspaceForCreate: EkstrakurikulerWorkspace;
+}): Promise<SaveEkstraTxResult> {
+  const { academicYear, patch, baseWorkspace, expectedUpdatedAt, fallbackWorkspaceForCreate } = params;
+  const safeId = getEkstraWorkspaceDocId(academicYear);
+  const docRef = doc(db, EKSTRA_WORKSPACES_COLLECTION, safeId);
+  const patchKeys = Object.keys(patch) as EkstraWorkspaceSliceKey[];
+
+  if (patchKeys.length === 0) {
+    return {
+      ok: false,
+      errorMessage: 'Tidak ada perubahan untuk disimpan ke cloud.',
+    };
+  }
+
+  try {
+    const txOutcome = await runTransaction(db, async (tx): Promise<SaveEkstraTxResult> => {
+      const snap = await tx.get(docRef);
+
+      if (!snap.exists()) {
+        if (expectedUpdatedAt !== null) {
+          return {
+            ok: false,
+            conflict: true,
+            conflictedSlices: patchKeys,
+            errorMessage:
+              'Data cloud telah berubah atau tidak lagi tersedia sejak halaman dibuka. Muat ulang dari cloud terlebih dahulu.',
+          };
+        }
+
+        const initialUpdatedAt = Math.max(Date.now(), 1);
+        const createdPayload = sanitizeEkstraWorkspacePayload(
+          {
+            ...fallbackWorkspaceForCreate,
+            ...patch,
+            id: safeId,
+            academicYear: academicYear || fallbackWorkspaceForCreate.academicYear,
+            updatedAt: initialUpdatedAt,
+          },
+          safeId
+        );
+        tx.set(docRef, createdPayload);
+        return {
+          ok: true,
+          workspace: createdPayload,
+          committedUpdatedAt: createdPayload.updatedAt,
+        };
+      }
+
+      const cloudDoc = sanitizeEkstraWorkspacePayload(
+        { ...(snap.data() as EkstrakurikulerWorkspace), id: snap.id },
+        snap.id
+      );
+
+      const serverVersion = cloudDoc.updatedAt || 0;
+      const versionChanged = expectedUpdatedAt === null || serverVersion !== expectedUpdatedAt;
+
+      if (versionChanged) {
+        if (!baseWorkspace || expectedUpdatedAt === null) {
+          return {
+            ok: false,
+            conflict: true,
+            workspace: cloudDoc,
+            conflictedSlices: patchKeys,
+            errorMessage:
+              'Data Ekstrakurikuler sudah tersedia di server cloud. Muat data terbaru dari cloud sebelum menyimpan agar data yang sudah ada tidak tertimpa.',
+          };
+        }
+
+        const conflictedSlices: EkstraWorkspaceSliceKey[] = [];
+        for (const key of patchKeys) {
+          const changedOnServer = !areEkstraValuesEqual(cloudDoc[key], baseWorkspace[key]);
+          const differsFromOutgoing = !areEkstraValuesEqual(cloudDoc[key], patch[key]);
+          if (changedOnServer && differsFromOutgoing) {
+            conflictedSlices.push(key);
+          }
+        }
+
+        if (conflictedSlices.length > 0) {
+          return {
+            ok: false,
+            conflict: true,
+            workspace: cloudDoc,
+            conflictedSlices,
+            errorMessage:
+              'Terdeteksi pembaruan bersamaan di perangkat lain pada bagian yang sama. Muat data terbaru dari cloud agar tidak menimpa perubahan tersebut.',
+          };
+        }
+      }
+
+      const nextUpdatedAt = Math.max(Date.now(), serverVersion + 1);
+      const mergedPayload = sanitizeEkstraWorkspacePayload(
+        {
+          ...cloudDoc,
+          ...patch,
+          id: safeId,
+          academicYear: academicYear || cloudDoc.academicYear,
+          updatedAt: nextUpdatedAt,
+        },
+        safeId
+      );
+
+      tx.set(docRef, mergedPayload);
+      return {
+        ok: true,
+        workspace: mergedPayload,
+        committedUpdatedAt: nextUpdatedAt,
+      };
+    });
+
+    return txOutcome;
+  } catch (err) {
+    const quotaExceeded = isFirestoreQuotaError(err);
+    const offline = isOfflineOrNetworkError(err);
+    const errorMessage = err instanceof Error ? err.message : String(err ?? 'Gagal menyimpan ke cloud.');
+    console.warn('[Firestore] Ekstrakurikuler transactional save failed:', errorMessage);
+    return { ok: false, quotaExceeded, offline, errorMessage };
+  }
+}
+
 export async function saveCloudEkstrakurikulerWithStatus(
   workspace: EkstrakurikulerWorkspace
 ): Promise<{ ok: boolean; quotaExceeded: boolean }> {
   const safeId = getEkstraWorkspaceDocId(workspace.academicYear);
-  const payload: EkstrakurikulerWorkspace = stripUndefined({
-    id: safeId,
-    academicYear: (workspace.academicYear || '2026/2027').slice(0, 32),
-    penanggungjawab: (workspace.penanggungjawab || []).slice(0, 100),
-    schedules: (workspace.schedules || []).slice(0, 150),
-    teacherAttendance: (workspace.teacherAttendance || []).slice(0, 600),
-    rosters: workspace.rosters || {},
-    studentAttendance: (workspace.studentAttendance || []).slice(0, 2000),
-    minutes: workspace.minutes,
-    meetingMeta: workspace.meetingMeta,
-    meetingAttendees: (workspace.meetingAttendees || []).slice(0, 150),
-    skData: workspace.skData,
-    updatedAt: workspace.updatedAt || Date.now(),
-  });
+  const payload = sanitizeEkstraWorkspacePayload(workspace, safeId);
   try {
     await setDoc(doc(db, EKSTRA_WORKSPACES_COLLECTION, safeId), payload);
     return { ok: true, quotaExceeded: false };
