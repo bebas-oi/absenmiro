@@ -10,21 +10,22 @@ const MI_LOGO_PATH = '/assets/aistudio/Logo_MI_Rowosari_2_b88f498f.png';
  */
 export function buildOfficialKopHtml(
   origin: string,
-  options?: { compact?: boolean }
+  options?: { compact?: boolean; landscape?: boolean }
 ): string {
   const compact = Boolean(options?.compact);
+  const landscape = Boolean(options?.landscape);
   const logoUrl = `${origin}${MI_LOGO_PATH}`;
 
-  const wrapMinHeight = compact ? '64px' : '78px';
-  const logoSize = compact ? '58px' : '74px';
-  const sidePadding = compact ? '76px' : '82px';
-  const f1 = compact ? '11px' : '13.5px';
-  const f2 = compact ? '15px' : '19px';
-  const f3 = compact ? '11px' : '13.5px';
-  const f4 = compact ? '7.8px' : '9px';
-  const f6 = compact ? '8.8px' : '10.5px';
-  const f7 = compact ? '8.8px' : '10.5px';
-  const ruleMargin = compact ? '3px 0 8px 0' : '4px 0 14px 0';
+  const wrapMinHeight = landscape ? '54px' : compact ? '64px' : '78px';
+  const logoSize = landscape ? '50px' : compact ? '58px' : '74px';
+  const sidePadding = landscape ? '68px' : compact ? '76px' : '82px';
+  const f1 = landscape ? '10.5px' : compact ? '11px' : '13.5px';
+  const f2 = landscape ? '14px' : compact ? '15px' : '19px';
+  const f3 = landscape ? '10.5px' : compact ? '11px' : '13.5px';
+  const f4 = landscape ? '7.5px' : compact ? '7.8px' : '9px';
+  const f6 = landscape ? '8.4px' : compact ? '8.8px' : '10.5px';
+  const f7 = landscape ? '8.4px' : compact ? '8.8px' : '10.5px';
+  const ruleMargin = landscape ? '2px 0 4px 0' : compact ? '3px 0 8px 0' : '4px 0 14px 0';
 
   return `
     <div style="position:relative;width:100%;min-height:${wrapMinHeight};display:flex;align-items:center;justify-content:center;padding-bottom:4px;">

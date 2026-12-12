@@ -571,6 +571,61 @@ function chunkAttendanceColumns(
   return chunks;
 }
 
+function chunkRowsForPrintWithSignatureReserve<T>(
+  items: T[],
+  options: {
+    singlePageMax: number;
+    regularPageCap: number;
+    lastPageCap: number;
+    minLastPageRows: number;
+  }
+): Array<{ startIdx: number; items: T[] }> {
+  const { singlePageMax, regularPageCap, lastPageCap, minLastPageRows } = options;
+  const total = items.length;
+  if (total === 0) return [{ startIdx: 0, items: [] }];
+  if (total <= singlePageMax) return [{ startIdx: 0, items }];
+
+  const chunks: Array<{ startIdx: number; items: T[] }> = [];
+  let offset = 0;
+
+  while (total - offset > regularPageCap + lastPageCap) {
+    chunks.push({
+      startIdx: offset,
+      items: items.slice(offset, offset + regularPageCap),
+    });
+    offset += regularPageCap;
+  }
+
+  const remaining = total - offset;
+  if (remaining <= lastPageCap) {
+    chunks.push({
+      startIdx: offset,
+      items: items.slice(offset),
+    });
+    return chunks;
+  }
+
+  const minSecond = Math.min(lastPageCap, Math.max(1, minLastPageRows));
+  const rawFirst = Math.min(regularPageCap, remaining - minSecond);
+  const firstCount =
+    remaining <= regularPageCap
+      ? Math.max(
+          1,
+          remaining - Math.min(lastPageCap, Math.max(minSecond, Math.ceil(remaining * 0.25)))
+        )
+      : rawFirst;
+
+  chunks.push({
+    startIdx: offset,
+    items: items.slice(offset, offset + firstCount),
+  });
+  chunks.push({
+    startIdx: offset + firstCount,
+    items: items.slice(offset + firstCount),
+  });
+  return chunks;
+}
+
 function buildPrintDocumentShell(
   title: string,
   bodyHtml: string,
@@ -580,7 +635,7 @@ function buildPrintDocumentShell(
 ): string {
   const pageRule =
     orientation === 'landscape'
-      ? '@page { size: A4 landscape; margin: 8.5mm 10mm; }'
+      ? '@page { size: A4 landscape; margin: 5.5mm 8mm; }'
       : '@page { size: A4 portrait; margin: 11mm 13mm; }';
 
   return `<!DOCTYPE html>
@@ -2632,6 +2687,10 @@ export const EkstrakurikulerView: React.FC = () => {
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const kopHtml = useMemo(() => buildOfficialKopHtml(origin, { compact: false }), [origin]);
   const compactKopHtml = useMemo(() => buildOfficialKopHtml(origin, { compact: true }), [origin]);
+  const landscapeKopHtml = useMemo(
+    () => buildOfficialKopHtml(origin, { compact: true, landscape: true }),
+    [origin]
+  );
 
   const buildDocumentSpec = (
     tab: EkstraSubTab,
@@ -2816,22 +2875,25 @@ export const EkstrakurikulerView: React.FC = () => {
         };
 
         const landscapeExtraCss = `
-          .doc-title { font-size: 13.5px; margin: 4px 0 2px 0; }
-          .doc-subtitle { font-size: 11.2px; margin: 0 0 7px 0; }
-          table.meta-table { margin-bottom: 6px; font-size: 10.8px; }
+          body { font-size: 10.5px; line-height: 1.22; }
+          .doc-title { font-size: 12.5px; line-height: 1.2; margin: 2px 0 1px 0; }
+          .doc-subtitle { font-size: 10.5px; line-height: 1.2; margin: 0 0 4px 0; }
+          table.meta-table { margin-bottom: 4px; font-size: 10px; line-height: 1.2; }
+          table.meta-table td { padding: 1px 4px; }
           table.ekstra-monthly-landscape-table {
             width: 100%;
             border-collapse: collapse;
             table-layout: fixed;
-            font-size: 10px;
-            margin-top: 4px;
+            font-size: 9.8px;
+            line-height: 1.15;
+            margin-top: 2px;
           }
           table.ekstra-monthly-landscape-table thead { display: table-header-group; }
           table.ekstra-monthly-landscape-table tr { page-break-inside: avoid; break-inside: avoid; }
           table.ekstra-monthly-landscape-table th,
           table.ekstra-monthly-landscape-table td {
             border: 1px solid #000000;
-            padding: 4px 4px;
+            padding: 2.5px 4px;
             vertical-align: middle;
             word-wrap: break-word;
             overflow-wrap: break-word;
@@ -2842,11 +2904,28 @@ export const EkstrakurikulerView: React.FC = () => {
             text-align: center;
           }
           table.ekstra-monthly-landscape-table.is-dense {
-            font-size: 8.8px;
+            font-size: 8.6px;
+            line-height: 1.12;
           }
           table.ekstra-monthly-landscape-table.is-dense th,
           table.ekstra-monthly-landscape-table.is-dense td {
-            padding: 3px 2px;
+            padding: 2px 1.5px;
+          }
+          table.ekstra-monthly-landscape-table.is-compact-rows {
+            font-size: 9px;
+            line-height: 1.12;
+          }
+          table.ekstra-monthly-landscape-table.is-compact-rows th,
+          table.ekstra-monthly-landscape-table.is-compact-rows td {
+            padding: 1.5px 3.5px;
+          }
+          table.ekstra-monthly-landscape-table.is-dense.is-compact-rows {
+            font-size: 8.3px;
+            line-height: 1.1;
+          }
+          table.ekstra-monthly-landscape-table.is-dense.is-compact-rows th,
+          table.ekstra-monthly-landscape-table.is-dense.is-compact-rows td {
+            padding: 1.2px 1.5px;
           }
         `;
 
@@ -2861,7 +2940,7 @@ export const EkstrakurikulerView: React.FC = () => {
             pages: [
               {
                 id: 'absen-guru-landscape-invalid',
-                kopHtml: compactKopHtml,
+                kopHtml: landscapeKopHtml,
                 bodyHtml: `
                   <div class="doc-title">DAFTAR HADIR GURU / PEMBINA EKSTRAKURIKULER</div>
                   <div class="doc-subtitle">MI ISLAMIYAH ROWOSARI · TAHUN PELAJARAN ${escHtml(
@@ -2996,7 +3075,6 @@ export const EkstrakurikulerView: React.FC = () => {
           ? 'Semua Kegiatan Terjadwal'
           : teacherAttEkskul;
         const pages: EkstraPreviewPage[] = [];
-        const MAX_TEACHER_ROWS_PER_PAGE = 16;
 
         teacherClassGroups.forEach((group, groupIdx) => {
           const groupWeekdaysSet = new Set<number>();
@@ -3021,19 +3099,14 @@ export const EkstrakurikulerView: React.FC = () => {
             groupPeriodRes.isCrossMonth
           );
 
-          const rowChunks: Array<{ startIdx: number; rows: TeacherLandscapeRow[] }> = [];
-          if (group.rows.length === 0) {
-            rowChunks.push({ startIdx: 0, rows: [] });
-          } else {
-            for (let i = 0; i < group.rows.length; i += MAX_TEACHER_ROWS_PER_PAGE) {
-              rowChunks.push({
-                startIdx: i,
-                rows: group.rows.slice(i, i + MAX_TEACHER_ROWS_PER_PAGE),
-              });
-            }
-          }
-
           const hasAnyMultiSchedule = group.rows.length > 1;
+          const rowChunks = chunkRowsForPrintWithSignatureReserve(group.rows, {
+            singlePageMax: hasAnyMultiSchedule ? 11 : 12,
+            regularPageCap: hasAnyMultiSchedule ? 13 : 14,
+            lastPageCap: hasAnyMultiSchedule ? 9 : 10,
+            minLastPageRows: 2,
+          }).map((chunk) => ({ startIdx: chunk.startIdx, rows: chunk.items }));
+
           const singleGroupRow = group.rows.length === 1 ? group.rows[0] : null;
           const groupRightSignerName = !isAllActivities
             ? teacherActivityMeta?.coordinatorName ||
@@ -3082,16 +3155,20 @@ export const EkstrakurikulerView: React.FC = () => {
               const pageInGroupIdx = dateChunkIdx * rowChunks.length + rowChunkIdx;
               const isLastPageOfClass = pageInGroupIdx === totalPagesInGroup - 1;
               const isDenseColumns = !groupPeriodRes.usesScheduledDays || cols.length > 10;
+              const isCompactTeacherRows =
+                rowChunk.rows.length >= 9 ||
+                (isLastPageOfClass && rowChunk.rows.length >= 8);
+              const teacherRowHeightPx = isCompactTeacherRows ? 24 : 28;
 
               const headerDateCells =
                 cols.length > 0
                   ? cols
                       .map((col) =>
                         col.dayLabel
-                          ? `<th style="text-align:center;line-height:1.15;padding:3px 2px;"><div>${escHtml(
+                          ? `<th style="text-align:center;line-height:1.12;padding:2px 2px;white-space:nowrap;"><div>${escHtml(
                               col.dayLabel
                             )}</div><div>${escHtml(col.dateHeaderText)}</div></th>`
-                          : `<th style="text-align:center;padding:3px 1px;white-space:nowrap;">${escHtml(
+                          : `<th style="text-align:center;padding:2px 1px;white-space:nowrap;">${escHtml(
                               col.dateHeaderText
                             )}</th>`
                       )
@@ -3122,15 +3199,15 @@ export const EkstrakurikulerView: React.FC = () => {
                             : `<td style="text-align:center;color:#64748b;">Tidak ada jadwal pertemuan pada periode ini</td>`;
 
                         return `
-                          <tr style="height:28px;">
+                          <tr style="height:${teacherRowHeightPx}px;">
                             <td style="text-align:center;">${rowNumber}</td>
                             <td style="padding-left:6px;padding-right:5px;">
                               <div style="font-weight:700;">${escHtml(row.teacherName)}</div>
-                              <div style="font-size:9px;color:#334155;">${escHtml(row.roleLabel)}</div>
+                              <div style="font-size:8.5px;color:#334155;">${escHtml(row.roleLabel)}</div>
                             </td>
                             <td style="padding-left:6px;padding-right:5px;">
                               <div style="font-weight:700;">${escHtml(row.ekskulName)}</div>
-                              <div style="font-size:9px;color:#334155;">${escHtml(row.classLabel)}${
+                              <div style="font-size:8.5px;color:#334155;">${escHtml(row.classLabel)}${
                           hasAnyMultiSchedule && row.scheduleInfo
                             ? ` · ${escHtml(row.scheduleInfo)}`
                             : ''
@@ -3143,8 +3220,8 @@ export const EkstrakurikulerView: React.FC = () => {
                       .join('');
 
               const noWidth = isDenseColumns ? '24px' : '28px';
-              const namaWidth = isDenseColumns ? '160px' : '190px';
-              const kegWidth = isDenseColumns ? '136px' : '160px';
+              const namaWidth = isDenseColumns ? '170px' : '210px';
+              const kegWidth = isDenseColumns ? '145px' : '175px';
               const ketWidth = isDenseColumns ? '68px' : '96px';
 
               const pageInfoParts: string[] = [];
@@ -3160,7 +3237,7 @@ export const EkstrakurikulerView: React.FC = () => {
               }
               const pageInfoBadge =
                 pageInfoParts.length > 0
-                  ? `<div style="text-align:right;font-size:9.5px;margin-top:4px;font-style:italic;">${escHtml(
+                  ? `<div style="text-align:right;font-size:8.5px;line-height:1.1;margin-top:2px;font-style:italic;">${escHtml(
                       pageInfoParts.join(' · ')
                     )}</div>`
                   : '';
@@ -3208,7 +3285,9 @@ export const EkstrakurikulerView: React.FC = () => {
                   </tr>
                   ${offDayLegend}
                 </table>
-                <table class="ekstra-monthly-landscape-table${isDenseColumns ? ' is-dense' : ''}">
+                <table class="ekstra-monthly-landscape-table${isDenseColumns ? ' is-dense' : ''}${
+                  isCompactTeacherRows ? ' is-compact-rows' : ''
+                }">
                   <thead>
                     <tr>
                       <th style="width:${noWidth};">No</th>
@@ -3225,9 +3304,11 @@ export const EkstrakurikulerView: React.FC = () => {
 
               pages.push({
                 id: `absen-guru-landscape-${group.classKey}-${pageInGroupIdx + 1}`,
-                kopHtml: compactKopHtml,
+                kopHtml: landscapeKopHtml,
                 bodyHtml,
-                signatureSpec: isLastPageOfClass ? groupSignatureSpec : undefined,
+                signatureSpec: isLastPageOfClass
+                  ? { ...groupSignatureSpec, tight: isCompactTeacherRows }
+                  : undefined,
                 pageLabel:
                   totalPagesInGroup > 1
                     ? `${group.classLabel} · Bag. ${pageInGroupIdx + 1}/${totalPagesInGroup}`
@@ -3392,22 +3473,25 @@ export const EkstrakurikulerView: React.FC = () => {
         };
 
         const monthlyLandscapeExtraCss = `
-          .doc-title { font-size: 13.5px; margin: 4px 0 2px 0; }
-          .doc-subtitle { font-size: 11.2px; margin: 0 0 7px 0; }
-          table.meta-table { margin-bottom: 6px; font-size: 10.8px; }
+          body { font-size: 10.5px; line-height: 1.22; }
+          .doc-title { font-size: 12.5px; line-height: 1.2; margin: 2px 0 1px 0; }
+          .doc-subtitle { font-size: 10.5px; line-height: 1.2; margin: 0 0 4px 0; }
+          table.meta-table { margin-bottom: 4px; font-size: 10px; line-height: 1.2; }
+          table.meta-table td { padding: 1px 4px; }
           table.ekstra-monthly-landscape-table {
             width: 100%;
             border-collapse: collapse;
             table-layout: fixed;
-            font-size: 10px;
-            margin-top: 4px;
+            font-size: 9.8px;
+            line-height: 1.15;
+            margin-top: 2px;
           }
           table.ekstra-monthly-landscape-table thead { display: table-header-group; }
           table.ekstra-monthly-landscape-table tr { page-break-inside: avoid; break-inside: avoid; }
           table.ekstra-monthly-landscape-table th,
           table.ekstra-monthly-landscape-table td {
             border: 1px solid #000000;
-            padding: 3.5px 4px;
+            padding: 2.5px 4px;
             vertical-align: middle;
             word-wrap: break-word;
             overflow-wrap: break-word;
@@ -3419,17 +3503,32 @@ export const EkstrakurikulerView: React.FC = () => {
           }
           table.ekstra-monthly-landscape-table.is-dense {
             font-size: 8.6px;
+            line-height: 1.12;
           }
           table.ekstra-monthly-landscape-table.is-dense th,
           table.ekstra-monthly-landscape-table.is-dense td {
-            padding: 2.5px 1.5px;
+            padding: 2px 1.5px;
           }
           table.ekstra-monthly-landscape-table.is-compact-rows {
-            font-size: 9.2px;
+            font-size: 9px;
+            line-height: 1.12;
           }
           table.ekstra-monthly-landscape-table.is-compact-rows th,
           table.ekstra-monthly-landscape-table.is-compact-rows td {
-            padding: 1.5px 4px;
+            padding: 1.5px 3.5px;
+          }
+          table.ekstra-monthly-landscape-table.is-dense.is-compact-rows {
+            font-size: 8.3px;
+            line-height: 1.1;
+          }
+          table.ekstra-monthly-landscape-table.is-dense.is-compact-rows th,
+          table.ekstra-monthly-landscape-table.is-dense.is-compact-rows td {
+            padding: 1.2px 1.5px;
+          }
+          table.ekstra-monthly-landscape-table.is-compact-rows td.col-name-singleline {
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
           }
         `;
 
@@ -3444,7 +3543,7 @@ export const EkstrakurikulerView: React.FC = () => {
             pages: [
               {
                 id: 'absen-siswa-landscape-invalid',
-                kopHtml: compactKopHtml,
+                kopHtml: landscapeKopHtml,
                 bodyHtml: `
                   <div class="doc-title">DAFTAR HADIR PESERTA DIDIK KEGIATAN EKSTRAKURIKULER</div>
                   <div class="doc-subtitle">MI ISLAMIYAH ROWOSARI · TAHUN PELAJARAN ${escHtml(
@@ -3534,21 +3633,15 @@ export const EkstrakurikulerView: React.FC = () => {
 
         const studentClassGroups = buildStudentClassGroups();
         const totalClassGroups = studentClassGroups.length;
-        const MAX_STUDENTS_PER_LANDSCAPE_PAGE = 23;
         const pages: EkstraPreviewPage[] = [];
 
         studentClassGroups.forEach((group, groupIdx) => {
-          const rowChunks: Array<{ startIdx: number; students: Student[] }> = [];
-          if (group.students.length === 0) {
-            rowChunks.push({ startIdx: 0, students: [] });
-          } else {
-            for (let i = 0; i < group.students.length; i += MAX_STUDENTS_PER_LANDSCAPE_PAGE) {
-              rowChunks.push({
-                startIdx: i,
-                students: group.students.slice(i, i + MAX_STUDENTS_PER_LANDSCAPE_PAGE),
-              });
-            }
-          }
+          const rowChunks = chunkRowsForPrintWithSignatureReserve(group.students, {
+            singlePageMax: 24,
+            regularPageCap: 26,
+            lastPageCap: 22,
+            minLastPageRows: 4,
+          }).map((chunk) => ({ startIdx: chunk.startIdx, students: chunk.items }));
 
           const totalPagesInClass = columnChunks.length * rowChunks.length;
 
@@ -3557,17 +3650,20 @@ export const EkstrakurikulerView: React.FC = () => {
               const classPageIdx = dateChunkIdx * rowChunks.length + rowChunkIdx;
               const isLastPageOfClass = classPageIdx === totalPagesInClass - 1;
               const isDenseColumns = !periodRes.usesScheduledDays || cols.length > 12;
-              const isCompactRows = rowChunk.students.length >= 20;
+              const isCompactRows =
+                rowChunk.students.length >= 19 ||
+                (isLastPageOfClass && rowChunk.students.length >= 18);
+              const useTightSignature = isLastPageOfClass && rowChunk.students.length >= 18;
 
               const headerDateCells =
                 cols.length > 0
                   ? cols
                       .map((col) =>
                         col.dayLabel
-                          ? `<th style="text-align:center;line-height:1.15;padding:3px 2px;"><div>${escHtml(
+                          ? `<th style="text-align:center;line-height:1.12;padding:2px 2px;white-space:nowrap;"><div>${escHtml(
                               col.dayLabel
                             )}</div><div>${escHtml(col.dateHeaderText)}</div></th>`
-                          : `<th style="text-align:center;padding:3px 1px;white-space:nowrap;">${escHtml(
+                          : `<th style="text-align:center;padding:2px 1px;white-space:nowrap;">${escHtml(
                               col.dateHeaderText
                             )}</th>`
                       )
@@ -3581,12 +3677,14 @@ export const EkstrakurikulerView: React.FC = () => {
 
               const rowHeightPx =
                 rowChunk.students.length === 0
-                  ? 20
-                  : isCompactRows
+                  ? 18
+                  : rowChunk.students.length >= 20
                   ? 16
-                  : rowChunk.students.length >= 16
+                  : rowChunk.students.length >= 18
+                  ? 17
+                  : rowChunk.students.length >= 15
                   ? 19
-                  : 22;
+                  : 21;
 
               const monthlyRowsHtml =
                 cols.length === 0
@@ -3599,14 +3697,18 @@ export const EkstrakurikulerView: React.FC = () => {
                         (st, i) => `
                   <tr style="height:${rowHeightPx}px;">
                     <td style="text-align:center;">${rowChunk.startIdx + i + 1}</td>
-                    <td style="font-weight:700;padding-left:6px;padding-right:5px;">${escHtml(st.name)}</td>
+                    <td class="${
+                      isCompactRows ? 'col-name-singleline' : ''
+                    }" style="font-weight:700;padding-left:6px;padding-right:5px;">${escHtml(
+                          st.name
+                        )}</td>
                     <td style="text-align:center;">${escHtml(st.className)}</td>
                     ${emptyDateCells}
                     <td></td>
                   </tr>`
                       )
                       .join('')
-                  : Array.from({ length: 30 }, (_, i) => `
+                  : Array.from({ length: 18 }, (_, i) => `
                   <tr style="height:${rowHeightPx}px;">
                     <td style="text-align:center;">${i + 1}</td>
                     <td></td>
@@ -3615,10 +3717,14 @@ export const EkstrakurikulerView: React.FC = () => {
                     <td></td>
                   </tr>`).join('');
 
-              const noWidth = isDenseColumns ? '24px' : '28px';
-              const namaWidth = isDenseColumns ? '170px' : '220px';
-              const kelasWidth = isDenseColumns ? '46px' : '64px';
-              const ketWidth = isDenseColumns ? '70px' : '130px';
+              const noWidth = isDenseColumns ? '22px' : '26px';
+              const namaWidth = isDenseColumns
+                ? cols.length > 20
+                  ? '178px'
+                  : '205px'
+                : '268px';
+              const kelasWidth = isDenseColumns ? '40px' : '54px';
+              const ketWidth = isDenseColumns ? '56px' : '112px';
 
               const pageInfoParts: string[] = [];
               if (totalClassGroups > 1) {
@@ -3635,17 +3741,17 @@ export const EkstrakurikulerView: React.FC = () => {
               }
               const pageInfoBadge =
                 pageInfoParts.length > 0
-                  ? `<div style="text-align:right;font-size:9px;margin-top:3px;font-style:italic;">${escHtml(
+                  ? `<div style="text-align:right;font-size:8.5px;line-height:1.1;margin-top:2px;font-style:italic;">${escHtml(
                       pageInfoParts.join(' · ')
                     )}</div>`
                   : '';
 
               const bodyHtml = `
-                <div class="doc-title" style="font-size:13.5px;margin:4px 0 2px 0;">DAFTAR HADIR PESERTA DIDIK KEGIATAN EKSTRAKURIKULER</div>
-                <div class="doc-subtitle" style="font-size:11.2px;margin:0 0 7px 0;">MI ISLAMIYAH ROWOSARI · TAHUN PELAJARAN ${escHtml(
+                <div class="doc-title">DAFTAR HADIR PESERTA DIDIK KEGIATAN EKSTRAKURIKULER</div>
+                <div class="doc-subtitle">MI ISLAMIYAH ROWOSARI · TAHUN PELAJARAN ${escHtml(
                   workspace.academicYear
                 )}</div>
-                <table class="meta-table" style="margin-bottom:6px;font-size:10.8px;">
+                <table class="meta-table">
                   <tr>
                     <td style="width:118px;font-weight:700;">Kegiatan Ekstra</td>
                     <td style="width:10px;">:</td>
@@ -3669,7 +3775,7 @@ export const EkstrakurikulerView: React.FC = () => {
                   </tr>
                 </table>
                 <table class="ekstra-monthly-landscape-table${isDenseColumns ? ' is-dense' : ''}${
-                  isCompactRows && !isDenseColumns ? ' is-compact-rows' : ''
+                  isCompactRows ? ' is-compact-rows' : ''
                 }">
                   <thead>
                     <tr>
@@ -3687,9 +3793,11 @@ export const EkstrakurikulerView: React.FC = () => {
 
               pages.push({
                 id: `absen-siswa-bulanan-landscape-${group.classKey}-${classPageIdx + 1}`,
-                kopHtml: compactKopHtml,
+                kopHtml: landscapeKopHtml,
                 bodyHtml,
-                signatureSpec: isLastPageOfClass ? signatureSpec : undefined,
+                signatureSpec: isLastPageOfClass
+                  ? { ...signatureSpec, tight: useTightSignature }
+                  : undefined,
                 pageLabel:
                   totalPagesInClass > 1
                     ? `${group.classLabel} (${group.students.length} Siswa) · Bag. ${classPageIdx + 1}/${totalPagesInClass}`

@@ -66,6 +66,7 @@ export interface EkstraSignatureSpec {
   rightTopNote?: string;
   headmasterOnLeft?: boolean;
   compact?: boolean;
+  tight?: boolean;
 }
 
 function escHtml(value: string | undefined | null): string {
@@ -178,17 +179,36 @@ export function saveEkstraPrintAssetPrefs(prefs: EkstraPrintAssetPrefs): void {
   }
 }
 
-function getSignBoxMetrics(compact: boolean) {
+function getSignBoxMetrics(compact: boolean, tight = false) {
+  if (tight) {
+    return {
+      boxW: 230,
+      boxH: 46,
+      baseSignW: 122,
+      baseSignH: 40,
+      stampScaleFactor: 0.76,
+      headerMinH: 22,
+      marginTop: 4,
+      boxMarginV: 2,
+      lineHeight: 1.22,
+      fontSize: '9.8px',
+      nipFontSize: '9.2px',
+      nipMinH: 12,
+    };
+  }
   return {
     boxW: 240,
-    boxH: compact ? 58 : 72,
-    baseSignW: compact ? 138 : 148,
-    baseSignH: compact ? 48 : 60,
-    stampScaleFactor: compact ? 0.86 : 1,
-    headerMinH: compact ? 30 : 36,
-    marginTop: compact ? 10 : 18,
-    fontSize: compact ? '10.8px' : '11.5px',
-    nipFontSize: compact ? '10.2px' : '11px',
+    boxH: compact ? 54 : 72,
+    baseSignW: compact ? 132 : 148,
+    baseSignH: compact ? 45 : 60,
+    stampScaleFactor: compact ? 0.82 : 1,
+    headerMinH: compact ? 26 : 36,
+    marginTop: compact ? 7 : 18,
+    boxMarginV: compact ? 2 : 4,
+    lineHeight: compact ? 1.28 : 1.35,
+    fontSize: compact ? '10.4px' : '11.5px',
+    nipFontSize: compact ? '9.8px' : '11px',
+    nipMinH: compact ? 13 : 15,
   };
 }
 
@@ -203,7 +223,8 @@ export function buildEkstraSignatureBlockHtml(options: {
 }): string {
   const { spec, prefs, assets } = options;
   const compact = Boolean(spec.compact);
-  const m = getSignBoxMetrics(compact);
+  const tight = Boolean(spec.tight);
+  const m = getSignBoxMetrics(compact, tight);
   const headmasterOnLeft = Boolean(spec.headmasterOnLeft);
 
   const formattedLeftNip = formatEkstraNip(spec.leftNip);
@@ -236,13 +257,13 @@ export function buildEkstraSignatureBlockHtml(options: {
         `<img src="${escHtml(pembinaSignUrl)}" alt="TTD Pembina" style="position:absolute;left:${prefs.pembinaSignX}px;top:${prefs.pembinaSignY}px;width:${pemW}px;height:${pemH}px;object-fit:contain;mix-blend-mode:multiply;pointer-events:none;z-index:3;" />`
       );
     }
-    return `<div style="position:relative;width:${m.boxW}px;height:${m.boxH}px;margin:${compact ? '3px' : '4px'} auto;overflow:visible;">${layers.join('')}</div>`;
+    return `<div style="position:relative;width:${m.boxW}px;height:${m.boxH}px;margin:${m.boxMarginV}px auto;overflow:visible;">${layers.join('')}</div>`;
   };
 
   const renderNameAndNip = (name: string, formattedNip: string) => `
-    <div style="position:relative;z-index:5;margin-top:3px;">
-      <div style="font-weight:700;text-decoration:underline;line-height:1.25;">${escHtml(name)}</div>
-      <div style="font-size:${m.nipFontSize};min-height:15px;line-height:1.25;margin-top:2px;">
+    <div style="position:relative;z-index:5;margin-top:${tight ? 2 : 3}px;">
+      <div style="font-weight:700;text-decoration:underline;line-height:1.2;">${escHtml(name)}</div>
+      <div style="font-size:${m.nipFontSize};min-height:${m.nipMinH}px;line-height:1.2;margin-top:${tight ? 1 : 2}px;">
         ${formattedNip !== '-' ? `NIP. ${escHtml(formattedNip)}` : '&nbsp;'}
       </div>
     </div>
@@ -251,7 +272,7 @@ export function buildEkstraSignatureBlockHtml(options: {
   if (!spec.leftTitle) {
     return `
       <div style="margin-top:${m.marginTop}px;display:flex;justify-content:flex-end;page-break-inside:avoid;break-inside:avoid;">
-        <div style="width:270px;text-align:center;font-size:${m.fontSize};line-height:1.35;margin-right:6px;">
+        <div style="width:270px;text-align:center;font-size:${m.fontSize};line-height:${m.lineHeight};margin-right:6px;">
           <div style="min-height:${m.headerMinH}px;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;position:relative;z-index:4;">
             ${spec.rightTopNote ? `<div>${escHtml(spec.rightTopNote)}</div>` : ''}
             <div>${escHtml(spec.city)}${spec.dateLabel ? `, ${escHtml(spec.dateLabel)}` : ''}</div>
@@ -268,7 +289,7 @@ export function buildEkstraSignatureBlockHtml(options: {
   return `
     <div style="margin-top:${m.marginTop}px;display:grid;grid-template-columns:1fr 1fr;gap:24px;align-items:start;width:100%;page-break-inside:avoid;break-inside:avoid;">
       <div style="display:flex;justify-content:center;">
-        <div style="width:100%;max-width:270px;text-align:center;font-size:${m.fontSize};line-height:1.35;">
+        <div style="width:100%;max-width:270px;text-align:center;font-size:${m.fontSize};line-height:${m.lineHeight};">
           <div style="min-height:${m.headerMinH}px;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;position:relative;z-index:4;">
             <div>${escHtml(spec.leftTitle)}</div>
             ${spec.leftSubtitle ? `<div style="font-weight:700;">${escHtml(spec.leftSubtitle)}</div>` : ''}
@@ -278,7 +299,7 @@ export function buildEkstraSignatureBlockHtml(options: {
         </div>
       </div>
       <div style="display:flex;justify-content:center;">
-        <div style="width:100%;max-width:270px;text-align:center;font-size:${m.fontSize};line-height:1.35;">
+        <div style="width:100%;max-width:270px;text-align:center;font-size:${m.fontSize};line-height:${m.lineHeight};">
           <div style="min-height:${m.headerMinH}px;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;position:relative;z-index:4;">
             <div>${escHtml(spec.city)}${spec.dateLabel ? `, ${escHtml(spec.dateLabel)}` : ''}</div>
             <div style="font-weight:700;">${escHtml(spec.rightTitle)}</div>
@@ -310,7 +331,8 @@ export const EkstraInteractiveSignatureBlock: React.FC<InteractiveSignatureBlock
   interactive = true,
 }) => {
   const compact = Boolean(spec.compact);
-  const m = getSignBoxMetrics(compact);
+  const tight = Boolean(spec.tight);
+  const m = getSignBoxMetrics(compact, tight);
   const headmasterOnLeft = Boolean(spec.headmasterOnLeft);
 
   const formattedLeftNip = formatEkstraNip(spec.leftNip);
@@ -429,7 +451,7 @@ export const EkstraInteractiveSignatureBlock: React.FC<InteractiveSignatureBlock
           position: 'relative',
           width: `${m.boxW}px`,
           height: `${m.boxH}px`,
-          margin: `${compact ? 3 : 4}px auto`,
+          margin: `${m.boxMarginV}px auto`,
         }}
         className={
           showGuide
@@ -590,7 +612,7 @@ export const EkstraInteractiveSignatureBlock: React.FC<InteractiveSignatureBlock
           style={{
             width: '270px',
             fontSize: m.fontSize,
-            lineHeight: 1.35,
+            lineHeight: m.lineHeight,
           }}
           className="text-center mr-1.5"
         >
@@ -607,9 +629,12 @@ export const EkstraInteractiveSignatureBlock: React.FC<InteractiveSignatureBlock
             {spec.rightSubtitle && <div className="font-bold">{spec.rightSubtitle}</div>}
           </div>
           {renderSignBox(true)}
-          <div className="relative z-20 mt-[3px] select-none">
-            <div className="font-bold underline leading-[1.25]">{spec.rightName}</div>
-            <div style={{ fontSize: m.nipFontSize }} className="min-h-[15px] leading-[1.25] mt-[2px]">
+          <div className={`relative z-20 ${tight ? 'mt-[2px]' : 'mt-[3px]'} select-none`}>
+            <div className="font-bold underline leading-[1.2]">{spec.rightName}</div>
+            <div
+              style={{ fontSize: m.nipFontSize, minHeight: `${m.nipMinH}px` }}
+              className={`leading-[1.2] ${tight ? 'mt-[1px]' : 'mt-[2px]'}`}
+            >
               {formattedRightNip !== '-' ? `NIP. ${formattedRightNip}` : '\u00A0'}
             </div>
           </div>
@@ -628,7 +653,7 @@ export const EkstraInteractiveSignatureBlock: React.FC<InteractiveSignatureBlock
     >
       <div className="flex justify-center">
         <div
-          style={{ fontSize: m.fontSize, lineHeight: 1.35 }}
+          style={{ fontSize: m.fontSize, lineHeight: m.lineHeight }}
           className="w-full max-w-[270px] text-center"
         >
           <div
@@ -639,9 +664,12 @@ export const EkstraInteractiveSignatureBlock: React.FC<InteractiveSignatureBlock
             {spec.leftSubtitle && <div className="font-bold">{spec.leftSubtitle}</div>}
           </div>
           {renderSignBox(headmasterOnLeft)}
-          <div className="relative z-20 mt-[3px] select-none">
-            <div className="font-bold underline leading-[1.25]">{spec.leftName || ''}</div>
-            <div style={{ fontSize: m.nipFontSize }} className="min-h-[15px] leading-[1.25] mt-[2px]">
+          <div className={`relative z-20 ${tight ? 'mt-[2px]' : 'mt-[3px]'} select-none`}>
+            <div className="font-bold underline leading-[1.2]">{spec.leftName || ''}</div>
+            <div
+              style={{ fontSize: m.nipFontSize, minHeight: `${m.nipMinH}px` }}
+              className={`leading-[1.2] ${tight ? 'mt-[1px]' : 'mt-[2px]'}`}
+            >
               {formattedLeftNip !== '-' ? `NIP. ${formattedLeftNip}` : '\u00A0'}
             </div>
           </div>
@@ -650,7 +678,7 @@ export const EkstraInteractiveSignatureBlock: React.FC<InteractiveSignatureBlock
 
       <div className="flex justify-center">
         <div
-          style={{ fontSize: m.fontSize, lineHeight: 1.35 }}
+          style={{ fontSize: m.fontSize, lineHeight: m.lineHeight }}
           className="w-full max-w-[270px] text-center"
         >
           <div
@@ -665,9 +693,12 @@ export const EkstraInteractiveSignatureBlock: React.FC<InteractiveSignatureBlock
             {spec.rightSubtitle && <div className="font-bold">{spec.rightSubtitle}</div>}
           </div>
           {renderSignBox(!headmasterOnLeft)}
-          <div className="relative z-20 mt-[3px] select-none">
-            <div className="font-bold underline leading-[1.25]">{spec.rightName}</div>
-            <div style={{ fontSize: m.nipFontSize }} className="min-h-[15px] leading-[1.25] mt-[2px]">
+          <div className={`relative z-20 ${tight ? 'mt-[2px]' : 'mt-[3px]'} select-none`}>
+            <div className="font-bold underline leading-[1.2]">{spec.rightName}</div>
+            <div
+              style={{ fontSize: m.nipFontSize, minHeight: `${m.nipMinH}px` }}
+              className={`leading-[1.2] ${tight ? 'mt-[1px]' : 'mt-[2px]'}`}
+            >
               {formattedRightNip !== '-' ? `NIP. ${formattedRightNip}` : '\u00A0'}
             </div>
           </div>
@@ -1322,8 +1353,8 @@ export const EkstraPrintStudioModal: React.FC<EkstraPrintStudioModalProps> = ({
                 line-height: 1.42;
               }
               .ekstra-preview-paper.is-landscape {
-                font-size: 11px;
-                line-height: 1.3;
+                font-size: 10.5px;
+                line-height: 1.22;
               }
               .ekstra-preview-paper .doc-title {
                 text-align: center;
@@ -1334,8 +1365,9 @@ export const EkstraPrintStudioModal: React.FC<EkstraPrintStudioModalProps> = ({
                 margin: 8px 0 4px 0;
               }
               .ekstra-preview-paper.is-landscape .doc-title {
-                font-size: 13.5px;
-                margin: 4px 0 2px 0;
+                font-size: 12.5px;
+                line-height: 1.2;
+                margin: 2px 0 1px 0;
               }
               .ekstra-preview-paper .doc-subtitle {
                 text-align: center;
@@ -1344,8 +1376,9 @@ export const EkstraPrintStudioModal: React.FC<EkstraPrintStudioModalProps> = ({
                 margin: 0 0 10px 0;
               }
               .ekstra-preview-paper.is-landscape .doc-subtitle {
-                font-size: 11.2px;
-                margin: 0 0 7px 0;
+                font-size: 10.5px;
+                line-height: 1.2;
+                margin: 0 0 4px 0;
               }
               .ekstra-preview-paper table.meta-table {
                 width: 100%;
@@ -1354,12 +1387,16 @@ export const EkstraPrintStudioModal: React.FC<EkstraPrintStudioModalProps> = ({
                 font-size: 11.5px;
               }
               .ekstra-preview-paper.is-landscape table.meta-table {
-                margin-bottom: 6px;
-                font-size: 10.8px;
+                margin-bottom: 4px;
+                font-size: 10px;
+                line-height: 1.2;
               }
               .ekstra-preview-paper table.meta-table td {
                 padding: 2px 4px;
                 vertical-align: top;
+              }
+              .ekstra-preview-paper.is-landscape table.meta-table td {
+                padding: 1px 4px;
               }
               .ekstra-preview-paper table.data-table {
                 width: 100%;
@@ -1382,13 +1419,14 @@ export const EkstraPrintStudioModal: React.FC<EkstraPrintStudioModalProps> = ({
                 width: 100%;
                 border-collapse: collapse;
                 table-layout: fixed;
-                font-size: 10px;
-                margin-top: 4px;
+                font-size: 9.8px;
+                line-height: 1.15;
+                margin-top: 2px;
               }
               .ekstra-preview-paper table.ekstra-monthly-landscape-table th,
               .ekstra-preview-paper table.ekstra-monthly-landscape-table td {
                 border: 1px solid #000000;
-                padding: 3.5px 4px;
+                padding: 2.5px 4px;
                 vertical-align: middle;
                 word-wrap: break-word;
                 overflow-wrap: break-word;
@@ -1400,17 +1438,32 @@ export const EkstraPrintStudioModal: React.FC<EkstraPrintStudioModalProps> = ({
               }
               .ekstra-preview-paper table.ekstra-monthly-landscape-table.is-dense {
                 font-size: 8.6px;
+                line-height: 1.12;
               }
               .ekstra-preview-paper table.ekstra-monthly-landscape-table.is-dense th,
               .ekstra-preview-paper table.ekstra-monthly-landscape-table.is-dense td {
-                padding: 3px 1.5px;
+                padding: 2px 1.5px;
               }
               .ekstra-preview-paper table.ekstra-monthly-landscape-table.is-compact-rows {
-                font-size: 9.2px;
+                font-size: 9px;
+                line-height: 1.12;
               }
               .ekstra-preview-paper table.ekstra-monthly-landscape-table.is-compact-rows th,
               .ekstra-preview-paper table.ekstra-monthly-landscape-table.is-compact-rows td {
-                padding: 1.5px 4px;
+                padding: 1.5px 3.5px;
+              }
+              .ekstra-preview-paper table.ekstra-monthly-landscape-table.is-dense.is-compact-rows {
+                font-size: 8.3px;
+                line-height: 1.1;
+              }
+              .ekstra-preview-paper table.ekstra-monthly-landscape-table.is-dense.is-compact-rows th,
+              .ekstra-preview-paper table.ekstra-monthly-landscape-table.is-dense.is-compact-rows td {
+                padding: 1.2px 1.5px;
+              }
+              .ekstra-preview-paper table.ekstra-monthly-landscape-table.is-compact-rows td.col-name-singleline {
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
               }
               .ekstra-preview-paper .sk-page {
                 font-size: 10.6px;
@@ -1430,9 +1483,9 @@ export const EkstraPrintStudioModal: React.FC<EkstraPrintStudioModalProps> = ({
               {pages.map((page, pageIdx) => (
                 <div
                   key={page.id}
-                  className={`ekstra-preview-paper mx-auto w-full bg-white border border-slate-300 shadow-md rounded-xl print:shadow-none print:border-0 print:rounded-none print:p-0 ${
+                  className={`ekstra-preview-paper mx-auto w-full bg-white border border-slate-300 shadow-md rounded-xl print:shadow-none print:border-0 print:rounded-none print:p-0 print:break-after-page last:print:break-after-auto ${
                     isLandscape
-                      ? 'is-landscape min-w-[880px] max-w-[1045px] px-7 py-5 sm:px-8 sm:py-6'
+                      ? 'is-landscape min-w-[920px] max-w-[1062px] px-5 py-4 sm:px-6 sm:py-4'
                       : 'max-w-[794px] px-7 py-6 sm:px-10 sm:py-8'
                   }`}
                 >
