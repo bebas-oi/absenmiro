@@ -2599,14 +2599,14 @@ export const TeacherAttendanceTab: React.FC = () => {
     }
 
     const roster = printTeachers.map(t => t.name);
-const rosterSet = new Set(roster);
+const rosterByKey = new Map(roster.map(n => [n.split(',')[0].trim().toLowerCase(), n]));
 let pStart = selectedDate;
 let pEnd = selectedDate;
 if (periodMode === 'mingguan') { const d = new Date(selectedDate + 'T00:00:00'); d.setDate(d.getDate() - 6); pStart = d.toISOString().slice(0, 10); }
 else if (periodMode === 'bulanan') { pStart = selectedMonth + '-01'; const d = new Date(Number(selectedMonth.slice(0, 4)), Number(selectedMonth.slice(5, 7)), 0); pEnd = selectedMonth + '-' + String(d.getDate()).padStart(2, '0'); }
 else if (periodMode === 'tahunan') { pStart = selectedYear + '-01-01'; pEnd = selectedYear + '-12-31'; }
 else if (periodMode === 'periode') { pStart = startDate; pEnd = endDate; }
-const mapped = records.filter(r => rosterSet.has(r.teacherName) && r.date >= pStart && r.date <= pEnd).map(r => ({ id: r.id, studentId: r.teacherName, nis: r.teacherNip || '', studentName: r.teacherName, className: 'GURU', date: r.date, timeIn: r.timeIn, timeOut: r.timeOut, status: r.status, method: r.method, notes: r.notes } as any));
+const mapped = records.filter(r => rosterByKey.has(r.teacherName.split(',')[0].trim().toLowerCase()) && r.date >= pStart && r.date <= pEnd).map(r => ({ id: r.id, studentId: rosterByKey.get(r.teacherName.split(',')[0].trim().toLowerCase()), nis: r.teacherNip || '', studentName: rosterByKey.get(r.teacherName.split(',')[0].trim().toLowerCase()), className: 'GURU', date: r.date, timeIn: r.timeIn, timeOut: r.timeOut, status: r.status, method: r.method, notes: r.notes } as any));
 printFormalReport(mapped, 'LAPORAN KEHADIRAN GURU', settings, { period: periodMode.toUpperCase(), classFilter: 'GURU', roster, startDate: pStart, endDate: pEnd });
 return;
 const origin = typeof window !== 'undefined' ? window.location.origin : '';
