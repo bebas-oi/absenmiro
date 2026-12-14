@@ -2,8 +2,8 @@ import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   initializeFirestore,
   getFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
+  memoryLocalCache,
+  
   Firestore,
 } from 'firebase/firestore';
 import { getAuth, Auth } from 'firebase/auth';
@@ -19,6 +19,7 @@ const firebaseConfig = {
 };
 
 // Initialize Firebase App
+try { Object.keys(localStorage).filter((k) => k.startsWith('firestore_')).forEach((k) => localStorage.removeItem(k)); } catch {}
 export const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 
 const databaseId =
@@ -32,11 +33,9 @@ try {
   firestoreInstance = initializeFirestore(
     app,
     {
-      localCache: persistentLocalCache({
-        tabManager: persistentMultipleTabManager(),
-      }),
-      experimentalForceLongPolling: true,
-    },
+      localCache: memoryLocalCache(),
+        
+      
     databaseId
   );
 } catch {

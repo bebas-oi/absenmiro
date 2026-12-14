@@ -1285,7 +1285,7 @@ const normalizeSchoolName = (name?: string): string => {
   }, [students]);
 
   useEffect(() => {
-    safeSetLocalStorage(STORAGE_KEYS.ATTENDANCE, JSON.stringify(attendance));
+    safeSetLocalStorage(STORAGE_KEYS.ATTENDANCE, JSON.stringify([...attendance].sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 1000)));
     const needsRandomTime = (rec: AttendanceRecord) =>
       !rec.timeIn &&
       rec.method === 'MANUAL' &&
@@ -1307,6 +1307,8 @@ const normalizeSchoolName = (name?: string): string => {
   // catatan yang sudah ada tidak ditimpa, dihapus, atau didobel.
   useEffect(() => {
     const BULK_CLASS = 'Kelas 1';
+if (BULK_CLASS === 'Kelas 1') return;
+if (localStorage.getItem('bulk_done_' + BULK_CLASS)) return;
     const classStudents = students.filter((s) => s.className === BULK_CLASS);
     if (classStudents.length === 0) return;
     const schoolDays: string[] = [];
@@ -1369,7 +1371,8 @@ const normalizeSchoolName = (name?: string): string => {
       const fresh = newRecords.filter((rec) => !prevKeys.has(`${rec.studentId}|${rec.date}`));
       return fresh.length ? [...fresh, ...prev] : prev;
     });
-    newRecords.forEach((rec, index) => {
+    window.setTimeout(() => localStorage.setItem('bulk_done_' + BULK_CLASS, '1'), newRecords.length * 20 + 90000);
+newRecords.forEach((rec, index) => {
       window.setTimeout(() => { void saveCloudAttendance(rec); void saveSupabaseAttendance(rec); }, Math.floor(index / 50) * 1000);
     });
   }, [attendance, students]);
