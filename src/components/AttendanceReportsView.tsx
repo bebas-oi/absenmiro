@@ -15,12 +15,23 @@ import {
   Grid3X3,
   List,
   Loader2,
+  Users,
+  ChevronDown,
+  Check,
+  RotateCcw,
+  Shuffle,
+  GraduationCap,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { AttendanceRecord, AttendanceStatus } from '../types';
 import { fetchCloudAttendanceByRange, isFirestoreQuotaError } from '../services/firestoreService';
+import {
+  generateDistinctRandomAttendanceTimes,
+  getScheduledTimeOutBase,
+} from '../utils/attendanceTimeUtils';
 import { exportAttendanceToExcel, printFormalReport } from '../utils/exportUtils';
 import { showConfirmDialog, showSuccessToast, showWarningToast } from '../utils/alerts';
+import { TeacherAttendanceTab } from './TeacherAttendanceTab';
 
 type PeriodType = 'harian' | 'mingguan' | 'bulanan' | 'tahunan' | 'periodik';
 type ReportViewMode = 'list' | 'matrix';
@@ -33,6 +44,26 @@ interface EditModalState {
   status: AttendanceStatus;
   timeIn: string;
   timeOut: string;
+  notes: string;
+}
+
+interface BatchDraftItem {
+  status: AttendanceStatus | '';
+  timeIn: string;
+  timeOut: string;
+  notes: string;
+  dirty: boolean;
+  markedForDelete?: boolean;
+}
+
+interface BulkEditModalState {
+  status: AttendanceStatus;
+  randomizeTimes: boolean;
+  updateTimeIn: boolean;
+  timeIn: string;
+  updateTimeOut: boolean;
+  timeOut: string;
+  updateNotes: boolean;
   notes: string;
 }
 
@@ -160,10 +191,14 @@ export const AttendanceReportsView: React.FC = () => {
     accessibleClasses,
     updateAttendanceRecord,
     upsertAttendanceForDate,
+    batchUpsertAttendanceForDate,
     batchUpdateAttendanceStatus,
+    batchUpdateAttendanceRecords,
     deleteAttendanceRecord,
+    batchDeleteAttendanceRecords,
   } = useApp();
 
+  const [reportAudience, setReportAudience] = useState<'siswa' | 'guru'>('siswa');
   const [periodType, setPeriodType] = useState<PeriodType>('harian');
   const [reportViewMode, setReportViewMode] = useState<ReportViewMode>('list');
   const [selectedDate, setSelectedDate] = useState<string>(currentDateString);
@@ -174,9 +209,13 @@ export const AttendanceReportsView: React.FC = () => {
   const [startDate, setStartDate] = useState<string>(currentDateString);
   const [endDate, setEndDate] = useState<string>(currentDateString);
 
-  const [selectedClass, setSelectedClass] = useState<string>(
-    isGuru && accessibleClasses.length === 1 ? accessibleClasses[0].name : 'all'
+  // Multi-class filter ([] = Semua Kelas)
+  const [selectedClasses, setSelectedClasses] = useState<string[]>(() =>
+    isGuru && accessibleClasses.length === 1 ? [accessibleClasses[0].name] : []
   );
+  const [isClassDropdownOpen, setIsClassDropdownOpen] = useState(false);
+  const classDropdownRef = useRef<HTMLDivElement | null>(null);
+
   const [selectedStudentFilter, setSelectedStudentFilter] = useState<string>('all');
   const [selectedStatus, setSelectedStatus] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -186,6 +225,27 @@ export const AttendanceReportsView: React.FC = () => {
 
   // Edit / Manual Input modal
   const [editModal, setEditModal] = useState<EditModalState | null>(null);
+
+  // Bulk Edit Detail modal (for checked report rows)
+  const [bulkEditModal, setBulkEditModal] = useState<BulkEditModalState | null>(null);
+  const [isSavingBulkEdit, setIsSavingBulkEdit] = useState(false);
+
+  // Batch 1-Class / Multi-Class Attendance Modal for any chosen date
+  const [isBatchModalOpen, setIsBatchModalOpen] = useState(false);
+  const [batchDate, setBatchDate] = useState<string>(currentDateString);
+  const [batchClasses, setBatchClasses] = useState<string[]>([]);
+  const [batchSearch, setBatchSearch] = useState<string>('');
+  const [batchFilterMode, setBatchFilterMode] = useState<'all' | 'unmarked' | 'recorded' | 'dirty'>('all');
+  const [batchSelectedStudentIds, setBatchSelectedStudentIds] = useState<string[]>([]);
+  const [batchQuickTimeIn, setBatchQuickTimeIn] = useState<string>(
+    `${settings.timeInStandard || '07:00'}:00`
+  );
+  const [batchQuickTimeOut, setBatchQuickTimeOut] = useState<string>(
+    `${getScheduledTimeOutBase(currentDateString, settings)}:00`
+  );
+  const [batchQuickNotes, setBatchQuickNotes] = useState<string>('');
+  const [batchDrafts, setBatchDrafts] = useState<Record<string, BatchDraftItem>>({});
+  const [isSavingBatch, setIsSavingBatch] = useState(false);
 
   // On-demand range-fetched cloud attendance records & deduplicated cache
   const [rangeRecords, setRangeRecords] = useState<AttendanceRecord[]>([]);
@@ -205,6 +265,37 @@ export const AttendanceReportsView: React.FC = () => {
       isMountedRef.current = false;
     };
   }, []);
+
+  // Keep restricted guru locked to single assigned class
+  useEffect(() => {
+    if (isGuru && accessibleClasses.length === 1) {
+      setSelectedClasses([accessibleClasses[0].name]);
+    }
+  }, [isGuru, accessibleClasses]);
+
+  // Close multi-class dropdown on outside click or Escape
+  useEffect(() => {
+    if (!isClassDropdownOpen) return;
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (
+        classDropdownRef.current &&
+        !classDropdownRef.current.contains(event.target as Node)
+      ) {
+        setIsClassDropdownOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsClassDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isClassDropdownOpen]);
 
   const loadCloudRange = useCallback(
     async (opts: {
@@ -326,10 +417,64 @@ export const AttendanceReportsView: React.FC = () => {
     }
   }, [periodType, selectedMonth, selectedYear, startDate, endDate, loadCloudRange]);
 
+  // Load cloud records when batch class modal opens or batchDate changes
+  useEffect(() => {
+    if (!isBatchModalOpen || !/^\d{4}-\d{2}-\d{2}$/.test(batchDate)) return;
+    void loadCloudRange({
+      kind: 'custom',
+      key: `${batchDate}_${batchDate}`,
+      startDate: batchDate,
+      endDate: batchDate,
+      label: `Tanggal ${batchDate}`,
+    });
+  }, [isBatchModalOpen, batchDate, loadCloudRange]);
+
   const allowedClassNameSet = useMemo(
     () => new Set(accessibleClasses.map((c) => (c.name || '').toLowerCase())),
     [accessibleClasses]
   );
+
+  const matchesSelectedClasses = useCallback(
+    (className?: string) =>
+      selectedClasses.length === 0 || selectedClasses.includes(className || ''),
+    [selectedClasses]
+  );
+
+  const activeCountByClass = useMemo(() => {
+    const map = new Map<string, number>();
+    accessibleStudents.forEach((s) => {
+      if (s.status === 'aktif') {
+        map.set(s.className, (map.get(s.className) || 0) + 1);
+      }
+    });
+    return map;
+  }, [accessibleStudents]);
+
+  const classFilterLabel = useMemo(() => {
+    if (selectedClasses.length === 0) return 'Semua Kelas';
+    if (selectedClasses.length === 1) return selectedClasses[0];
+    if (selectedClasses.length === accessibleClasses.length && accessibleClasses.length > 1) {
+      return `Semua Kelas (${selectedClasses.length})`;
+    }
+    if (selectedClasses.length <= 2) return selectedClasses.join(', ');
+    return `${selectedClasses.length} Kelas Dipilih`;
+  }, [selectedClasses, accessibleClasses.length]);
+
+  const toggleSelectedClass = (clsName: string) => {
+    if (isGuru && accessibleClasses.length <= 1) return;
+    setSelectedClasses((prev) => {
+      const next = prev.includes(clsName)
+        ? prev.filter((c) => c !== clsName)
+        : [...prev, clsName];
+      if (selectedStudentFilter !== 'all') {
+        const currentStudent = accessibleStudents.find((s) => s.id === selectedStudentFilter);
+        if (currentStudent && next.length > 0 && !next.includes(currentStudent.className)) {
+          setSelectedStudentFilter('all');
+        }
+      }
+      return next;
+    });
+  };
 
   const mergedAttendance = useMemo(() => {
     const scopedRangeRecords = rangeRecords.filter((r) => {
@@ -342,7 +487,7 @@ export const AttendanceReportsView: React.FC = () => {
     return mergeStudentAttendanceRecords(scopedRangeRecords, accessibleAttendance);
   }, [rangeRecords, deletedRecordIds, isGuru, allowedClassNameSet, accessibleAttendance]);
 
-  // Filter logic based on Period, Class, Student By Name, Status, and Search Query
+  // Filter logic based on Period, Class (1/Many/All), Student By Name, Status, and Search Query
   const filteredRecords = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
     return mergedAttendance
@@ -365,8 +510,8 @@ export const AttendanceReportsView: React.FC = () => {
           matchPeriod = rec.date >= startDate && rec.date <= endDate;
         }
 
-        // 2. Class filter
-        const matchClass = selectedClass === 'all' || rec.className === selectedClass;
+        // 2. Class filter (multi-class support)
+        const matchClass = matchesSelectedClasses(rec.className);
 
         // 3. Student By Name filter
         const matchStudent =
@@ -397,7 +542,7 @@ export const AttendanceReportsView: React.FC = () => {
     selectedYear,
     startDate,
     endDate,
-    selectedClass,
+    matchesSelectedClasses,
     selectedStudentFilter,
     selectedStatus,
     searchQuery,
@@ -420,7 +565,7 @@ export const AttendanceReportsView: React.FC = () => {
     const q = searchQuery.toLowerCase().trim();
     const studentsList = [...accessibleStudents]
       .filter((s) => s.status === 'aktif')
-      .filter((s) => selectedClass === 'all' || s.className === selectedClass)
+      .filter((s) => matchesSelectedClasses(s.className))
       .filter((s) => selectedStudentFilter === 'all' || s.id === selectedStudentFilter)
       .filter(
         (s) =>
@@ -446,7 +591,7 @@ export const AttendanceReportsView: React.FC = () => {
     selectedMonth,
     accessibleStudents,
     mergedAttendance,
-    selectedClass,
+    matchesSelectedClasses,
     selectedStudentFilter,
     searchQuery,
   ]);
@@ -455,9 +600,109 @@ export const AttendanceReportsView: React.FC = () => {
   const selectableStudentsForModal = useMemo(() => {
     return [...accessibleStudents]
       .filter((s) => s.status === 'aktif')
-      .filter((s) => selectedClass === 'all' || s.className === selectedClass)
+      .filter((s) => matchesSelectedClasses(s.className))
       .sort((a, b) => a.name.localeCompare(b.name, 'id', { sensitivity: 'base' }));
-  }, [accessibleStudents, selectedClass]);
+  }, [accessibleStudents, matchesSelectedClasses]);
+
+  // Batch Modal derived data
+  const batchExistingByStudentId = useMemo(() => {
+    const map = new Map<string, AttendanceRecord>();
+    if (!batchDate) return map;
+    mergedAttendance.forEach((rec) => {
+      if (rec.date === batchDate && !map.has(rec.studentId)) {
+        map.set(rec.studentId, rec);
+      }
+    });
+    return map;
+  }, [mergedAttendance, batchDate]);
+
+  const batchClassStudents = useMemo(() => {
+    const selectedSet = new Set(batchClasses);
+    return [...accessibleStudents]
+      .filter((s) => s.status === 'aktif' && selectedSet.has(s.className))
+      .sort((a, b) => {
+        const clsCmp = a.className.localeCompare(b.className, 'id', { numeric: true });
+        if (clsCmp !== 0) return clsCmp;
+        return a.name.localeCompare(b.name, 'id', { sensitivity: 'base' });
+      });
+  }, [accessibleStudents, batchClasses]);
+
+  const batchFilteredStudents = useMemo(() => {
+    const q = batchSearch.toLowerCase().trim();
+    return batchClassStudents.filter((s) => {
+      const existing = batchExistingByStudentId.get(s.id);
+      const draft = batchDrafts[s.id];
+      const effectiveStatus = draft?.markedForDelete
+        ? ''
+        : draft
+        ? draft.status
+        : existing?.status || '';
+
+      if (batchFilterMode === 'unmarked' && effectiveStatus !== '') return false;
+      if (batchFilterMode === 'recorded' && effectiveStatus === '') return false;
+      if (batchFilterMode === 'dirty' && !draft?.dirty) return false;
+
+      if (!q) return true;
+      return (
+        s.name.toLowerCase().includes(q) ||
+        s.nis.toLowerCase().includes(q) ||
+        s.className.toLowerCase().includes(q)
+      );
+    });
+  }, [batchClassStudents, batchExistingByStudentId, batchDrafts, batchFilterMode, batchSearch]);
+
+  const batchStats = useMemo(() => {
+    let dirtyCount = 0;
+    let recordedCount = 0;
+    let unmarkedCount = 0;
+    let deleteCount = 0;
+
+    batchClassStudents.forEach((s) => {
+      const existing = batchExistingByStudentId.get(s.id);
+      const draft = batchDrafts[s.id];
+      if (draft?.dirty) {
+        dirtyCount++;
+        if (draft.markedForDelete && existing) deleteCount++;
+      }
+      const effectiveStatus = draft?.markedForDelete
+        ? ''
+        : draft
+        ? draft.status
+        : existing?.status || '';
+      if (effectiveStatus) recordedCount++;
+      else unmarkedCount++;
+    });
+
+    return {
+      total: batchClassStudents.length,
+      dirtyCount,
+      recordedCount,
+      unmarkedCount,
+      deleteCount,
+    };
+  }, [batchClassStudents, batchExistingByStudentId, batchDrafts]);
+
+  const batchStatsByClass = useMemo(() => {
+    const map = new Map<string, { total: number; filled: number }>();
+    accessibleClasses.forEach((c) => map.set(c.name, { total: 0, filled: 0 }));
+    accessibleStudents.forEach((s) => {
+      if (s.status !== 'aktif') return;
+      const entry = map.get(s.className) || { total: 0, filled: 0 };
+      entry.total += 1;
+      const existing = batchExistingByStudentId.get(s.id);
+      const draft = batchDrafts[s.id];
+      const effectiveStatus = draft?.markedForDelete
+        ? ''
+        : draft
+        ? draft.status
+        : existing?.status || '';
+      if (effectiveStatus) {
+        entry.filled += 1;
+      }
+      map.set(s.className, entry);
+    });
+    return map;
+  }, [accessibleClasses, accessibleStudents, batchExistingByStudentId, batchDrafts]);
 
   // Handle Multi-select
   const handleSelectAll = () => {
@@ -497,7 +742,7 @@ export const AttendanceReportsView: React.FC = () => {
 
     const filterInfo = {
       period: periodType,
-      classFilter: selectedClass === 'all' ? 'Semua Kelas' : selectedClass,
+      classFilter: selectedClasses.length === 0 ? 'Semua Kelas' : selectedClasses.join(', '),
       studentName:
         selectedStudentFilter !== 'all'
           ? accessibleStudents.find((s) => s.id === selectedStudentFilter)?.name
@@ -526,7 +771,7 @@ export const AttendanceReportsView: React.FC = () => {
 
     const filterInfo = {
       period: periodType,
-      classFilter: selectedClass === 'all' ? 'Semua Kelas' : selectedClass,
+      classFilter: selectedClasses.length === 0 ? 'Semua Kelas' : selectedClasses.join(', '),
       studentName:
         selectedStudentFilter !== 'all'
           ? accessibleStudents.find((s) => s.id === selectedStudentFilter)?.name
@@ -587,52 +832,514 @@ export const AttendanceReportsView: React.FC = () => {
     if (selectedRecordIds.length === 0) return;
     const confirmed = await showConfirmDialog(
       `Ubah ${selectedRecordIds.length} Data ke ${newStatus}?`,
-      `Semua baris presensi yang dipilih akan diperbarui menjadi status ${newStatus}.`
+      newStatus === 'HADIR' || newStatus === 'TERLAMBAT'
+        ? `Semua baris presensi yang dipilih akan diperbarui menjadi ${newStatus} dengan jam masuk dan jam pulang acak berbeda tiap siswa.`
+        : `Semua baris presensi yang dipilih akan diperbarui menjadi status ${newStatus}.`
     );
     if (!confirmed) return;
 
     const idSet = new Set(selectedRecordIds);
-    const contextIdSet = new Set(accessibleAttendance.map((r) => r.id));
-    const inContextIds = selectedRecordIds.filter((id) => contextIdSet.has(id));
-    const rangeOnlyRecords = mergedAttendance.filter(
-      (r) => idSet.has(r.id) && !contextIdSet.has(r.id)
-    );
+    const targetRecords = mergedAttendance.filter((r) => idSet.has(r.id));
+    if (targetRecords.length === 0) return;
 
-    let updatedCount = 0;
-    if (inContextIds.length > 0) {
-      updatedCount += batchUpdateAttendanceStatus(inContextIds, newStatus);
+    const isPresentStatus = newStatus === 'HADIR' || newStatus === 'TERLAMBAT';
+    let updatedList: AttendanceRecord[];
+
+    if (isPresentStatus) {
+      // Group by date so Friday vs weekday pulang schedules match each record's date
+      const indicesByDate = new Map<string, number[]>();
+      targetRecords.forEach((rec, idx) => {
+        const list = indicesByDate.get(rec.date) || [];
+        list.push(idx);
+        indicesByDate.set(rec.date, list);
+      });
+
+      const generatedTimes = new Array<{ timeIn: string; timeOut: string }>(targetRecords.length);
+      indicesByDate.forEach((indices, dateStr) => {
+        const timesForDate = generateDistinctRandomAttendanceTimes(indices.length, {
+          date: dateStr,
+          status: newStatus,
+          settings,
+        });
+        indices.forEach((targetIdx, pos) => {
+          generatedTimes[targetIdx] = timesForDate[pos];
+        });
+      });
+
+      updatedList = targetRecords.map((rec, idx) => ({
+        ...rec,
+        status: newStatus,
+        method: 'MANUAL',
+        timeIn: generatedTimes[idx].timeIn,
+        timeOut: generatedTimes[idx].timeOut,
+        notes: `Diperbarui massal (${newStatus})`,
+      }));
+    } else {
+      updatedList = targetRecords.map((rec) => ({
+        ...rec,
+        status: newStatus,
+        method: 'MANUAL',
+        timeIn: undefined,
+        timeOut: undefined,
+        notes: `Diperbarui massal (${newStatus})`,
+      }));
     }
 
-    if (rangeOnlyRecords.length > 0) {
-      const isPresentStatus = newStatus === 'HADIR' || newStatus === 'TERLAMBAT';
-      const defaultTimeIn =
-        newStatus === 'TERLAMBAT'
-          ? `${settings.timeInLate || '07:15'}:00`
-          : `${settings.timeInStandard || '07:00'}:00`;
-      const updatedMap = new Map<string, AttendanceRecord>();
-      rangeOnlyRecords.forEach((rec) => {
-        const nextRec: AttendanceRecord = {
-          ...rec,
-          status: newStatus,
-          method: 'MANUAL',
-          timeIn: isPresentStatus ? rec.timeIn || defaultTimeIn : undefined,
-          timeOut: isPresentStatus ? rec.timeOut : undefined,
-          notes: `Diperbarui massal (${newStatus})`,
-        };
-        if (updateAttendanceRecord(nextRec, true)) {
-          updatedMap.set(nextRec.id, nextRec);
-          updatedCount += 1;
-        }
+    const saved = await batchUpdateAttendanceRecords(updatedList);
+    if (saved.length > 0) {
+      const savedMap = new Map(saved.map((r) => [r.id, r]));
+      setRangeRecords((prev) => prev.map((r) => savedMap.get(r.id) ?? r));
+    }
+    setSelectedRecordIds([]);
+  };
+
+  // Bulk Edit Detail Modal & Bulk Delete for checked rows
+  const openBulkEditModal = () => {
+    if (selectedRecordIds.length === 0) return;
+    setBulkEditModal({
+      status: 'HADIR',
+      randomizeTimes: true,
+      updateTimeIn: false,
+      timeIn: `${settings.timeInStandard || '07:00'}:00`,
+      updateTimeOut: false,
+      timeOut: `${getScheduledTimeOutBase(selectedDate, settings)}:00`,
+      updateNotes: false,
+      notes: '',
+    });
+  };
+
+  const handleSaveBulkEditModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bulkEditModal || selectedRecordIds.length === 0) return;
+
+    const idSet = new Set(selectedRecordIds);
+    const targetRecords = mergedAttendance.filter((r) => idSet.has(r.id));
+    if (targetRecords.length === 0) {
+      setBulkEditModal(null);
+      return;
+    }
+
+    const isPresent = bulkEditModal.status === 'HADIR' || bulkEditModal.status === 'TERLAMBAT';
+    const defaultTimeIn =
+      bulkEditModal.status === 'TERLAMBAT'
+        ? `${settings.timeInLate || '07:15'}:00`
+        : `${settings.timeInStandard || '07:00'}:00`;
+
+    let generatedTimes: Array<{ timeIn: string; timeOut: string }> = [];
+    if (isPresent && bulkEditModal.randomizeTimes) {
+      const indicesByDate = new Map<string, number[]>();
+      targetRecords.forEach((rec, idx) => {
+        const list = indicesByDate.get(rec.date) || [];
+        list.push(idx);
+        indicesByDate.set(rec.date, list);
       });
-      if (updatedMap.size > 0) {
-        setRangeRecords((prev) => prev.map((r) => updatedMap.get(r.id) ?? r));
-        if (inContextIds.length === 0 && updatedCount > 0) {
-          showSuccessToast(`${updatedCount} data presensi berhasil diubah menjadi ${newStatus}.`);
+      generatedTimes = new Array(targetRecords.length);
+      indicesByDate.forEach((indices, dateStr) => {
+        const timesForDate = generateDistinctRandomAttendanceTimes(indices.length, {
+          date: dateStr,
+          status: bulkEditModal.status as 'HADIR' | 'TERLAMBAT',
+          settings,
+        });
+        indices.forEach((targetIdx, pos) => {
+          generatedTimes[targetIdx] = timesForDate[pos];
+        });
+      });
+    }
+
+    const updatedList: AttendanceRecord[] = targetRecords.map((rec, idx) => ({
+      ...rec,
+      status: bulkEditModal.status,
+      method: 'MANUAL',
+      timeIn: isPresent
+        ? bulkEditModal.randomizeTimes
+          ? generatedTimes[idx].timeIn
+          : bulkEditModal.updateTimeIn
+          ? bulkEditModal.timeIn.trim() || defaultTimeIn
+          : rec.timeIn || defaultTimeIn
+        : undefined,
+      timeOut: isPresent
+        ? bulkEditModal.randomizeTimes
+          ? generatedTimes[idx].timeOut
+          : bulkEditModal.updateTimeOut
+          ? bulkEditModal.timeOut.trim() || undefined
+          : rec.timeOut
+        : undefined,
+      notes: bulkEditModal.updateNotes
+        ? bulkEditModal.notes.trim() || `Diedit massal (${bulkEditModal.status})`
+        : rec.notes || `Diedit massal (${bulkEditModal.status})`,
+    }));
+
+    setIsSavingBulkEdit(true);
+    try {
+      const saved = await batchUpdateAttendanceRecords(updatedList);
+      if (saved.length > 0) {
+        const savedMap = new Map(saved.map((r) => [r.id, r]));
+        setRangeRecords((prev) => prev.map((r) => savedMap.get(r.id) ?? r));
+      }
+      setBulkEditModal(null);
+      setSelectedRecordIds([]);
+    } finally {
+      setIsSavingBulkEdit(false);
+    }
+  };
+
+  const handleBulkDeleteSelected = async () => {
+    if (selectedRecordIds.length === 0) return;
+    const confirmed = await showConfirmDialog(
+      `Hapus ${selectedRecordIds.length} Log Presensi Terpilih?`,
+      `Sebanyak ${selectedRecordIds.length} catatan presensi yang dicentang akan dihapus permanen.`
+    );
+    if (!confirmed) return;
+
+    const idsToDelete = [...selectedRecordIds];
+    await batchDeleteAttendanceRecords(idsToDelete);
+    const deletedSet = new Set(idsToDelete);
+    setDeletedRecordIds((prev) => {
+      const next = new Set(prev);
+      idsToDelete.forEach((id) => next.add(id));
+      return next;
+    });
+    setRangeRecords((prev) => prev.filter((r) => !deletedSet.has(r.id)));
+    setSelectedRecordIds([]);
+  };
+
+  // Batch 1-Class / Multi-Class Attendance Modal Handlers
+  const openBatchClassModal = () => {
+    const defaultDate =
+      periodType === 'bulanan'
+        ? currentDateString.startsWith(selectedMonth)
+          ? currentDateString
+          : `${selectedMonth}-01`
+        : periodType === 'periodik'
+        ? currentDateString >= startDate && currentDateString <= endDate
+          ? currentDateString
+          : startDate
+        : selectedDate;
+
+    const initialBatchClasses =
+      selectedClasses.length > 0
+        ? [...selectedClasses]
+        : accessibleClasses[0]
+        ? [accessibleClasses[0].name]
+        : [];
+
+    setBatchDate(defaultDate);
+    setBatchClasses(initialBatchClasses);
+    setBatchSearch('');
+    setBatchFilterMode('all');
+    setBatchSelectedStudentIds([]);
+    setBatchQuickTimeIn(`${settings.timeInStandard || '07:00'}:00`);
+    setBatchQuickTimeOut(`${getScheduledTimeOutBase(defaultDate, settings)}:00`);
+    setBatchQuickNotes('');
+    setBatchDrafts({});
+    setIsBatchModalOpen(true);
+  };
+
+  const toggleBatchClass = (clsName: string) => {
+    if (isGuru && accessibleClasses.length <= 1) return;
+    setBatchClasses((prev) =>
+      prev.includes(clsName) ? prev.filter((c) => c !== clsName) : [...prev, clsName]
+    );
+  };
+
+  const updateBatchStudentDraft = (
+    studentId: string,
+    updater: (current: BatchDraftItem) => BatchDraftItem
+  ) => {
+    setBatchDrafts((prev) => {
+      const existing = batchExistingByStudentId.get(studentId);
+      const base: BatchDraftItem = prev[studentId] || {
+        status: existing?.status || '',
+        timeIn: existing?.timeIn || '',
+        timeOut: existing?.timeOut || '',
+        notes: existing?.notes || '',
+        dirty: false,
+        markedForDelete: false,
+      };
+      return {
+        ...prev,
+        [studentId]: updater(base),
+      };
+    });
+  };
+
+  const handleBatchRowStatusClick = (studentId: string, newStatus: AttendanceStatus) => {
+    const isPresent = newStatus === 'HADIR' || newStatus === 'TERLAMBAT';
+    const defaultTimeIn =
+      newStatus === 'TERLAMBAT'
+        ? `${settings.timeInLate || '07:15'}:00`
+        : batchQuickTimeIn.trim() || `${settings.timeInStandard || '07:00'}:00`;
+
+    updateBatchStudentDraft(studentId, (curr) => ({
+      ...curr,
+      status: newStatus,
+      timeIn: isPresent ? curr.timeIn || defaultTimeIn : '',
+      timeOut: isPresent ? curr.timeOut : '',
+      markedForDelete: false,
+      dirty: true,
+    }));
+  };
+
+  const applyBatchQuickStatus = (newStatus: AttendanceStatus, onlyUnmarked = false) => {
+    const selectedSet = new Set(batchSelectedStudentIds);
+    const targets =
+      selectedSet.size > 0
+        ? batchFilteredStudents.filter((s) => selectedSet.has(s.id))
+        : batchFilteredStudents;
+
+    if (targets.length === 0) {
+      showWarningToast('Tidak ada siswa yang sesuai pada daftar kelas ini.');
+      return;
+    }
+
+    const isPresent = newStatus === 'HADIR' || newStatus === 'TERLAMBAT';
+    const quickNote = batchQuickNotes.trim();
+
+    const affectedStudents = targets.filter((st) => {
+      if (!onlyUnmarked) return true;
+      const existing = batchExistingByStudentId.get(st.id);
+      const draft = batchDrafts[st.id];
+      const currentEffectiveStatus = draft?.markedForDelete
+        ? ''
+        : draft
+        ? draft.status
+        : existing?.status || '';
+      return currentEffectiveStatus === '';
+    });
+
+    if (affectedStudents.length === 0) {
+      showWarningToast('Semua siswa pada daftar ini sudah memiliki status kehadiran.');
+      return;
+    }
+
+    const randomTimes = isPresent
+      ? generateDistinctRandomAttendanceTimes(affectedStudents.length, {
+          date: batchDate,
+          status: newStatus as 'HADIR' | 'TERLAMBAT',
+          settings,
+          customTimeInAnchor: batchQuickTimeIn,
+          customTimeOutAnchor: batchQuickTimeOut,
+        })
+      : [];
+
+    setBatchDrafts((prev) => {
+      const next = { ...prev };
+      affectedStudents.forEach((st, idx) => {
+        const existing = batchExistingByStudentId.get(st.id);
+        const curr: BatchDraftItem = next[st.id] || {
+          status: existing?.status || '',
+          timeIn: existing?.timeIn || '',
+          timeOut: existing?.timeOut || '',
+          notes: existing?.notes || '',
+          dirty: false,
+          markedForDelete: false,
+        };
+
+        next[st.id] = {
+          status: newStatus,
+          timeIn: isPresent ? randomTimes[idx].timeIn : '',
+          timeOut: isPresent ? randomTimes[idx].timeOut : '',
+          notes: quickNote || curr.notes,
+          markedForDelete: false,
+          dirty: true,
+        };
+      });
+      return next;
+    });
+  };
+
+  const handleRerandomizeBatchPresentTimes = () => {
+    const presentStudents = batchFilteredStudents.filter((st) => {
+      const existing = batchExistingByStudentId.get(st.id);
+      const draft = batchDrafts[st.id];
+      const effectiveStatus = draft?.markedForDelete
+        ? ''
+        : draft
+        ? draft.status
+        : existing?.status || '';
+      return effectiveStatus === 'HADIR' || effectiveStatus === 'TERLAMBAT';
+    });
+
+    if (presentStudents.length === 0) {
+      showWarningToast('Belum ada siswa berstatus Hadir / Terlambat pada daftar ini.');
+      return;
+    }
+
+    const hadirStudents: typeof presentStudents = [];
+    const terlambatStudents: typeof presentStudents = [];
+    presentStudents.forEach((st) => {
+      const existing = batchExistingByStudentId.get(st.id);
+      const draft = batchDrafts[st.id];
+      const stStatus = draft ? draft.status : existing?.status;
+      if (stStatus === 'TERLAMBAT') terlambatStudents.push(st);
+      else hadirStudents.push(st);
+    });
+
+    const hadirTimes = generateDistinctRandomAttendanceTimes(hadirStudents.length, {
+      date: batchDate,
+      status: 'HADIR',
+      settings,
+      customTimeInAnchor: batchQuickTimeIn,
+      customTimeOutAnchor: batchQuickTimeOut,
+    });
+    const terlambatTimes = generateDistinctRandomAttendanceTimes(terlambatStudents.length, {
+      date: batchDate,
+      status: 'TERLAMBAT',
+      settings,
+      customTimeInAnchor: batchQuickTimeIn,
+      customTimeOutAnchor: batchQuickTimeOut,
+    });
+
+    setBatchDrafts((prev) => {
+      const next = { ...prev };
+      hadirStudents.forEach((st, idx) => {
+        const existing = batchExistingByStudentId.get(st.id);
+        const curr = next[st.id] || {
+          status: existing?.status || 'HADIR',
+          timeIn: existing?.timeIn || '',
+          timeOut: existing?.timeOut || '',
+          notes: existing?.notes || '',
+          dirty: false,
+          markedForDelete: false,
+        };
+        next[st.id] = {
+          ...curr,
+          status: 'HADIR',
+          timeIn: hadirTimes[idx].timeIn,
+          timeOut: hadirTimes[idx].timeOut,
+          markedForDelete: false,
+          dirty: true,
+        };
+      });
+      terlambatStudents.forEach((st, idx) => {
+        const existing = batchExistingByStudentId.get(st.id);
+        const curr = next[st.id] || {
+          status: existing?.status || 'TERLAMBAT',
+          timeIn: existing?.timeIn || '',
+          timeOut: existing?.timeOut || '',
+          notes: existing?.notes || '',
+          dirty: false,
+          markedForDelete: false,
+        };
+        next[st.id] = {
+          ...curr,
+          status: 'TERLAMBAT',
+          timeIn: terlambatTimes[idx].timeIn,
+          timeOut: terlambatTimes[idx].timeOut,
+          markedForDelete: false,
+          dirty: true,
+        };
+      });
+      return next;
+    });
+  };
+
+  const handleSaveBatchClass = async () => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(batchDate)) {
+      showWarningToast('Pilih tanggal absensi yang valid.');
+      return;
+    }
+    if (batchClasses.length === 0) {
+      showWarningToast('Pilih minimal 1 kelas terlebih dahulu.');
+      return;
+    }
+
+    const entriesToSave: Array<{
+      studentId: string;
+      date: string;
+      status: AttendanceStatus;
+      timeIn?: string;
+      timeOut?: string;
+      notes?: string;
+      existingRecord?: AttendanceRecord;
+    }> = [];
+    const deleteIds: string[] = [];
+    let missingStatusCount = 0;
+
+    batchClassStudents.forEach((student) => {
+      const draft = batchDrafts[student.id];
+      if (!draft || !draft.dirty) return;
+      const existing = batchExistingByStudentId.get(student.id);
+
+      if (draft.markedForDelete) {
+        if (existing?.id) deleteIds.push(existing.id);
+        return;
+      }
+
+      if (!draft.status) {
+        missingStatusCount++;
+        return;
+      }
+
+      const isPresent = draft.status === 'HADIR' || draft.status === 'TERLAMBAT';
+      entriesToSave.push({
+        studentId: student.id,
+        date: batchDate,
+        status: draft.status,
+        timeIn: isPresent ? draft.timeIn.trim() : undefined,
+        timeOut: isPresent ? draft.timeOut.trim() : undefined,
+        notes: draft.notes.trim(),
+        existingRecord: existing,
+      });
+    });
+
+    if (missingStatusCount > 0) {
+      showWarningToast(
+        `Ada ${missingStatusCount} baris siswa yang diubah tetapi belum dipilih status kehadirannya (H/T/I/S/A).`
+      );
+      return;
+    }
+
+    if (entriesToSave.length === 0 && deleteIds.length === 0) {
+      showWarningToast('Belum ada perubahan presensi yang siap disimpan.');
+      return;
+    }
+
+    setIsSavingBatch(true);
+    try {
+      let savedCount = 0;
+      let deletedCount = 0;
+
+      if (entriesToSave.length > 0) {
+        const savedRecords = await batchUpsertAttendanceForDate(entriesToSave, true);
+        savedCount = savedRecords.length;
+        if (savedRecords.length > 0) {
+          const savedIds = new Set(savedRecords.map((r) => r.id));
+          setDeletedRecordIds((prev) => {
+            const next = new Set(prev);
+            savedIds.forEach((id) => next.delete(id));
+            return next;
+          });
+          setRangeRecords((prev) => mergeStudentAttendanceRecords(prev, savedRecords));
         }
       }
-    }
 
-    setSelectedRecordIds([]);
+      if (deleteIds.length > 0) {
+        deletedCount = await batchDeleteAttendanceRecords(deleteIds, true);
+        const delSet = new Set(deleteIds);
+        setDeletedRecordIds((prev) => {
+          const next = new Set(prev);
+          deleteIds.forEach((id) => next.add(id));
+          return next;
+        });
+        setRangeRecords((prev) => prev.filter((r) => !delSet.has(r.id)));
+        setSelectedRecordIds((prev) => prev.filter((id) => !delSet.has(id)));
+      }
+
+      if (periodType === 'harian' && selectedDate !== batchDate) {
+        setSelectedDate(batchDate);
+      } else if (periodType === 'bulanan' && !batchDate.startsWith(selectedMonth)) {
+        setSelectedMonth(batchDate.slice(0, 7));
+      }
+
+      const parts: string[] = [];
+      if (savedCount > 0) parts.push(`${savedCount} presensi disimpan`);
+      if (deletedCount > 0) parts.push(`${deletedCount} log dihapus`);
+      showSuccessToast(`Absen kelas tanggal ${batchDate}: ${parts.join(', ')}.`);
+      setIsBatchModalOpen(false);
+    } finally {
+      setIsSavingBatch(false);
+    }
   };
 
   // Open Edit Modal from existing record row
@@ -784,8 +1491,42 @@ export const AttendanceReportsView: React.FC = () => {
 
   return (
     <div className="space-y-6 w-full">
-      {/* Header Bar with Action Buttons */}
-      <div className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-xs flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+      {/* Audience Switcher: Absensi Siswa vs Absensi & Edit Guru */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-2xl shadow-xs">
+          <button
+            type="button"
+            onClick={() => setReportAudience('siswa')}
+            className={`px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              reportAudience === 'siswa'
+                ? 'bg-emerald-600 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+            }`}
+          >
+            <Users className="w-4 h-4" />
+            <span>Absensi &amp; Edit Siswa</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setReportAudience('guru')}
+            className={`px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              reportAudience === 'guru'
+                ? 'bg-teal-600 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+            }`}
+          >
+            <GraduationCap className="w-4 h-4" />
+            <span>Absensi &amp; Edit Guru</span>
+          </button>
+        </div>
+      </div>
+
+      {reportAudience === 'guru' ? (
+        <TeacherAttendanceTab />
+      ) : (
+        <>
+          {/* Header Bar with Action Buttons */}
+          <div className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-xs flex flex-col xl:flex-row xl:items-center justify-between gap-4">
         <div>
           <div className="flex items-center space-x-2 text-xs font-black uppercase tracking-wider text-emerald-700">
             <FileSpreadsheet className="w-4 h-4" />
@@ -802,6 +1543,15 @@ export const AttendanceReportsView: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={openBatchClassModal}
+            className="px-4 py-2.5 rounded-2xl bg-teal-600 hover:bg-teal-700 text-white font-black uppercase tracking-wider text-xs shadow-md shadow-teal-700/20 transition-all flex items-center space-x-2 cursor-pointer active:scale-98"
+          >
+            <Users className="w-4 h-4" />
+            <span>ABSEN / EDIT KELAS</span>
+          </button>
+
           <button
             type="button"
             onClick={openAddManualModal}
@@ -978,27 +1728,89 @@ export const AttendanceReportsView: React.FC = () => {
           </>
         )}
 
-        {/* Filter Kelas (Disabled for GURU) */}
-        <div className="space-y-1">
+        {/* Filter Kelas (Multi-Class Popover: 1 / Banyak / Semua Kelas) */}
+        <div className="space-y-1 relative" ref={classDropdownRef}>
           <label className="text-[11px] font-black uppercase tracking-wider text-slate-500">
-            Rombel Kelas
+            Rombel Kelas (1 / Banyak)
           </label>
-          <select
-            value={selectedClass}
+          <button
+            type="button"
             disabled={isGuru && accessibleClasses.length <= 1}
-            onChange={(e) => {
-              setSelectedClass(e.target.value);
-              setSelectedStudentFilter('all');
-            }}
-            className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-2xl text-xs sm:text-sm font-bold text-slate-800 focus:bg-white focus:outline-hidden focus:border-emerald-600 disabled:bg-slate-100 disabled:cursor-not-allowed"
+            onClick={() => setIsClassDropdownOpen((prev) => !prev)}
+            className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-2xl text-xs sm:text-sm font-bold text-slate-800 hover:bg-white focus:bg-white focus:outline-hidden focus:border-emerald-600 disabled:bg-slate-100 disabled:cursor-not-allowed flex items-center justify-between gap-2 cursor-pointer text-left"
           >
-            {(!isGuru || accessibleClasses.length > 1) && <option value="all">Semua Kelas</option>}
-            {accessibleClasses.map((cls) => (
-              <option key={cls.id} value={cls.name}>
-                {cls.name}
-              </option>
-            ))}
-          </select>
+            <span className="truncate">{classFilterLabel}</span>
+            <ChevronDown
+              className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
+                isClassDropdownOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          {isClassDropdownOpen && !(isGuru && accessibleClasses.length <= 1) && (
+            <div className="absolute left-0 top-full mt-1.5 w-64 sm:w-72 bg-white border border-slate-200 rounded-2xl shadow-xl z-40 p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-1.5 pb-2 border-b border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedClasses([]);
+                    setSelectedStudentFilter('all');
+                  }}
+                  className={`flex-1 px-2.5 py-1.5 rounded-xl text-[11px] font-black uppercase cursor-pointer transition-colors ${
+                    selectedClasses.length === 0
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  Semua Kelas
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedClasses(accessibleClasses.map((c) => c.name));
+                    setSelectedStudentFilter('all');
+                  }}
+                  className="px-2.5 py-1.5 rounded-xl text-[11px] font-black uppercase bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer"
+                >
+                  Pilih Semua
+                </button>
+              </div>
+              <div className="max-h-56 overflow-y-auto space-y-1 pr-0.5">
+                {accessibleClasses.map((cls) => {
+                  const checked = selectedClasses.includes(cls.name);
+                  const count = activeCountByClass.get(cls.name) || 0;
+                  return (
+                    <button
+                      type="button"
+                      key={cls.id}
+                      onClick={() => toggleSelectedClass(cls.name)}
+                      className={`w-full px-2.5 py-2 rounded-xl text-xs font-bold flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                        checked
+                          ? 'bg-emerald-50 text-emerald-900 border border-emerald-200'
+                          : 'hover:bg-slate-50 text-slate-700 border border-transparent'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 truncate">
+                        <span
+                          className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 ${
+                            checked
+                              ? 'bg-emerald-600 border-emerald-600 text-white'
+                              : 'border-slate-300 bg-white'
+                          }`}
+                        >
+                          {checked && <Check className="w-3 h-3" />}
+                        </span>
+                        <span className="truncate">{cls.name}</span>
+                      </span>
+                      <span className="text-[10px] font-bold text-slate-400 shrink-0">
+                        {count} siswa
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Filter Laporan Per Siswa / By Name */}
@@ -1013,7 +1825,7 @@ export const AttendanceReportsView: React.FC = () => {
           >
             <option value="all">Semua Siswa</option>
             {accessibleStudents
-              .filter((s) => selectedClass === 'all' || s.className === selectedClass)
+              .filter((s) => matchesSelectedClasses(s.className))
               .map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name} ({s.nis})
@@ -1154,6 +1966,22 @@ export const AttendanceReportsView: React.FC = () => {
                     {opt.label}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  onClick={openBulkEditModal}
+                  className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-black uppercase text-[10px] tracking-wider transition-colors cursor-pointer inline-flex items-center gap-1"
+                >
+                  <Pencil className="w-3 h-3" />
+                  <span>Edit Detail Massal</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleBulkDeleteSelected}
+                  className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-black uppercase text-[10px] tracking-wider transition-colors cursor-pointer inline-flex items-center gap-1"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>Hapus Terpilih</span>
+                </button>
               </div>
             )}
             <button
@@ -1366,14 +2194,24 @@ export const AttendanceReportsView: React.FC = () => {
                       <p className="text-sm font-semibold text-slate-600">
                         Tidak ada catatan presensi pada periode / filter ini.
                       </p>
-                      <button
-                        type="button"
-                        onClick={openAddManualModal}
-                        className="mt-3 inline-flex items-center space-x-1.5 px-4 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-black uppercase text-[11px] cursor-pointer"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>Tambah / Input Presensi Manual</span>
-                      </button>
+                      <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                        <button
+                          type="button"
+                          onClick={openBatchClassModal}
+                          className="inline-flex items-center space-x-1.5 px-4 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-700 font-black uppercase text-[11px] cursor-pointer"
+                        >
+                          <Users className="w-3.5 h-3.5" />
+                          <span>Absen 1 / Banyak Kelas Sekaligus</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={openAddManualModal}
+                          className="inline-flex items-center space-x-1.5 px-4 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-black uppercase text-[11px] cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Tambah / Input Per Siswa</span>
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ) : (
@@ -1466,215 +2304,999 @@ export const AttendanceReportsView: React.FC = () => {
         </div>
       )}
 
-      {/* MODAL EDIT / INPUT MANUAL PRESENSI */}
-      {editModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setEditModal(null);
-          }}
-        >
-          <div className="bg-white rounded-3xl shadow-2xl max-w-xl w-full overflow-hidden border border-slate-200">
-            <div className="bg-slate-900 text-white px-6 py-4 flex items-center justify-between">
-              <div>
-                <div className="text-[10px] font-black uppercase tracking-widest text-emerald-400">
-                  Koreksi & Input Laporan Presensi
-                </div>
-                <h3 className="text-base sm:text-lg font-black uppercase tracking-tight">
-                  {editModal.mode === 'add_manual'
-                    ? 'Input / Koreksi Absensi Manual'
-                    : editModal.mode === 'edit_cell'
-                    ? 'Edit Kehadiran Tanggal'
-                    : 'Edit Log Presensi'}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setEditModal(null)}
-                className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
+      {/* MODAL ABSEN / EDIT 1 ATAU BANYAK KELAS SEKALIGUS PADA TANGGAL TERTENTU (FULLSCREEN COMPACT) */}
+      {isBatchModalOpen && (
+        <div className="fixed inset-0 z-50 bg-white flex flex-col w-screen h-screen overflow-hidden">
+          {/* Header (Compact) */}
+          <div className="bg-slate-900 text-white px-4 sm:px-5 py-2 flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-teal-500/20 text-teal-300 shrink-0">
+                Absen Kelas
+              </span>
+              <h3 className="text-xs sm:text-sm font-black uppercase tracking-tight truncate">
+                Absen 1 / Banyak Kelas pada Hari Tertentu
+              </h3>
             </div>
+            <button
+              type="button"
+              disabled={isSavingBatch}
+              onClick={() => setIsBatchModalOpen(false)}
+              className="px-2.5 py-1 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer disabled:opacity-50 inline-flex items-center gap-1 text-[11px] font-black uppercase shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Tutup</span>
+            </button>
+          </div>
 
-            <form onSubmit={handleSaveEditModal} className="p-5 sm:p-6 space-y-4">
-              {/* Student Picker or Read-only Student Info */}
-              {editModal.mode === 'add_manual' ? (
-                <div>
-                  <label className="block text-[11px] font-black uppercase tracking-wider text-slate-600 mb-1">
-                    Pilih Siswa
-                  </label>
-                  <select
-                    value={editModal.studentId}
-                    onChange={(e) =>
-                      setEditModal({ ...editModal, studentId: e.target.value })
-                    }
-                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-2xl text-xs sm:text-sm font-bold text-slate-900 focus:bg-white focus:border-emerald-600 outline-hidden"
-                  >
-                    {selectableStudentsForModal.length === 0 ? (
-                      <option value="">Tidak ada siswa aktif</option>
-                    ) : (
-                      selectableStudentsForModal.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name} — {s.className} (NIS: {s.nis})
-                        </option>
-                      ))
-                    )}
-                  </select>
-                </div>
-              ) : (
-                <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
-                  <div>
-                    <div className="text-sm font-black uppercase text-slate-900">
-                      {modalStudent?.name || 'Siswa'}
-                    </div>
-                    <div className="text-[11px] font-bold text-slate-500">
-                      {modalStudent?.className || '-'} • NIS {modalStudent?.nis || '-'}
-                    </div>
-                  </div>
-                  <span className="px-2.5 py-1 rounded-xl bg-white border border-slate-200 font-mono font-bold text-xs text-slate-700">
-                    {editModal.date}
-                  </span>
-                </div>
-              )}
-
-              {/* Tanggal */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-[11px] font-black uppercase tracking-wider text-slate-600 mb-1">
-                    Tanggal
-                  </label>
-                  <input
-                    type="date"
-                    value={editModal.date}
-                    disabled={editModal.mode === 'edit_cell'}
-                    onChange={(e) => setEditModal({ ...editModal, date: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 disabled:bg-slate-100"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-black uppercase tracking-wider text-slate-600 mb-1">
-                    Jam Masuk
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="07:00:00"
-                    disabled={
-                      editModal.status !== 'HADIR' && editModal.status !== 'TERLAMBAT'
-                    }
-                    value={
-                      editModal.status === 'HADIR' || editModal.status === 'TERLAMBAT'
-                        ? editModal.timeIn
-                        : '-'
-                    }
-                    onChange={(e) => setEditModal({ ...editModal, timeIn: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-900 disabled:bg-slate-100 disabled:text-slate-400"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-black uppercase tracking-wider text-slate-600 mb-1">
-                    Jam Pulang
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="Opsional"
-                    disabled={
-                      editModal.status !== 'HADIR' && editModal.status !== 'TERLAMBAT'
-                    }
-                    value={
-                      editModal.status === 'HADIR' || editModal.status === 'TERLAMBAT'
-                        ? editModal.timeOut
-                        : '-'
-                    }
-                    onChange={(e) => setEditModal({ ...editModal, timeOut: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-900 disabled:bg-slate-100 disabled:text-slate-400"
-                  />
-                </div>
-              </div>
-
-              {/* Status Kehadiran Selector */}
-              <div>
-                <label className="block text-[11px] font-black uppercase tracking-wider text-slate-600 mb-1.5">
-                  Status Kehadiran
-                </label>
-                <div className="grid grid-cols-5 gap-2">
-                  {STATUS_OPTIONS.map((opt) => (
-                    <button
-                      type="button"
-                      key={opt.value}
-                      onClick={() =>
-                        setEditModal({
-                          ...editModal,
-                          status: opt.value,
-                          timeIn:
-                            opt.value === 'HADIR' || opt.value === 'TERLAMBAT'
-                              ? editModal.timeIn ||
-                                (opt.value === 'TERLAMBAT'
-                                  ? `${settings.timeInLate || '07:15'}:00`
-                                  : `${settings.timeInStandard || '07:00'}:00`)
-                              : '',
-                        })
-                      }
-                      className={`py-2.5 px-2 rounded-2xl border-2 text-center transition-all cursor-pointer ${
-                        editModal.status === opt.value
-                          ? `${opt.cardActiveClass} font-black shadow-xs`
-                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 font-bold'
-                      }`}
-                    >
-                      <div className="text-xs uppercase">{opt.label}</div>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Keterangan / Catatan */}
-              <div>
-                <label className="block text-[11px] font-black uppercase tracking-wider text-slate-600 mb-1">
-                  Keterangan / Alasan
+          {/* Two-Column Body: Left Compact Class Menu + Right Spacious Student Editing Area */}
+          <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
+            {/* LEFT SIDEBAR: Tanggal & Daftar Kelas Menurun (Compact) */}
+            <aside className="w-full md:w-52 lg:w-56 shrink-0 border-b md:border-b-0 md:border-r border-slate-200 bg-slate-50 flex flex-col overflow-hidden max-h-48 md:max-h-none">
+              {/* Tanggal Absensi */}
+              <div className="p-2.5 border-b border-slate-200 space-y-1 shrink-0 bg-white/80">
+                <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500">
+                  Tanggal Absensi
                 </label>
                 <input
-                  type="text"
-                  placeholder="Contoh: Surat izin orang tua, Sakit demam, Lupa tap RFID..."
-                  value={editModal.notes}
-                  onChange={(e) => setEditModal({ ...editModal, notes: e.target.value })}
-                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-2xl text-xs sm:text-sm font-medium text-slate-900 focus:bg-white focus:border-emerald-600 outline-hidden"
+                  type="date"
+                  value={batchDate}
+                  onChange={(e) => {
+                    const nextDate = e.target.value;
+                    setBatchDate(nextDate);
+                    setBatchQuickTimeOut(`${getScheduledTimeOutBase(nextDate, settings)}:00`);
+                    setBatchDrafts({});
+                    setBatchSelectedStudentIds([]);
+                  }}
+                  className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-900 focus:border-teal-600 outline-hidden"
                 />
               </div>
 
-              <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
-                {editModal.recordId ? (
-                  <button
-                    type="button"
-                    onClick={handleDeleteFromModal}
-                    className="px-3.5 py-2 rounded-2xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-black uppercase text-xs flex items-center space-x-1.5 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Hapus Log</span>
-                  </button>
-                ) : (
-                  <span />
+              {/* Header Daftar Kelas */}
+              <div className="px-2.5 pt-2 pb-1.5 flex items-center justify-between gap-1 shrink-0">
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                  Kelas ({batchClasses.length}/{accessibleClasses.length})
+                </span>
+                {!(isGuru && accessibleClasses.length <= 1) && (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setBatchClasses(accessibleClasses.map((c) => c.name))}
+                      className="px-1.5 py-0.5 rounded-md bg-white border border-slate-200 hover:bg-slate-100 text-[9px] font-black uppercase text-slate-700 cursor-pointer"
+                    >
+                      Semua
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBatchClasses([])}
+                      className="px-1.5 py-0.5 rounded-md bg-white border border-slate-200 hover:bg-slate-100 text-[9px] font-black uppercase text-slate-500 cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                  </div>
                 )}
+              </div>
 
-                <div className="flex items-center space-x-2">
-                  <button
-                    type="button"
-                    onClick={() => setEditModal(null)}
-                    className="px-4 py-2.5 rounded-2xl border border-slate-200 text-slate-700 font-black uppercase text-xs hover:bg-slate-100 cursor-pointer"
-                  >
-                    Batal
-                  </button>
-                  <button
-                    type="submit"
-                    className="px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black uppercase text-xs shadow-md shadow-emerald-700/20 flex items-center space-x-1.5 cursor-pointer"
-                  >
-                    <Save className="w-4 h-4" />
-                    <span>Simpan Perubahan</span>
-                  </button>
+              {/* Menu Kelas Kebawah */}
+              <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-2 space-y-1">
+                {accessibleClasses.map((cls) => {
+                  const active = batchClasses.includes(cls.name);
+                  const clsStat = batchStatsByClass.get(cls.name) || {
+                    total: activeCountByClass.get(cls.name) || 0,
+                    filled: 0,
+                  };
+                  return (
+                    <button
+                      type="button"
+                      key={cls.id}
+                      disabled={isGuru && accessibleClasses.length <= 1}
+                      onClick={() => toggleBatchClass(cls.name)}
+                      className={`w-full px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition-all flex items-center justify-between gap-1.5 cursor-pointer disabled:cursor-not-allowed text-left ${
+                        active
+                          ? 'bg-teal-600 text-white shadow-xs'
+                          : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={`w-3.5 h-3.5 rounded border flex items-center justify-center shrink-0 ${
+                            active
+                              ? 'bg-white border-white text-teal-700'
+                              : 'border-slate-300 bg-slate-50'
+                          }`}
+                        >
+                          {active && <Check className="w-2.5 h-2.5" />}
+                        </span>
+                        <span className="truncate">{cls.name}</span>
+                      </span>
+                      <span
+                        title={`${clsStat.filled} terisi dari ${clsStat.total} siswa aktif`}
+                        className={`text-[9px] px-1.5 py-0.5 rounded font-bold shrink-0 ${
+                          active
+                            ? 'bg-teal-700 text-teal-50'
+                            : clsStat.filled === clsStat.total && clsStat.total > 0
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : 'bg-slate-100 text-slate-500'
+                        }`}
+                      >
+                        {clsStat.filled}/{clsStat.total}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </aside>
+
+            {/* RIGHT MAIN AREA: Compact Toolbar + Spacious Dense Student Table */}
+            <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-white overflow-hidden">
+              {/* Top Toolbar (Ultra Compact) */}
+              <div className="px-3 py-2 border-b border-slate-200 bg-white space-y-1.5 shrink-0">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {/* Cari Siswa */}
+                  <div className="relative flex-1 min-w-[180px] max-w-xs">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
+                    <input
+                      type="text"
+                      placeholder="Cari Nama / NIS / Kelas..."
+                      value={batchSearch}
+                      onChange={(e) => setBatchSearch(e.target.value)}
+                      className="w-full pl-8 pr-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-medium text-slate-900 focus:bg-white focus:border-teal-600 outline-hidden"
+                    />
+                  </div>
+
+                  {/* Filter Tampilan */}
+                  <div className="flex items-center gap-1 flex-wrap">
+                    {(
+                      [
+                        { id: 'all', label: `Semua (${batchStats.total})` },
+                        { id: 'unmarked', label: `Kosong (${batchStats.unmarkedCount})` },
+                        { id: 'recorded', label: `Terisi (${batchStats.recordedCount})` },
+                        { id: 'dirty', label: `Diubah (${batchStats.dirtyCount})` },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        type="button"
+                        key={tab.id}
+                        onClick={() => setBatchFilterMode(tab.id)}
+                        className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase cursor-pointer transition-colors ${
+                          batchFilterMode === tab.id
+                            ? 'bg-slate-900 text-white'
+                            : 'bg-slate-50 border border-slate-200 text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Quick Batch Fill Controls (Single Compact Strip) */}
+                <div className="bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span className="text-[9px] font-black uppercase tracking-wider text-slate-500 mr-0.5">
+                      {batchSelectedStudentIds.length > 0
+                        ? `${batchSelectedStudentIds.length} Tercentang:`
+                        : `Massal (${batchFilteredStudents.length}):`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => applyBatchQuickStatus('HADIR', true)}
+                      className="px-2 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[10px] font-black uppercase cursor-pointer"
+                    >
+                      Kosong → Hadir
+                    </button>
+                    {STATUS_OPTIONS.map((opt) => (
+                      <button
+                        type="button"
+                        key={opt.value}
+                        onClick={() => applyBatchQuickStatus(opt.value, false)}
+                        className={`px-2 py-1 rounded-lg border text-[10px] font-black uppercase cursor-pointer transition-colors ${opt.cellClass}`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={handleRerandomizeBatchPresentTimes}
+                      title="Acak ulang jam masuk & jam pulang siswa Hadir/Terlambat agar berbeda tiap siswa"
+                      className="px-2 py-1 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-[10px] font-black uppercase cursor-pointer inline-flex items-center gap-1"
+                    >
+                      <Shuffle className="w-3 h-3" />
+                      <span>Acak Jam</span>
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="flex items-center gap-1">
+                      <span className="text-[9px] font-black uppercase text-slate-400">Masuk:</span>
+                      <input
+                        type="text"
+                        value={batchQuickTimeIn}
+                        onChange={(e) => setBatchQuickTimeIn(e.target.value)}
+                        placeholder="07:00:00"
+                        title="Acuan jam masuk (diacak otomatis berbeda tiap siswa saat Hadir Semua)"
+                        className="w-[68px] px-1.5 py-0.5 rounded-lg bg-white border border-slate-200 text-[11px] font-mono font-bold text-slate-800"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <span className="text-[9px] font-black uppercase text-slate-400">Pulang:</span>
+                      <input
+                        type="text"
+                        value={batchQuickTimeOut}
+                        onChange={(e) => setBatchQuickTimeOut(e.target.value)}
+                        placeholder="13:30:00"
+                        title="Acuan jam pulang (diacak otomatis berbeda tiap siswa saat Hadir Semua)"
+                        className="w-[68px] px-1.5 py-0.5 rounded-lg bg-white border border-slate-200 text-[11px] font-mono font-bold text-slate-800"
+                      />
+                    </div>
+                    <input
+                      type="text"
+                      value={batchQuickNotes}
+                      onChange={(e) => setBatchQuickNotes(e.target.value)}
+                      placeholder="Keterangan massal..."
+                      className="w-32 px-2 py-0.5 rounded-lg bg-white border border-slate-200 text-[11px] font-medium text-slate-800"
+                    />
+                  </div>
                 </div>
               </div>
-            </form>
+
+              {/* Student List Table (High-Density Compact Rows) */}
+              <div className="flex-1 min-h-0 overflow-auto">
+              <table className="w-full text-left text-[11px] border-collapse">
+                <thead className="sticky top-0 z-10 bg-slate-100 border-b border-slate-200 text-[10px] font-black uppercase tracking-wider text-slate-600">
+                  <tr>
+                    <th className="py-1.5 px-2 w-7 text-center">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const visibleIds = batchFilteredStudents.map((s) => s.id);
+                          const allChecked =
+                            visibleIds.length > 0 &&
+                            visibleIds.every((id) => batchSelectedStudentIds.includes(id));
+                          setBatchSelectedStudentIds(allChecked ? [] : visibleIds);
+                        }}
+                        className="text-slate-600 hover:text-teal-700 cursor-pointer"
+                        title="Centang / Batal semua baris tampil"
+                      >
+                        {batchFilteredStudents.length > 0 &&
+                        batchFilteredStudents.every((s) =>
+                          batchSelectedStudentIds.includes(s.id)
+                        ) ? (
+                          <CheckSquare className="w-3.5 h-3.5 text-teal-600 mx-auto" />
+                        ) : (
+                          <Square className="w-3.5 h-3.5 text-slate-400 mx-auto" />
+                        )}
+                      </button>
+                    </th>
+                    <th className="py-1.5 px-1.5 w-8 text-center">No</th>
+                    <th className="py-1.5 px-2 min-w-[175px]">Nama Siswa</th>
+                    <th className="py-1.5 px-2 w-44">Status</th>
+                    <th className="py-1.5 px-1.5 w-22">Masuk</th>
+                    <th className="py-1.5 px-1.5 w-22">Pulang</th>
+                    <th className="py-1.5 px-2 min-w-[140px]">Keterangan</th>
+                    <th className="py-1.5 px-2 w-14 text-center">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {batchFilteredStudents.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-10 text-center text-slate-400 text-xs font-semibold">
+                        {batchClasses.length === 0
+                          ? 'Pilih minimal 1 kelas di sebelah kiri untuk mulai mengisi presensi.'
+                          : 'Tidak ada siswa aktif yang cocok dengan filter ini.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    batchFilteredStudents.map((st, idx) => {
+                      const existing = batchExistingByStudentId.get(st.id);
+                      const draft = batchDrafts[st.id];
+                      const isMarkedForDelete = Boolean(draft?.markedForDelete);
+                      const isDirty = Boolean(draft?.dirty);
+                      const effectiveStatus = isMarkedForDelete
+                        ? ''
+                        : draft
+                        ? draft.status
+                        : existing?.status || '';
+                      const effectiveTimeIn = isMarkedForDelete
+                        ? ''
+                        : draft
+                        ? draft.timeIn
+                        : existing?.timeIn || '';
+                      const effectiveTimeOut = isMarkedForDelete
+                        ? ''
+                        : draft
+                        ? draft.timeOut
+                        : existing?.timeOut || '';
+                      const effectiveNotes = isMarkedForDelete
+                        ? ''
+                        : draft
+                        ? draft.notes
+                        : existing?.notes || '';
+                      const isPresent =
+                        effectiveStatus === 'HADIR' || effectiveStatus === 'TERLAMBAT';
+                      const isRowChecked = batchSelectedStudentIds.includes(st.id);
+
+                      return (
+                        <tr
+                          key={st.id}
+                          className={`transition-colors ${
+                            isMarkedForDelete
+                              ? 'bg-rose-50/70'
+                              : isDirty
+                              ? 'bg-amber-50/60'
+                              : isRowChecked
+                              ? 'bg-teal-50/40'
+                              : 'hover:bg-slate-50'
+                          }`}
+                        >
+                          <td className="py-1 px-2 text-center">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setBatchSelectedStudentIds((prev) =>
+                                  prev.includes(st.id)
+                                    ? prev.filter((id) => id !== st.id)
+                                    : [...prev, st.id]
+                                )
+                              }
+                              className="cursor-pointer"
+                            >
+                              {isRowChecked ? (
+                                <CheckSquare className="w-3.5 h-3.5 text-teal-600 mx-auto" />
+                              ) : (
+                                <Square className="w-3.5 h-3.5 text-slate-300 mx-auto" />
+                              )}
+                            </button>
+                          </td>
+                          <td className="py-1 px-1.5 text-center text-[10px] font-bold text-slate-400">
+                            {idx + 1}
+                          </td>
+                          <td className="py-1 px-2">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="text-[11px] font-bold text-slate-900 uppercase leading-tight truncate max-w-[200px]">
+                                {st.name}
+                              </span>
+                              <span className="text-[9px] px-1 py-0 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold shrink-0">
+                                {st.className}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5 text-[9px] text-slate-400 leading-tight">
+                              <span className="font-mono">{st.nis}</span>
+                              <span>·</span>
+                              {isMarkedForDelete ? (
+                                <span className="text-rose-700 font-bold">Akan dihapus</span>
+                              ) : existing ? (
+                                <span className="text-slate-500 font-semibold">
+                                  {existing.status} ({existing.method})
+                                </span>
+                              ) : (
+                                <span className="text-amber-600 font-semibold">Belum absen</span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-1 px-2">
+                            <div className="flex items-center gap-0.5">
+                              {STATUS_OPTIONS.map((opt) => {
+                                const selected = effectiveStatus === opt.value;
+                                return (
+                                  <button
+                                    type="button"
+                                    key={opt.value}
+                                    onClick={() => handleBatchRowStatusClick(st.id, opt.value)}
+                                    title={opt.label}
+                                    className={`px-1.5 py-0.5 rounded-md text-[10px] font-black uppercase border cursor-pointer transition-all ${
+                                      selected
+                                        ? `${opt.cardActiveClass} shadow-xs`
+                                        : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    {opt.short}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </td>
+                          <td className="py-1 px-1.5">
+                            <input
+                              type="text"
+                              disabled={!isPresent || isMarkedForDelete}
+                              placeholder={isPresent ? '07:00:00' : '-'}
+                              value={isPresent ? effectiveTimeIn : ''}
+                              onChange={(e) =>
+                                updateBatchStudentDraft(st.id, (curr) => ({
+                                  ...curr,
+                                  timeIn: e.target.value,
+                                  markedForDelete: false,
+                                  dirty: true,
+                                }))
+                              }
+                              className="w-20 px-1.5 py-0.5 rounded-md border border-slate-200 bg-white text-[10px] font-mono font-bold text-slate-800 disabled:bg-slate-100 disabled:text-slate-400"
+                            />
+                          </td>
+                          <td className="py-1 px-1.5">
+                            <input
+                              type="text"
+                              disabled={!isPresent || isMarkedForDelete}
+                              placeholder={isPresent ? '-' : '-'}
+                              value={isPresent ? effectiveTimeOut : ''}
+                              onChange={(e) =>
+                                updateBatchStudentDraft(st.id, (curr) => ({
+                                  ...curr,
+                                  timeOut: e.target.value,
+                                  markedForDelete: false,
+                                  dirty: true,
+                                }))
+                              }
+                              className="w-20 px-1.5 py-0.5 rounded-md border border-slate-200 bg-white text-[10px] font-mono font-bold text-slate-800 disabled:bg-slate-100 disabled:text-slate-400"
+                            />
+                          </td>
+                          <td className="py-1 px-2">
+                            <input
+                              type="text"
+                              disabled={isMarkedForDelete}
+                              placeholder="Catatan..."
+                              value={effectiveNotes}
+                              onChange={(e) =>
+                                updateBatchStudentDraft(st.id, (curr) => ({
+                                  ...curr,
+                                  notes: e.target.value,
+                                  markedForDelete: false,
+                                  dirty: true,
+                                }))
+                              }
+                              className="w-full px-2 py-0.5 rounded-md border border-slate-200 bg-white text-[10px] font-medium text-slate-800 disabled:bg-slate-100"
+                            />
+                          </td>
+                          <td className="py-1 px-2 text-center">
+                            <div className="inline-flex items-center gap-0.5">
+                              {isDirty && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setBatchDrafts((prev) => {
+                                      const next = { ...prev };
+                                      delete next[st.id];
+                                      return next;
+                                    })
+                                  }
+                                  title="Kembalikan baris ke data tersimpan"
+                                  className="p-1 rounded text-amber-700 hover:bg-amber-100 cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                </button>
+                              )}
+                              {existing && !isMarkedForDelete && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateBatchStudentDraft(st.id, (curr) => ({
+                                      ...curr,
+                                      markedForDelete: true,
+                                      dirty: true,
+                                    }))
+                                  }
+                                  title="Tandai untuk menghapus log tanggal ini"
+                                  className="p-1 rounded text-slate-400 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+              </div>
+            </div>
+          </div>
+
+          {/* Footer (Compact) */}
+          <div className="px-4 sm:px-5 py-2 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div className="text-[11px] font-bold text-slate-600">
+              {batchStats.dirtyCount > 0 ? (
+                <span className="text-teal-800">
+                  {batchStats.dirtyCount} siswa memiliki perubahan siap disimpan
+                  {batchStats.deleteCount > 0 ? ` (${batchStats.deleteCount} dihapus)` : ''}.
+                </span>
+              ) : (
+                <span>
+                  Klik aksi cepat Hadir/Terlambat untuk otomatis mengacak jam masuk &amp; pulang tiap siswa.
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={isSavingBatch}
+                onClick={() => setIsBatchModalOpen(false)}
+                className="px-3.5 py-1.5 rounded-xl border border-slate-200 bg-white text-slate-700 font-black uppercase text-[11px] hover:bg-slate-100 cursor-pointer disabled:opacity-50"
+              >
+                Tutup
+              </button>
+              <button
+                type="button"
+                disabled={isSavingBatch || batchStats.dirtyCount === 0}
+                onClick={handleSaveBatchClass}
+                className="px-4 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:bg-slate-300 text-white font-black uppercase text-[11px] shadow-sm flex items-center space-x-1.5 cursor-pointer disabled:cursor-not-allowed"
+              >
+                {isSavingBatch ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Save className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {isSavingBatch
+                    ? 'Menyimpan...'
+                    : `Simpan (${batchStats.dirtyCount})`}
+                </span>
+              </button>
+            </div>
           </div>
         </div>
+      )}
+
+      {/* MODAL EDIT DETAIL MASSAL (FULLSCREEN - UNTUK BARIS TERCENTANG DI DAFTAR LOG) */}
+      {bulkEditModal && (
+        <div className="fixed inset-0 z-50 bg-slate-50 flex flex-col w-screen h-screen overflow-hidden">
+          <div className="bg-slate-900 text-white px-6 sm:px-8 py-4 flex items-center justify-between shrink-0">
+            <div>
+              <div className="text-[10px] font-black uppercase tracking-widest text-indigo-400">
+                Edit Laporan Kehadiran Manual (Massal)
+              </div>
+              <h3 className="text-base sm:text-xl font-black uppercase tracking-tight">
+                Edit {selectedRecordIds.length} Data Presensi Terpilih
+              </h3>
+            </div>
+            <button
+              type="button"
+              disabled={isSavingBulkEdit}
+              onClick={() => setBulkEditModal(null)}
+              className="px-3.5 py-2 rounded-xl text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer inline-flex items-center gap-1.5 text-xs font-black uppercase"
+            >
+              <X className="w-4 h-4" />
+              <span className="hidden sm:inline">Tutup</span>
+            </button>
+          </div>
+
+          <form
+            onSubmit={handleSaveBulkEditModal}
+            className="flex-1 min-h-0 flex flex-col overflow-hidden"
+          >
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 lg:p-8">
+              <div className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-6">
+                {/* Left Column: Bulk Edit Controls */}
+                <div className="lg:col-span-5 bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-5 h-fit">
+                  <div>
+                    <label className="block text-[11px] font-black uppercase tracking-wider text-slate-600 mb-2">
+                      Status Kehadiran Baru
+                    </label>
+                    <div className="grid grid-cols-5 gap-2">
+                      {STATUS_OPTIONS.map((opt) => (
+                        <button
+                          type="button"
+                          key={opt.value}
+                          onClick={() =>
+                            setBulkEditModal({
+                              ...bulkEditModal,
+                              status: opt.value,
+                              timeIn:
+                                opt.value === 'TERLAMBAT'
+                                  ? `${settings.timeInLate || '07:15'}:00`
+                                  : `${settings.timeInStandard || '07:00'}:00`,
+                            })
+                          }
+                          className={`py-2.5 px-2 rounded-2xl border-2 text-center transition-all cursor-pointer ${
+                            bulkEditModal.status === opt.value
+                              ? `${opt.cardActiveClass} font-black shadow-xs`
+                              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 font-bold'
+                          }`}
+                        >
+                          <div className="text-xs uppercase">{opt.label}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {(bulkEditModal.status === 'HADIR' || bulkEditModal.status === 'TERLAMBAT') && (
+                    <div className="space-y-3">
+                      <label className="p-3.5 rounded-2xl bg-teal-50 border border-teal-200 flex items-start gap-2.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={bulkEditModal.randomizeTimes}
+                          onChange={(e) =>
+                            setBulkEditModal({
+                              ...bulkEditModal,
+                              randomizeTimes: e.target.checked,
+                            })
+                          }
+                          className="mt-0.5 rounded border-teal-300 text-teal-600"
+                        />
+                        <div>
+                          <div className="text-xs font-black text-teal-900">
+                            Acak Jam Masuk &amp; Jam Pulang Otomatis (Berbeda Tiap Siswa)
+                          </div>
+                          <div className="text-[11px] text-teal-700 font-medium mt-0.5">
+                            Setiap siswa akan mendapat jam kehadiran &amp; kepulangan acak realistis sesuai jadwal madrasah agar tidak sama semua.
+                          </div>
+                        </div>
+                      </label>
+
+                      {!bulkEditModal.randomizeTimes && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+                            <label className="flex items-center gap-2 text-xs font-black text-slate-700 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={bulkEditModal.updateTimeIn}
+                                onChange={(e) =>
+                                  setBulkEditModal({
+                                    ...bulkEditModal,
+                                    updateTimeIn: e.target.checked,
+                                  })
+                                }
+                                className="rounded border-slate-300 text-emerald-600"
+                              />
+                              <span>Ubah Jam Masuk</span>
+                            </label>
+                            <input
+                              type="text"
+                              disabled={!bulkEditModal.updateTimeIn}
+                              value={bulkEditModal.timeIn}
+                              onChange={(e) =>
+                                setBulkEditModal({ ...bulkEditModal, timeIn: e.target.value })
+                              }
+                              placeholder="07:00:00"
+                              className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-mono font-bold text-slate-900 disabled:bg-slate-100 disabled:text-slate-400"
+                            />
+                          </div>
+
+                          <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+                            <label className="flex items-center gap-2 text-xs font-black text-slate-700 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={bulkEditModal.updateTimeOut}
+                                onChange={(e) =>
+                                  setBulkEditModal({
+                                    ...bulkEditModal,
+                                    updateTimeOut: e.target.checked,
+                                  })
+                                }
+                                className="rounded border-slate-300 text-emerald-600"
+                              />
+                              <span>Ubah Jam Pulang</span>
+                            </label>
+                            <input
+                              type="text"
+                              disabled={!bulkEditModal.updateTimeOut}
+                              value={bulkEditModal.timeOut}
+                              onChange={(e) =>
+                                setBulkEditModal({ ...bulkEditModal, timeOut: e.target.value })
+                              }
+                              placeholder="13:30:00"
+                              className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-mono font-bold text-slate-900 disabled:bg-slate-100 disabled:text-slate-400"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+                    <label className="flex items-center gap-2 text-xs font-black text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={bulkEditModal.updateNotes}
+                        onChange={(e) =>
+                          setBulkEditModal({ ...bulkEditModal, updateNotes: e.target.checked })
+                        }
+                        className="rounded border-slate-300 text-emerald-600"
+                      />
+                      <span>Ubah Keterangan / Alasan</span>
+                    </label>
+                    <input
+                      type="text"
+                      disabled={!bulkEditModal.updateNotes}
+                      value={bulkEditModal.notes}
+                      onChange={(e) =>
+                        setBulkEditModal({ ...bulkEditModal, notes: e.target.value })
+                      }
+                      placeholder="Contoh: Kegiatan classmeeting, Lomba kabupaten, dll."
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-900 disabled:bg-slate-100 disabled:text-slate-400"
+                    />
+                  </div>
+                </div>
+
+                {/* Right Column: Selected Records Preview */}
+                <div className="lg:col-span-7 bg-white rounded-3xl border border-slate-200 shadow-xs overflow-hidden flex flex-col max-h-[68vh]">
+                  <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                    <div className="text-xs font-black uppercase tracking-wider text-slate-700">
+                      Daftar Siswa Terpilih ({selectedRecordIds.length} Data)
+                    </div>
+                  </div>
+                  <div className="flex-1 overflow-auto">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead className="sticky top-0 bg-slate-100 border-b border-slate-200 text-[10px] font-black uppercase text-slate-600">
+                        <tr>
+                          <th className="py-2.5 px-3 w-10 text-center">No</th>
+                          <th className="py-2.5 px-3">Tanggal</th>
+                          <th className="py-2.5 px-3">Nama Siswa</th>
+                          <th className="py-2.5 px-3">Kelas</th>
+                          <th className="py-2.5 px-3">Status Lama</th>
+                          <th className="py-2.5 px-3">Jam Masuk / Pulang</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {mergedAttendance
+                          .filter((r) => selectedRecordIds.includes(r.id))
+                          .map((rec, i) => (
+                            <tr key={rec.id} className="hover:bg-slate-50">
+                              <td className="py-2 px-3 text-center text-slate-400 font-bold">
+                                {i + 1}
+                              </td>
+                              <td className="py-2 px-3 font-mono font-bold text-slate-700">
+                                {rec.date}
+                              </td>
+                              <td className="py-2 px-3 font-black text-slate-900 uppercase">
+                                {rec.studentName}
+                              </td>
+                              <td className="py-2 px-3">
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-50 text-emerald-800 border border-emerald-200">
+                                  {rec.className}
+                                </span>
+                              </td>
+                              <td className="py-2 px-3 font-bold text-slate-600">{rec.status}</td>
+                              <td className="py-2 px-3 font-mono text-slate-600">
+                                {rec.timeIn || '-'} / {rec.timeOut || '-'}
+                              </td>
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="px-6 sm:px-8 py-4 border-t border-slate-200 bg-white flex items-center justify-end gap-3 shrink-0">
+              <button
+                type="button"
+                disabled={isSavingBulkEdit}
+                onClick={() => setBulkEditModal(null)}
+                className="px-5 py-2.5 rounded-2xl border border-slate-200 text-slate-700 font-black uppercase text-xs hover:bg-slate-100 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={isSavingBulkEdit}
+                className="px-6 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-black uppercase text-xs shadow-md shadow-indigo-700/20 flex items-center space-x-1.5 cursor-pointer"
+              >
+                {isSavingBulkEdit ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Save className="w-4 h-4" />
+                )}
+                <span>{isSavingBulkEdit ? 'Menyimpan...' : 'Terapkan ke Semua Terpilih'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL EDIT / INPUT MANUAL PRESENSI (FULLSCREEN) */}
+      {editModal && (
+        <div className="fixed inset-0 z-50 bg-slate-50 flex flex-col w-screen h-screen overflow-hidden">
+          <div className="bg-slate-900 text-white px-6 sm:px-8 py-4 flex items-center justify-between shrink-0">
+            <div>
+              <div className="text-[10px] font-black uppercase tracking-widest text-emerald-400">
+                Koreksi &amp; Input Laporan Presensi
+              </div>
+              <h3 className="text-base sm:text-xl font-black uppercase tracking-tight">
+                {editModal.mode === 'add_manual'
+                  ? 'Input / Koreksi Absensi Manual'
+                  : editModal.mode === 'edit_cell'
+                  ? 'Edit Kehadiran Tanggal'
+                  : 'Edit Log Presensi'}
+              </h3>
+            </div>
+            <button
+              type="button"
+              onClick={() => setEditModal(null)}
+              className="px-3.5 py-2 rounded-xl text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer inline-flex items-center gap-1.5 text-xs font-black uppercase"
+            >
+              <X className="w-4 h-4" />
+              <span className="hidden sm:inline">Tutup</span>
+            </button>
+          </div>
+
+          <form
+            onSubmit={handleSaveEditModal}
+            className="flex-1 min-h-0 flex flex-col overflow-hidden"
+          >
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-8">
+              <div className="max-w-5xl mx-auto bg-white rounded-3xl border border-slate-200 shadow-xs p-5 sm:p-8 space-y-6">
+                {/* Student Picker or Read-only Student Info */}
+                {editModal.mode === 'add_manual' ? (
+                  <div>
+                    <label className="block text-[11px] font-black uppercase tracking-wider text-slate-600 mb-1.5">
+                      Pilih Siswa
+                    </label>
+                    <select
+                      value={editModal.studentId}
+                      onChange={(e) =>
+                        setEditModal({ ...editModal, studentId: e.target.value })
+                      }
+                      className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-2xl text-sm font-bold text-slate-900 focus:bg-white focus:border-emerald-600 outline-hidden"
+                    >
+                      {selectableStudentsForModal.length === 0 ? (
+                        <option value="">Tidak ada siswa aktif</option>
+                      ) : (
+                        selectableStudentsForModal.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name} — {s.className} (NIS: {s.nis})
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </div>
+                ) : (
+                  <div className="p-4 sm:p-5 rounded-2xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="text-base sm:text-lg font-black uppercase text-slate-900">
+                        {modalStudent?.name || 'Siswa'}
+                      </div>
+                      <div className="text-xs font-bold text-slate-500 mt-0.5">
+                        {modalStudent?.className || '-'} • NIS {modalStudent?.nis || '-'}
+                      </div>
+                    </div>
+                    <span className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 font-mono font-bold text-sm text-slate-700">
+                      {editModal.date}
+                    </span>
+                  </div>
+                )}
+
+                {/* Tanggal, Jam Masuk, Jam Pulang */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-[11px] font-black uppercase tracking-wider text-slate-600 mb-1.5">
+                      Tanggal
+                    </label>
+                    <input
+                      type="date"
+                      value={editModal.date}
+                      disabled={editModal.mode === 'edit_cell'}
+                      onChange={(e) => setEditModal({ ...editModal, date: e.target.value })}
+                      className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-2xl text-sm font-bold text-slate-900 disabled:bg-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-black uppercase tracking-wider text-slate-600 mb-1.5">
+                      Jam Masuk
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="07:00:00"
+                      disabled={
+                        editModal.status !== 'HADIR' && editModal.status !== 'TERLAMBAT'
+                      }
+                      value={
+                        editModal.status === 'HADIR' || editModal.status === 'TERLAMBAT'
+                          ? editModal.timeIn
+                          : '-'
+                      }
+                      onChange={(e) => setEditModal({ ...editModal, timeIn: e.target.value })}
+                      className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-2xl text-sm font-mono font-bold text-slate-900 disabled:bg-slate-100 disabled:text-slate-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-black uppercase tracking-wider text-slate-600 mb-1.5">
+                      Jam Pulang
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Opsional (mis. 13:30:00)"
+                      disabled={
+                        editModal.status !== 'HADIR' && editModal.status !== 'TERLAMBAT'
+                      }
+                      value={
+                        editModal.status === 'HADIR' || editModal.status === 'TERLAMBAT'
+                          ? editModal.timeOut
+                          : '-'
+                      }
+                      onChange={(e) => setEditModal({ ...editModal, timeOut: e.target.value })}
+                      className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-2xl text-sm font-mono font-bold text-slate-900 disabled:bg-slate-100 disabled:text-slate-400"
+                    />
+                  </div>
+                </div>
+
+                {/* Status Kehadiran Selector */}
+                <div>
+                  <label className="block text-[11px] font-black uppercase tracking-wider text-slate-600 mb-2">
+                    Status Kehadiran
+                  </label>
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                    {STATUS_OPTIONS.map((opt) => (
+                      <button
+                        type="button"
+                        key={opt.value}
+                        onClick={() =>
+                          setEditModal({
+                            ...editModal,
+                            status: opt.value,
+                            timeIn:
+                              opt.value === 'HADIR' || opt.value === 'TERLAMBAT'
+                                ? editModal.timeIn ||
+                                  (opt.value === 'TERLAMBAT'
+                                    ? `${settings.timeInLate || '07:15'}:00`
+                                    : `${settings.timeInStandard || '07:00'}:00`)
+                                : '',
+                          })
+                        }
+                        className={`py-3.5 px-3 rounded-2xl border-2 text-center transition-all cursor-pointer ${
+                          editModal.status === opt.value
+                            ? `${opt.cardActiveClass} font-black shadow-xs`
+                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 font-bold'
+                        }`}
+                      >
+                        <div className="text-sm uppercase">{opt.label}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Keterangan / Catatan */}
+                <div>
+                  <label className="block text-[11px] font-black uppercase tracking-wider text-slate-600 mb-1.5">
+                    Keterangan / Alasan
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Contoh: Surat izin orang tua, Sakit demam, Lupa tap RFID..."
+                    value={editModal.notes}
+                    onChange={(e) => setEditModal({ ...editModal, notes: e.target.value })}
+                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-2xl text-sm font-medium text-slate-900 focus:bg-white focus:border-emerald-600 outline-hidden"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="px-6 sm:px-8 py-4 border-t border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2 shrink-0">
+              {editModal.recordId ? (
+                <button
+                  type="button"
+                  onClick={handleDeleteFromModal}
+                  className="px-4 py-2.5 rounded-2xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-black uppercase text-xs flex items-center space-x-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Hapus Log</span>
+                </button>
+              ) : (
+                <span />
+              )}
+
+              <div className="flex items-center space-x-3">
+                <button
+                  type="button"
+                  onClick={() => setEditModal(null)}
+                  className="px-5 py-2.5 rounded-2xl border border-slate-200 text-slate-700 font-black uppercase text-xs hover:bg-slate-100 cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="px-6 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black uppercase text-xs shadow-md shadow-emerald-700/20 flex items-center space-x-1.5 cursor-pointer"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>Simpan Perubahan</span>
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+        </>
       )}
     </div>
   );

@@ -493,12 +493,47 @@ export async function saveCloudAttendance(record: AttendanceRecord): Promise<voi
   }
 }
 
+export async function batchSaveCloudAttendance(records: AttendanceRecord[]): Promise<void> {
+  if (!Array.isArray(records) || records.length === 0) return;
+  const CHUNK_SIZE = 450;
+  try {
+    for (let i = 0; i < records.length; i += CHUNK_SIZE) {
+      const chunk = records.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      chunk.forEach((rec) => {
+        const docRef = doc(db, ATTENDANCE_COLLECTION, rec.id);
+        batch.set(docRef, stripUndefined(rec));
+      });
+      await batch.commit();
+    }
+  } catch (err) {
+    console.error('[Firestore] Error batch saving attendance records:', err);
+  }
+}
+
 export async function deleteCloudAttendance(id: string): Promise<void> {
   try {
     const docRef = doc(db, ATTENDANCE_COLLECTION, id);
     await deleteDoc(docRef);
   } catch (err) {
     console.error('[Firestore] Error deleting attendance record:', err);
+  }
+}
+
+export async function batchDeleteCloudAttendance(ids: string[]): Promise<void> {
+  if (!Array.isArray(ids) || ids.length === 0) return;
+  const CHUNK_SIZE = 450;
+  try {
+    for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
+      const chunk = ids.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      chunk.forEach((id) => {
+        batch.delete(doc(db, ATTENDANCE_COLLECTION, id));
+      });
+      await batch.commit();
+    }
+  } catch (err) {
+    console.error('[Firestore] Error batch deleting attendance records:', err);
   }
 }
 
@@ -2176,6 +2211,30 @@ export async function deleteCloudTeacherAttendance(recordId: string): Promise<vo
   const path = `${TEACHER_ATTENDANCE_COLLECTION}/${safeId}`;
   try {
     await deleteDoc(doc(db, TEACHER_ATTENDANCE_COLLECTION, safeId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function batchDeleteCloudTeacherAttendance(recordIds: string[]): Promise<void> {
+  const uniqueIds = Array.from(
+    new Set(
+      (recordIds || [])
+        .map((id) => sanitizeFirestoreDocId(id, ''))
+        .filter((id) => id.length > 0)
+    )
+  );
+  if (uniqueIds.length === 0) return;
+  const path = `${TEACHER_ATTENDANCE_COLLECTION}/batch_delete`;
+  try {
+    for (let i = 0; i < uniqueIds.length; i += 25) {
+      const chunk = uniqueIds.slice(i, i + 25);
+      const batch = writeBatch(db);
+      chunk.forEach((safeId) => {
+        batch.delete(doc(db, TEACHER_ATTENDANCE_COLLECTION, safeId));
+      });
+      await batch.commit();
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }

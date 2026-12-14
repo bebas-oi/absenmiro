@@ -43,6 +43,8 @@ import {
   showWarningAlert,
 } from '../utils/alerts';
 import {
+  batchDeleteCloudAttendance,
+  batchSaveCloudAttendance,
   batchSaveCloudExamSchedules,
   batchSaveCloudStudents,
   deleteCloudAchievement,
@@ -91,6 +93,8 @@ import {
   SUPABASE_ANON_KEY,
 } from '../lib/supabase';
 import {
+  batchDeleteSupabaseAttendance,
+  batchSaveSupabaseAttendance,
   batchSaveSupabaseExamSchedules,
   batchSaveSupabaseStudents,
   deleteSupabaseAttendance,
@@ -273,12 +277,30 @@ interface AppContextType {
     },
     silent?: boolean
   ) => boolean;
+  batchUpsertAttendanceForDate: (
+    entries: Array<{
+      studentId: string;
+      date: string;
+      status: AttendanceStatus;
+      type?: AttendanceType;
+      timeIn?: string;
+      timeOut?: string;
+      notes?: string;
+      existingRecord?: AttendanceRecord;
+    }>,
+    silent?: boolean
+  ) => Promise<AttendanceRecord[]>;
   batchUpdateAttendanceStatus: (
     ids: string[],
     status: AttendanceStatus,
     notes?: string
   ) => number;
+  batchUpdateAttendanceRecords: (
+    records: AttendanceRecord[],
+    silent?: boolean
+  ) => Promise<AttendanceRecord[]>;
   deleteAttendanceRecord: (id: string, silent?: boolean) => void;
+  batchDeleteAttendanceRecords: (ids: string[], silent?: boolean) => Promise<number>;
 
   // Student CRUD & Batch Import
   addStudent: (student: Omit<Student, 'id' | 'createdAt'>) => Student;
@@ -2152,6 +2174,124 @@ const normalizeSchoolName = (name?: string): string => {
     [students, attendance, settings, hasRestrictedGuruScope, allowedClassSet]
   );
 
+  const batchUpsertAttendanceForDate = useCallback(
+    async (
+      entries: Array<{
+        studentId: string;
+        date: string;
+        status: AttendanceStatus;
+        type?: AttendanceType;
+        timeIn?: string;
+        timeOut?: string;
+        notes?: string;
+        existingRecord?: AttendanceRecord;
+      }>,
+      silent = false
+    ): Promise<AttendanceRecord[]> => {
+      if (!Array.isArray(entries) || entries.length === 0) return [];
+
+      const studentMap = new Map<string, Student>(students.map((s) => [s.id, s]));
+      const existingByStudentDate = new Map<string, AttendanceRecord>();
+      attendance.forEach((rec) => {
+        if (rec?.studentId && rec?.date) {
+          const key = `${rec.studentId}__${rec.date}`;
+          if (!existingByStudentDate.has(key)) {
+            existingByStudentDate.set(key, rec);
+          }
+        }
+      });
+
+      const savedRecords: AttendanceRecord[] = [];
+      const savedIds = new Set<string>();
+      const baseNow = Date.now();
+
+      entries.forEach((entry, idx) => {
+        const student = studentMap.get(entry.studentId);
+        if (!student || !entry.date) return;
+        if (
+          hasRestrictedGuruScope &&
+          !allowedClassSet.has((student.className || '').toLowerCase())
+        ) {
+          return;
+        }
+
+        const isPresentStatus = entry.status === 'HADIR' || entry.status === 'TERLAMBAT';
+        const defaultTimeIn =
+          entry.status === 'TERLAMBAT'
+            ? `${settings.timeInLate || '07:15'}:00`
+            : `${settings.timeInStandard || '07:00'}:00`;
+
+        const key = `${student.id}__${entry.date}`;
+        const existing = entry.existingRecord || existingByStudentDate.get(key);
+
+        if (existing) {
+          const nextRec: AttendanceRecord = {
+            ...existing,
+            status: entry.status,
+            type: entry.type || existing.type || 'masuk',
+            method: 'MANUAL',
+            timeIn: isPresentStatus
+              ? (entry.timeIn !== undefined ? entry.timeIn.trim() : existing.timeIn) || defaultTimeIn
+              : undefined,
+            timeOut: isPresentStatus
+              ? (entry.timeOut !== undefined ? entry.timeOut.trim() : existing.timeOut) || undefined
+              : undefined,
+            notes:
+              entry.notes !== undefined && entry.notes.trim() !== ''
+                ? entry.notes.trim()
+                : `Absen kelas manual (${entry.status})`,
+          };
+          savedRecords.push(nextRec);
+          savedIds.add(nextRec.id);
+        } else {
+          const newRec: AttendanceRecord = {
+            id: `att-man-${baseNow}-${idx}-${Math.random().toString(36).substring(2, 6)}`,
+            studentId: student.id,
+            nis: student.nis,
+            studentName: student.name,
+            className: student.className,
+            date: entry.date,
+            timeIn: isPresentStatus ? entry.timeIn?.trim() || defaultTimeIn : undefined,
+            timeOut: isPresentStatus ? entry.timeOut?.trim() || undefined : undefined,
+            type: entry.type || 'masuk',
+            status: entry.status,
+            method: 'MANUAL',
+            notes:
+              entry.notes !== undefined && entry.notes.trim() !== ''
+                ? entry.notes.trim()
+                : `Absen kelas manual (${entry.status})`,
+            timestamp: baseNow + idx,
+          };
+          savedRecords.push(newRec);
+          savedIds.add(newRec.id);
+        }
+      });
+
+      if (savedRecords.length === 0) return [];
+
+      const savedByKey = new Map<string, AttendanceRecord>();
+      savedRecords.forEach((r) => savedByKey.set(`${r.studentId}__${r.date}`, r));
+
+      setAttendance((prev) => {
+        const filtered = prev.filter(
+          (r) => !savedIds.has(r.id) && !savedByKey.has(`${r.studentId}__${r.date}`)
+        );
+        return [...savedRecords, ...filtered];
+      });
+
+      await batchSaveCloudAttendance(savedRecords);
+      await batchSaveSupabaseAttendance(savedRecords);
+
+      if (!silent) {
+        showSuccessToast(
+          `${savedRecords.length} data presensi siswa berhasil disimpan sekaligus.`
+        );
+      }
+      return savedRecords;
+    },
+    [students, attendance, settings, hasRestrictedGuruScope, allowedClassSet]
+  );
+
   const batchUpdateAttendanceStatus = useCallback(
     (ids: string[], status: AttendanceStatus, notes?: string) => {
       if (ids.length === 0) return 0;
@@ -2211,12 +2351,9 @@ const normalizeSchoolName = (name?: string): string => {
         }));
 
       const toPersist = snapshotToSave.length > 0 ? snapshotToSave : updatedItems;
-      toPersist.forEach((rec) => {
-        saveCloudAttendance(rec);
-        saveSupabaseAttendance(rec);
-      });
-
       if (toPersist.length > 0) {
+        batchSaveCloudAttendance(toPersist);
+        batchSaveSupabaseAttendance(toPersist);
         showSuccessToast(
           `${toPersist.length} data presensi berhasil diubah menjadi ${status}.`
         );
@@ -2224,6 +2361,43 @@ const normalizeSchoolName = (name?: string): string => {
       return toPersist.length;
     },
     [attendance, settings, hasRestrictedGuruScope, allowedClassSet]
+  );
+
+  const batchUpdateAttendanceRecords = useCallback(
+    async (recordsToUpdate: AttendanceRecord[], silent = false): Promise<AttendanceRecord[]> => {
+      if (!Array.isArray(recordsToUpdate) || recordsToUpdate.length === 0) return [];
+      const allowed = recordsToUpdate
+        .filter(
+          (rec) =>
+            !(
+              hasRestrictedGuruScope &&
+              !allowedClassSet.has((rec.className || '').toLowerCase())
+            )
+        )
+        .map((rec) => ({
+          ...rec,
+          method: 'MANUAL' as const,
+        }));
+
+      if (allowed.length === 0) return [];
+
+      const byId = new Map(allowed.map((r) => [r.id, r]));
+      setAttendance((prev) => {
+        const existingIds = new Set(prev.map((p) => p.id));
+        const updatedPrev = prev.map((rec) => byId.get(rec.id) ?? rec);
+        const newOnes = allowed.filter((r) => !existingIds.has(r.id));
+        return [...newOnes, ...updatedPrev];
+      });
+
+      await batchSaveCloudAttendance(allowed);
+      await batchSaveSupabaseAttendance(allowed);
+
+      if (!silent) {
+        showSuccessToast(`${allowed.length} laporan presensi berhasil diperbarui.`);
+      }
+      return allowed;
+    },
+    [hasRestrictedGuruScope, allowedClassSet]
   );
 
   const deleteAttendanceRecord = useCallback((id: string, silent = false) => {
@@ -2234,6 +2408,21 @@ const normalizeSchoolName = (name?: string): string => {
       showSuccessToast('Data presensi berhasil dihapus.');
     }
   }, []);
+
+  const batchDeleteAttendanceRecords = useCallback(
+    async (ids: string[], silent = false): Promise<number> => {
+      if (!Array.isArray(ids) || ids.length === 0) return 0;
+      const idSet = new Set(ids);
+      setAttendance((prev) => prev.filter((a) => !idSet.has(a.id)));
+      await batchDeleteCloudAttendance(ids);
+      await batchDeleteSupabaseAttendance(ids);
+      if (!silent) {
+        showSuccessToast(`${ids.length} data presensi berhasil dihapus.`);
+      }
+      return ids.length;
+    },
+    []
+  );
 
   // Student CRUD
   const addStudent = useCallback(
@@ -3132,8 +3321,11 @@ const normalizeSchoolName = (name?: string): string => {
         addManualTeacherAttendance,
         updateAttendanceRecord,
         upsertAttendanceForDate,
+        batchUpsertAttendanceForDate,
         batchUpdateAttendanceStatus,
+        batchUpdateAttendanceRecords,
         deleteAttendanceRecord,
+        batchDeleteAttendanceRecords,
         addStudent,
         batchImportStudents,
         batchUpdateStudentPhotos,

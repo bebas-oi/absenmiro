@@ -635,6 +635,19 @@ export async function saveSupabaseAttendance(record: AttendanceRecord): Promise<
   }
 }
 
+export async function batchSaveSupabaseAttendance(records: AttendanceRecord[]): Promise<boolean> {
+  const sb = getSupabaseClient();
+  if (!sb || records.length === 0) return false;
+
+  try {
+    const { error } = await sb.from('attendance').upsert(records.map(mapAttendanceToDb));
+    return !error;
+  } catch (err) {
+    console.error('[Supabase] Batch save attendance error:', err);
+    return false;
+  }
+}
+
 export async function deleteSupabaseAttendance(id: string): Promise<boolean> {
   const sb = getSupabaseClient();
   if (!sb) return false;
@@ -644,6 +657,19 @@ export async function deleteSupabaseAttendance(id: string): Promise<boolean> {
     return !error;
   } catch (err) {
     console.error('[Supabase] Delete attendance error:', err);
+    return false;
+  }
+}
+
+export async function batchDeleteSupabaseAttendance(ids: string[]): Promise<boolean> {
+  const sb = getSupabaseClient();
+  if (!sb || ids.length === 0) return false;
+
+  try {
+    const { error } = await sb.from('attendance').delete().in('id', ids);
+    return !error;
+  } catch (err) {
+    console.error('[Supabase] Batch delete attendance error:', err);
     return false;
   }
 }

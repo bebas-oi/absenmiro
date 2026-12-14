@@ -69,12 +69,12 @@ export const DashboardView: React.FC = () => {
   return (
     <div className="space-y-6 w-full">
       {/* Welcome Banner */}
-      <div className="bg-slate-900 rounded-3xl p-6 sm:p-8 text-white shadow-xl border border-slate-800 relative overflow-hidden">
+      <div className="bg-slate-900 rounded-3xl p-5 sm:p-6 text-white shadow-xl border border-slate-800 relative overflow-hidden">
         <div className="absolute right-0 bottom-0 opacity-5 pointer-events-none">
           <Building className="w-80 h-80 -mr-10 -mb-10 text-white" />
         </div>
 
-        <div className="relative z-10 max-w-2xl">
+        <div className="relative z-10 grid grid-cols-1 justify-items-start lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center gap-x-8">
           <div className="inline-flex items-center space-x-2 px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-black uppercase tracking-wider mb-3 border border-emerald-500/30">
             {isGuru ? (
               <>
@@ -94,7 +94,7 @@ export const DashboardView: React.FC = () => {
               ? `Dashboard Presensi ${currentUser?.assignedClass}`
               : 'Dashboard Presensi Siswa MI Islamiyah Rowosari'}
           </h2>
-          <p className="text-sm text-slate-300 mt-2 leading-relaxed font-medium">
+          <p className="text-sm text-slate-300 mt-1.5 leading-relaxed font-medium max-w-xl">
             {isGuru
               ? `Selamat datang, ${currentUser?.name}. Kehadiran ${currentUser?.assignedClass} hari ini tercatat `
               : 'Pantau kehadiran siswa secara real-time melalui sensor RFID. Kehadiran hari ini tercatat '}
@@ -104,24 +104,24 @@ export const DashboardView: React.FC = () => {
             ({ratePersen}%).
           </p>
 
-          <div className="mt-6 flex flex-wrap gap-3">
+          <div className="mt-5 w-full flex flex-col sm:flex-row sm:flex-wrap lg:mt-0 lg:w-64 lg:flex-col lg:flex-nowrap gap-2.5 lg:col-start-2 lg:row-start-1 lg:row-span-3 lg:self-center lg:justify-self-end">
             <button
               onClick={() => setActiveTab('students')}
-              className="px-5 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black uppercase tracking-wider text-xs sm:text-sm shadow-lg shadow-emerald-900/40 transition-all flex items-center space-x-2 cursor-pointer active:scale-98"
+              className="px-4 py-2.5 rounded-2xl w-full sm:w-auto sm:flex-1 lg:w-full justify-center whitespace-nowrap bg-emerald-600 hover:bg-emerald-500 text-white font-black uppercase tracking-wider text-xs sm:text-sm shadow-lg shadow-emerald-900/40 transition-all flex items-center space-x-2 cursor-pointer active:scale-98"
             >
               <Users className="w-4 h-4" />
               <span>Buka Data Siswa</span>
             </button>
             <button
               onClick={() => setActiveTab('reports')}
-              className="px-5 py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 font-black uppercase tracking-wider text-xs sm:text-sm transition-all cursor-pointer flex items-center space-x-2 active:scale-98"
+              className="px-4 py-2.5 rounded-2xl w-full sm:w-auto sm:flex-1 lg:w-full justify-center whitespace-nowrap bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 font-black uppercase tracking-wider text-xs sm:text-sm transition-all cursor-pointer flex items-center space-x-2 active:scale-98"
             >
               <FileSpreadsheet className="w-4 h-4" />
               <span>Lihat Laporan & Rekap</span>
             </button>
             <button
               onClick={() => setViewMode('landing')}
-              className="px-4 py-3 rounded-2xl bg-slate-800/60 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700 font-black uppercase tracking-wider text-xs sm:text-sm transition-all cursor-pointer flex items-center space-x-1.5"
+              className="px-4 py-2.5 rounded-2xl w-full sm:w-auto sm:flex-1 lg:w-full justify-center whitespace-nowrap bg-slate-800/60 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700 font-black uppercase tracking-wider text-xs sm:text-sm transition-all cursor-pointer flex items-center space-x-1.5"
             >
               <CreditCard className="w-4 h-4 text-emerald-400" />
               <span>Halaman Scan Kiosk</span>

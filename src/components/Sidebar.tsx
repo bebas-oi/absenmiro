@@ -10,10 +10,6 @@ import {
   X,
   ChevronRight,
   ChevronLeft,
-  ArrowUpRight,
-  LogOut,
-  AlertTriangle,
-  Scan,
   FileCheck2,
   TrendingUp,
   Award,
@@ -49,8 +45,6 @@ export const Sidebar: React.FC = () => {
     isGuru,
     accessibleStudents,
     accessibleClasses,
-    setViewMode,
-    logout,
     activeAcademicYear,
     academicYears,
     setActiveAcademicYear,
@@ -58,7 +52,6 @@ export const Sidebar: React.FC = () => {
     importDataFromPreviousYear,
   } = useApp();
 
-  const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [isAddYearModalOpen, setIsAddYearModalOpen] = useState(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [newYearInput, setNewYearInput] = useState('');
@@ -330,17 +323,6 @@ export const Sidebar: React.FC = () => {
     setIsMobileNavOpen(false);
   };
 
-  const handleGoToKiosk = () => {
-    setViewMode('landing');
-    setIsMobileNavOpen(false);
-  };
-
-  const handleConfirmLogout = () => {
-    setShowLogoutConfirm(false);
-    setIsMobileNavOpen(false);
-    logout();
-  };
-
   return (
     <>
       {/* Mobile Backdrop */}
@@ -484,7 +466,7 @@ export const Sidebar: React.FC = () => {
         </div>
 
         {/* 3. MENU UTAMA (Scrollable Area) */}
-        <div className="flex-1 min-h-0 px-2.5 py-2 space-y-1.5 overflow-y-auto">
+        <div className="flex-1 min-h-0 px-2.5 py-2 pb-4 space-y-1.5 overflow-y-auto">
           {!isCollapsed && (
             <div className="px-3 py-1.5 text-[10px] font-black tracking-widest text-slate-400 uppercase">
               Menu Navigasi
@@ -546,65 +528,6 @@ export const Sidebar: React.FC = () => {
               </button>
             );
           })}
-        </div>
-
-        {/* 4. AREA TOMBOL BAWAH (Fixed at bottom with separator) */}
-        <div className="mt-auto shrink-0 p-2.5 pt-3 border-t border-slate-800 bg-slate-950/70 space-y-2">
-          {/* Tombol KEMBALI KE KIOSK */}
-          <button
-            onClick={handleGoToKiosk}
-            title={isCollapsed ? 'Kembali ke Kiosk' : undefined}
-            className={`w-full flex items-center ${
-              isCollapsed ? 'justify-center p-2.5' : 'justify-between px-3.5 py-2.5'
-            } rounded-xl bg-slate-800 hover:bg-emerald-600/20 border border-slate-700 hover:border-emerald-500/50 text-slate-200 hover:text-emerald-300 text-left transition-all duration-150 cursor-pointer group`}
-          >
-            <div className={`flex items-center ${isCollapsed ? 'space-x-0' : 'space-x-2.5'}`}>
-              <div className="p-1.5 rounded-lg bg-slate-700/80 group-hover:bg-emerald-500/20 text-emerald-400 shrink-0">
-                <Scan className="w-4 h-4" />
-              </div>
-              {!isCollapsed && (
-                <div>
-                  <div className="text-xs font-black uppercase tracking-wider">
-                    KEMBALI KE KIOSK
-                  </div>
-                  <div className="text-[10px] text-slate-400 font-medium">
-                    Halaman Scan Publik
-                  </div>
-                </div>
-              )}
-            </div>
-            {!isCollapsed && (
-              <ArrowUpRight className="w-4 h-4 text-slate-400 group-hover:text-emerald-400 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 shrink-0" />
-            )}
-          </button>
-
-          {/* Tombol LOGOUT */}
-          <button
-            onClick={() => setShowLogoutConfirm(true)}
-            title={isCollapsed ? 'Logout' : undefined}
-            className={`w-full flex items-center ${
-              isCollapsed ? 'justify-center p-2.5' : 'justify-between px-3.5 py-2.5'
-            } rounded-xl bg-slate-900 hover:bg-rose-950/40 border border-slate-800 hover:border-rose-800/60 text-slate-300 hover:text-rose-300 text-left transition-all duration-150 cursor-pointer group`}
-          >
-            <div className={`flex items-center ${isCollapsed ? 'space-x-0' : 'space-x-2.5'}`}>
-              <div className="p-1.5 rounded-lg bg-slate-800 group-hover:bg-rose-900/40 text-rose-400 shrink-0">
-                <LogOut className="w-4 h-4" />
-              </div>
-              {!isCollapsed && (
-                <div>
-                  <div className="text-xs font-black uppercase tracking-wider">
-                    LOGOUT
-                  </div>
-                  <div className="text-[10px] text-slate-400 font-medium">
-                    Keluar dari Akun
-                  </div>
-                </div>
-              )}
-            </div>
-            {!isCollapsed && (
-              <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-rose-400 transition-transform group-hover:translate-x-0.5 shrink-0" />
-            )}
-          </button>
         </div>
       </aside>
 
@@ -740,48 +663,6 @@ export const Sidebar: React.FC = () => {
                 className="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black uppercase tracking-wider text-xs shadow-md cursor-pointer"
               >
                 Mulai Import Data
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal Konfirmasi Logout */}
-      {showLogoutConfirm && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-150"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShowLogoutConfirm(false);
-          }}
-        >
-          <div className="bg-white rounded-3xl shadow-2xl max-w-sm w-full p-6 text-center space-y-4 border border-slate-200 animate-in zoom-in-95 duration-150">
-            <div className="w-14 h-14 rounded-full bg-rose-100 border-2 border-rose-400 flex items-center justify-center text-rose-600 mx-auto">
-              <AlertTriangle className="w-7 h-7" />
-            </div>
-
-            <div>
-              <h4 className="text-base sm:text-lg font-black text-slate-900 uppercase tracking-tight">
-                Konfirmasi Logout
-              </h4>
-              <p className="text-xs sm:text-sm text-slate-600 font-medium mt-1">
-                Apakah Anda yakin ingin keluar dari akun {isGuru ? 'Wali Kelas' : 'Admin'}?
-              </p>
-            </div>
-
-            <div className="flex items-center justify-center space-x-3 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowLogoutConfirm(false)}
-                className="flex-1 px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 font-black uppercase tracking-wider text-xs hover:bg-slate-100 transition-colors cursor-pointer"
-              >
-                BATAL
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmLogout}
-                className="flex-1 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black uppercase tracking-wider text-xs shadow-md shadow-rose-700/20 active:scale-98 transition-all cursor-pointer"
-              >
-                LOGOUT
               </button>
             </div>
           </div>

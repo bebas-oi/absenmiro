@@ -63,6 +63,7 @@ import {
   subscribeCloudRombelSchedules,
   subscribeCloudSchoolAssets,
 } from '../services/firestoreService';
+import { generateDistinctRandomAttendanceTimes } from '../utils/attendanceTimeUtils';
 import {
   LESSON_DAYS,
   RombelScheduleWorkspace,
@@ -572,6 +573,7 @@ export const RombelWorkspaceView: React.FC = () => {
     currentUser,
     isGuru,
     upsertAttendanceForDate,
+    batchUpsertAttendanceForDate,
     setActiveTab,
   } = useApp();
 
@@ -2079,20 +2081,24 @@ export const RombelWorkspaceView: React.FC = () => {
     );
     if (!ok) return;
 
-    let count = 0;
-    unmarked.forEach((student) => {
-      const success = upsertAttendanceForDate(
-        {
-          studentId: student.id,
-          date: attendanceDate,
-          status: 'HADIR',
-          notes: 'Absen kelas oleh Wali Kelas',
-        },
-        true
-      );
-      if (success) count += 1;
+    const randomTimes = generateDistinctRandomAttendanceTimes(unmarked.length, {
+      date: attendanceDate,
+      status: 'HADIR',
+      settings,
     });
-    showSuccessToast(`${count} siswa ${selectedClass.name} ditandai HADIR (${attendanceDate}).`);
+
+    const saved = await batchUpsertAttendanceForDate(
+      unmarked.map((student, idx) => ({
+        studentId: student.id,
+        date: attendanceDate,
+        status: 'HADIR' as const,
+        timeIn: randomTimes[idx].timeIn,
+        timeOut: randomTimes[idx].timeOut,
+        notes: 'Absen kelas oleh Wali Kelas',
+      })),
+      true
+    );
+    showSuccessToast(`${saved.length} siswa ${selectedClass.name} ditandai HADIR (${attendanceDate}).`);
   };
 
   const handleSetStudentStatus = (studentId: string, status: AttendanceStatus) => {
