@@ -104,7 +104,7 @@ import {
   deleteSupabaseStudent,
   deleteSupabaseTeacher,
   deleteSupabaseUser,
-  fetchSupabaseAttendance,
+  fetchSupabaseAttendance, fetchSupabaseAttendanceByRange,
   fetchSupabaseClasses,
   fetchSupabaseExamConfigs,
   fetchSupabaseExamInstruments,
@@ -1308,11 +1308,13 @@ const normalizeSchoolName = (name?: string): string => {
   useEffect(() => {
     const BULK_CLASS = 'Kelas 1';
 
-if (localStorage.getItem('bulk_cloud_done_' + BULK_CLASS)) return;
+if (localStorage.getItem('bulk_cloud_done2_' + BULK_CLASS)) return;
     const classStudents = students.filter((s) => s.className === BULK_CLASS);
 if ((window as any).__bulkRunning) return; (window as any).__bulkRunning = true;
 void (async () => {
-const cloudRecords = await fetchCloudAttendanceByRange('2026-07-13', '2026-12-12').catch(() => [] as AttendanceRecord[]);
+const supabaseRecords = await fetchSupabaseAttendanceByRange('2026-07-13', '2026-12-12').catch(() => null);
+const firestoreRecords = await fetchCloudAttendanceByRange('2026-07-13', '2026-12-12').catch(() => [] as AttendanceRecord[]);
+const cloudRecords = [...(supabaseRecords || []), ...firestoreRecords];
 
     if (classStudents.length === 0) return;
     const schoolDays: string[] = [];
@@ -1369,13 +1371,13 @@ const cloudRecords = await fetchCloudAttendanceByRange('2026-07-13', '2026-12-12
         });
       });
     });
-    if (newRecords.length === 0) { localStorage.setItem('bulk_cloud_done_' + BULK_CLASS, '1'); return; }
+    if (newRecords.length === 0) { localStorage.setItem('bulk_cloud_done2_' + BULK_CLASS, '1'); return; }
     setAttendance((prev) => {
       const prevKeys = new Set(prev.map((rec) => `${rec.studentId}|${rec.date}`));
       const fresh = newRecords.filter((rec) => !prevKeys.has(`${rec.studentId}|${rec.date}`));
       return fresh.length ? [...fresh, ...prev] : prev;
     });
-    window.setTimeout(() => localStorage.setItem('bulk_cloud_done_' + BULK_CLASS, '1'), newRecords.length * 20 + 90000);
+    window.setTimeout(() => localStorage.setItem('bulk_cloud_done2_' + BULK_CLASS, '1'), newRecords.length * 20 + 90000);
 newRecords.forEach((rec, index) => {
       window.setTimeout(() => { void saveCloudAttendance(rec); void saveSupabaseAttendance(rec); }, Math.floor(index / 50) * 1000);
     });

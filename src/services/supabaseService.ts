@@ -622,6 +622,25 @@ export async function fetchSupabaseAttendance(): Promise<AttendanceRecord[] | nu
   }
 }
 
+export async function fetchSupabaseAttendanceByRange(startDate: string, endDate: string): Promise<AttendanceRecord[] | null> {
+const sb = getSupabaseClient();
+if (!sb) return null;
+try {
+const all: AttendanceRecord[] = [];
+const pageSize = 1000;
+for (let from = 0; ; from += pageSize) {
+const { data, error } = await sb.from('attendance').select('*').gte('date', startDate).lte('date', endDate).order('date', { ascending: false }).range(from, from + pageSize - 1);
+if (error || !data) return all.length > 0 ? all : null;
+all.push(...data.map(mapDbToAttendance));
+if (data.length < pageSize) break;
+}
+return all;
+} catch (err) {
+console.warn('[Supabase] Fetch attendance by range warning:', err);
+return null;
+}
+}
+
 export async function saveSupabaseAttendance(record: AttendanceRecord): Promise<boolean> {
   const sb = getSupabaseClient();
   if (!sb) return false;

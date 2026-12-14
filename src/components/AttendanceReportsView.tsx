@@ -25,6 +25,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { AttendanceRecord, AttendanceStatus } from '../types';
 import { fetchCloudAttendanceByRange, isFirestoreQuotaError } from '../services/firestoreService';
+import { fetchSupabaseAttendanceByRange } from '../services/supabaseService';
 import {
   generateDistinctRandomAttendanceTimes,
   getScheduledTimeOutBase,
@@ -337,7 +338,8 @@ export const AttendanceReportsView: React.FC = () => {
           setLoadingPeriodRange(label);
         }
         try {
-          const fetchedItems = await fetchCloudAttendanceByRange(rangeStart, rangeEnd);
+          const supabaseItems = await fetchSupabaseAttendanceByRange(rangeStart, rangeEnd).catch(() => null);
+const fetchedItems = supabaseItems && supabaseItems.length > 0 ? supabaseItems : await fetchCloudAttendanceByRange(rangeStart, rangeEnd);
           if (kind === 'year') {
             fetchedYearsRef.current.add(key);
           } else if (kind === 'month') {
