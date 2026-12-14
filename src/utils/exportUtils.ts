@@ -93,7 +93,62 @@ export function exportAttendanceToExcel(
   XLSX.writeFile(wb, fileName);
 }
 
-export function printFormalReport(
+export function printFormalReport(records: AttendanceRecord[], title: string, settings: SchoolSettings, filterInfo: { period: string; classFilter: string; homeroomTeacherName?: string; startDate?: string; endDate?: string; studentName?: string; nis?: string }) {
+  const codeOf = (s: string) => s === 'HADIR' ? 'H' : s === 'TERLAMBAT' ? 'T' : s === 'IZIN' ? 'I' : s === 'SAKIT' ? 'S' : 'A';
+  const dates = records.map(r => r.date).filter(Boolean).sort();
+  const start = filterInfo.startDate || dates[0] || new Date().toISOString().slice(0, 10);
+  const end = filterInfo.endDate || dates[dates.length - 1] || start;
+  const byKey = new Map<string, string>();
+  const studentsMap = new Map<string, { name: string; nis: string }>();
+  const datesWithData = new Set<string>();
+  records.forEach(r => { byKey.set((r.studentId || r.studentName) + '|' + r.date, codeOf(r.status)); studentsMap.set(r.studentId || r.studentName, { name: r.studentName, nis: r.nis || '' }); datesWithData.add(r.date); });
+  const students = Array.from(studentsMap.entries()).sort((a, b) => a[1].name.localeCompare(b[1].name));
+  const monthNames = ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
+  const dayNames = ['Mg','Sn','Sl','Rb','Km','Jm','Sb'];
+  const pad = (n: number) => String(n).padStart(2, '0');
+  let sheets = '';
+  const cur = new Date(start.slice(0, 7) + '-01T00:00:00');
+  const last = new Date(end.slice(0, 7) + '-01T00:00:00');
+  while (cur <= last) {
+    const y = cur.getFullYear(), m = cur.getMonth();
+    const dim = new Date(y, m + 1, 0).getDate();
+    const iso = (d: number) => y + '-' + pad(m + 1) + '-' + pad(d);
+    const KALDIK_LIBUR = new Set(['2026-08-17','2026-08-25','2026-12-25']); const isOff = (d: number) => { const dt = new Date(y, m, d); const s = iso(d); return dt.getDay() === 0 || KALDIK_LIBUR.has(s) || s < '2026-07-13' || (s >= '2026-12-21' && s <= '2027-01-02') || (s >= start && s <= end && !datesWithData.has(s)); };
+    const offList: string[] = [];
+    for (let d = 1; d <= dim; d++) { const s = iso(d); if (s >= start && s <= end && isOff(d)) offList.push(pad(d) + '/' + pad(m + 1) + '/' + y + (new Date(y, m, d).getDay() === 0 ? ' (Minggu)' : ' (libur kaldik)')); }
+    let head = '<th style="width:24px">No</th><th style="width:175px;text-align:left">Nama Siswa</th>';
+    for (let d = 1; d <= dim; d++) { const s = iso(d); const off = isOff(d) || s < start || s > end; head += '<th class="' + (off ? 'off' : '') + '">' + d + '<br><span>' + dayNames[new Date(y, m, d).getDay()] + '</span></th>'; }
+    head += '<th>H</th><th>T</th><th>I</th><th>S</th><th>A</th><th>Jml</th>';
+    let rows = '';
+    students.forEach(([key, st], idx) => {
+      const tot: Record<string, number> = { H: 0, T: 0, I: 0, S: 0, A: 0 };
+      let cells = '';
+      for (let d = 1; d <= dim; d++) { const s = iso(d); const off = isOff(d) || s < start || s > end; const c = off ? '' : (byKey.get(key + '|' + s) || ''); if (c) tot[c]++; cells += '<td class="' + (off ? 'off' : '') + ' c' + c + '">' + c + '</td>'; }
+      const jml = tot.H + tot.T + tot.I + tot.S + tot.A;
+      rows += '<tr><td>' + (idx + 1) + '</td><td class="name">' + st.name + '</td>' + cells + '<td><b>' + tot.H + '</b></td><td><b>' + tot.T + '</b></td><td><b>' + tot.I + '</b></td><td><b>' + tot.S + '</b></td><td><b>' + tot.A + '</b></td><td><b>' + jml + '</b></td></tr>';
+    });
+    sheets += '<section class="sheet"><div class="kop"><div class="kop1">MADRASAH IBTIDAIYAH ISLAMIYAH ROWOSARI</div><div class="kop2">Laporan Presensi Siswa Per Bulan</div></div>'
+      + '<div class="meta"><span>Kelas: <b>' + filterInfo.classFilter + '</b></span>' + (filterInfo.homeroomTeacherName ? '<span>Wali Kelas: <b>' + filterInfo.homeroomTeacherName + '</b></span>' : '') + '<span>Bulan: <b>' + monthNames[m] + ' ' + y + '</b></span><span>Periode: <b>' + formatDateDMY(start) + ' s/d ' + formatDateDMY(end) + '</b></span></div>'
+      + '<div class="legend">Keterangan: <b>H</b>=Hadir &nbsp;<b>T</b>=Terlambat &nbsp;<b>I</b>=Izin &nbsp;<b>S</b>=Sakit &nbsp;<b>A</b>=Alfa &nbsp;|&nbsp; Kolom arsir = Minggu/libur kaldik/di luar periode</div>'
+      + '<table><thead><tr>' + head + '</tr></thead><tbody>' + rows + '</tbody></table>'
+      + '<div class="kaldik">Keterangan kaldik ' + monthNames[m] + ' ' + y + ': ' + (offList.length ? offList.join(', ') : 'tidak ada hari libur dalam periode ini') + '. ' + (({'2026-7':'Tanggal sebelum 13/07/2026 belum awal tahun ajaran. 13/07/2026 Awal Masuk Tahun Ajaran 2026/2027. 13/07/2026-18/07/2026 Pengenalan Lingkungan Madrasah.','2026-8':'17/08/2026 Hari Kemerdekaan Indonesia (libur). 25/08/2026 Maulid Nabi Muhammad saw. (libur).','2026-11':'23/11/2026-05/12/2026 Rentang ASAS Gasal.','2026-12':'23/11/2026-05/12/2026 Rentang ASAS Gasal. 18 atau 19/12/2026 Penyerahan Laporan Hasil Belajar Semester Gasal. 21/12/2026-02/01/2027 Libur Semester Gasal. 25/12/2026 Hari Raya Natal.'} as Record<string,string>)[y + '-' + (m + 1)] || '') + ' Sumber: Kaldik Madrasah 2026/2027 Pendis (Kepdirjen Pendis No. 4860 Tahun 2026).</div>'
+      + '<div class="signs"><div class="sign"><p>Mengetahui,</p><p><b>Kepala Madrasah</b></p><div class="space"></div><p class="nm">' + (settings.headmaster || '') + '</p><p>NIP. ' + (settings.headmasterNip || '-') + '</p></div>'
+      + '<div class="sign"><p>Rowosari, ' + formatDateDMY(new Date().toISOString()) + '</p><p><b>Wali Kelas</b></p><div class="space"></div><p class="nm">' + (filterInfo.homeroomTeacherName || '—') + '</p></div></div></section>';
+    cur.setMonth(cur.getMonth() + 1);
+  }
+  const html = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Laporan Presensi Siswa - MI Islamiyah Rowosari</title><style>'
+    + '@page{size:A4 landscape;margin:7mm}*{box-sizing:border-box}body{font-family:Arial,sans-serif;color:#0f172a;margin:0}'
+    + '.sheet{page-break-after:always;padding:2mm}.sheet:last-child{page-break-after:auto}'
+    + '.kop{text-align:center;border-bottom:3px double #0f172a;padding-bottom:5px;margin-bottom:6px}.kop1{font-size:16px;font-weight:800;letter-spacing:.5px}.kop2{font-size:12px;font-weight:700;text-transform:uppercase}'
+    + '.meta{display:flex;gap:18px;flex-wrap:wrap;font-size:10.5px;margin-bottom:3px}.legend{font-size:9.5px;margin-bottom:5px}'
+    + 'table{border-collapse:collapse;width:100%;table-layout:fixed}th,td{border:1px solid #475569;text-align:center;font-size:8.5px;padding:2px 0;line-height:1.15;white-space:nowrap;overflow:hidden}'
+    + 'th{background:#e2e8f0}th span{font-size:6.5px;font-weight:400}td.name{text-align:left;padding-left:4px;font-size:8.5px}'
+    + '.off{background:#cbd5e1;color:#64748b}.cT{color:#b45309;font-weight:700}.cI{color:#1d4ed8;font-weight:700}.cS{color:#7c3aed;font-weight:700}.cA{color:#dc2626;font-weight:800}'
+    + '.kaldik{font-size:9px;margin-top:5px}.signs{display:flex;justify-content:space-between;margin-top:8px;font-size:10.5px}.sign{width:240px;text-align:center}.sign p{margin:1px 0}.space{height:42px}.nm{font-weight:800;text-decoration:underline}'
+    + '</style></head><body>' + sheets + '</body></html>';
+  printHtmlDocument(html);
+}
+function printFormalReportOld(
   records: AttendanceRecord[],
   title: string,
   settings: SchoolSettings,
