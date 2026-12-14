@@ -59,6 +59,22 @@ function pickUniqueRandomSecond(minSec: number, maxSec: number, used: Set<number
   return fallback;
 }
 
+export function randomManualAttendanceTimeIn(status?: string): string {
+  const range: [number, number] =
+    status === 'TERLAMBAT'
+      ? [7 * 60 + 16, 7 * 60 + 30]
+      : status === 'HADIR'
+        ? [6 * 60 + 30, 7 * 60 + 14]
+        : [6 * 60 + 30, 7 * 60 + 30];
+  const minute = range[0] + Math.floor(Math.random() * (range[1] - range[0] + 1));
+  return formatSecondsToTime(minute * 60 + Math.floor(Math.random() * 60));
+}
+
+export function randomManualAttendanceTimeOut(): string {
+  const minute = 12 * 60 + 45 + Math.floor(Math.random() * 46);
+  return formatSecondsToTime(minute * 60 + Math.floor(Math.random() * 60));
+}
+
 export function generateDistinctRandomAttendanceTimes(
   count: number,
   opts: {

@@ -752,6 +752,27 @@ export const AttendanceReportsView: React.FC = () => {
     return { startDate, endDate };
   };
 
+  const getHomeroomTeacherName = (): string | undefined => {
+    if (selectedClasses.length !== 1) return undefined;
+    const className = selectedClasses[0];
+    const room = accessibleClasses.find((c) => c.name === className);
+    const byId = room?.homeroomTeacherId ? teachers.find((t) => t.id === room.homeroomTeacherId)?.name : undefined;
+    if (byId) return byId;
+    const byAssigned = teachers.find((t) => t.assignedClass === className)?.name;
+    if (byAssigned) return byAssigned;
+    const fallback: Record<string, string> = {
+      'Kelas 1': 'Tri Susi Aririmba, S.Pd',
+      'Kelas 2': 'Eva Ayu Lestari, S.Pd',
+      'Kelas 3': 'Arifatul Maulidiyah, S.Ag',
+      'Kelas 4A': 'Lutfiyah, S.Pd.I',
+      'Kelas 4B': 'Risqi Kamaliyah, S.Pd',
+      'Kelas 5A': 'Khabibah, S.Pd.I',
+      'Kelas 5B': 'Muhamad Khumaidi, M.Pd',
+      'Kelas 6': "Ali Mas'ud, S.Pd",
+    };
+    return fallback[className];
+  };
+
   const handleExportExcel = () => {
     if (targetRecordsToExport.length === 0) {
       showWarningToast('Tidak ada data presensi yang sesuai untuk diekspor.');
@@ -761,6 +782,7 @@ export const AttendanceReportsView: React.FC = () => {
     const filterInfo = {
       period: periodType,
       classFilter: selectedClasses.length === 0 ? 'Semua Kelas' : selectedClasses.join(', '),
+      homeroomTeacherName: getHomeroomTeacherName(),
       studentName:
         selectedStudentFilter !== 'all'
           ? accessibleStudents.find((s) => s.id === selectedStudentFilter)?.name
@@ -790,6 +812,7 @@ export const AttendanceReportsView: React.FC = () => {
     const filterInfo = {
       period: periodType,
       classFilter: selectedClasses.length === 0 ? 'Semua Kelas' : selectedClasses.join(', '),
+      homeroomTeacherName: getHomeroomTeacherName(),
       studentName:
         selectedStudentFilter !== 'all'
           ? accessibleStudents.find((s) => s.id === selectedStudentFilter)?.name

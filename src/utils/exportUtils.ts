@@ -9,7 +9,7 @@ export function exportAttendanceToExcel(
   students: Student[],
   filterInfo: {
     period: string;
-    classFilter: string;
+    classFilter: string;    homeroomTeacherName?: string;
     startDate?: string;
     endDate?: string;
     studentName?: string;
@@ -90,7 +90,7 @@ export function printFormalReport(
   settings: SchoolSettings,
   filterInfo: {
     period: string;
-    classFilter: string;
+    classFilter: string;    homeroomTeacherName?: string;
     startDate?: string;
     endDate?: string;
     studentName?: string;
@@ -321,7 +321,7 @@ export function printFormalReport(
         <p style="font-size: 11px; margin: 3px 0 0 0; color: #475569;">
           Periode: <strong>${filterInfo.period.toUpperCase()}</strong> ${
             filterInfo.startDate ? `(${filterInfo.startDate} s/d ${filterInfo.endDate})` : ''
-          } | Kelas: <strong>${filterInfo.classFilter}</strong> ${
+          } | Kelas: <strong>${filterInfo.classFilter}</strong>${filterInfo.homeroomTeacherName ? ` | Wali Kelas: <strong>${filterInfo.homeroomTeacherName}</strong>` : ''} ${
             filterInfo.studentName ? `| Siswa: <strong>${filterInfo.studentName} (${filterInfo.nis || ''})</strong>` : ''
           }
         </p>

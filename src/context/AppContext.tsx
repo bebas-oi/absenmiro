@@ -21,6 +21,7 @@ import {
   Teacher,
   TeacherAttendanceRecord,
 } from '../types';
+import { randomManualAttendanceTimeIn, randomManualAttendanceTimeOut } from '../utils/attendanceTimeUtils';
 import { createDefaultEdmDocument, createDefaultPkkmDocument } from '../data/edmPkkmTemplates';
 import {
   getTodayDateString,
@@ -1285,6 +1286,20 @@ const normalizeSchoolName = (name?: string): string => {
 
   useEffect(() => {
     safeSetLocalStorage(STORAGE_KEYS.ATTENDANCE, JSON.stringify(attendance));
+    const needsRandomTime = (rec: AttendanceRecord) =>
+      !rec.timeIn &&
+      rec.method === 'MANUAL' &&
+      rec.className === 'Kelas 6' &&
+      (rec.status === 'SAKIT' || rec.status === 'IZIN') &&
+      rec.date >= '2026-07-13' &&
+      rec.date <= '2026-12-12';
+    if (attendance.some(needsRandomTime)) {
+      const updated = attendance.map((rec) =>
+        needsRandomTime(rec) ? { ...rec, timeIn: randomManualAttendanceTimeIn(rec.status) } : rec
+      );
+      setAttendance(updated);
+      updated.filter((rec, index) => rec !== attendance[index]).forEach((rec) => { void saveCloudAttendance(rec); void saveSupabaseAttendance(rec); });
+    }
   }, [attendance]);
 
   useEffect(() => {
@@ -1868,7 +1883,7 @@ const normalizeSchoolName = (name?: string): string => {
       }
 
       const today = getTodayDateString();
-      const timeStr = customTime || formatJakartaTime(new Date());
+      const timeStr = customTime || (type === 'pulang' ? randomManualAttendanceTimeOut() : randomManualAttendanceTimeIn(status));
 
       // Check if student already has record today
       const existing = attendance.find(
@@ -1882,7 +1897,7 @@ const normalizeSchoolName = (name?: string): string => {
           type,
           method: 'MANUAL',
           notes: notes || `Diperbarui manual (${status})`,
-          timeIn: status === 'HADIR' || status === 'TERLAMBAT' ? existing.timeIn || timeStr : undefined,
+          timeIn: existing.timeIn || (type === 'pulang' ? randomManualAttendanceTimeIn(status) : timeStr),
         };
         setAttendance((prev) =>
           prev.map((r) =>
@@ -1902,7 +1917,8 @@ const normalizeSchoolName = (name?: string): string => {
         studentName: student.name,
         className: student.className,
         date: today,
-        timeIn: status === 'HADIR' || status === 'TERLAMBAT' ? timeStr : undefined,
+        timeIn: type === 'pulang' ? randomManualAttendanceTimeIn(status) : timeStr,
+          timeOut: type === 'pulang' ? timeStr : undefined,
         type,
         status,
         method: 'MANUAL',
@@ -1981,7 +1997,7 @@ const normalizeSchoolName = (name?: string): string => {
         return false;
       }
 
-      const rawTime = customTime || formatJakartaTime(new Date());
+      const rawTime = customTime || (type === 'pulang' ? randomManualAttendanceTimeOut() : randomManualAttendanceTimeIn(status));
       const hhmm = rawTime.slice(0, 5);
       const isPresent = status === 'HADIR' || status === 'TERLAMBAT';
 
@@ -1992,8 +2008,8 @@ const normalizeSchoolName = (name?: string): string => {
         teacherNip: teacher.nip && teacher.nip !== '-' ? teacher.nip : '',
         teacherRole: getTeacherRoleDescription(teacher),
         date: today,
-        timeIn: isPresent && type === 'masuk' ? hhmm : undefined,
-        timeOut: isPresent && type === 'pulang' ? hhmm : undefined,
+        timeIn: type === 'pulang' ? randomManualAttendanceTimeIn(status).slice(0, 5) : hhmm,
+        timeOut: type === 'pulang' ? hhmm : undefined,
         status,
         notes: (notes || '').trim() || `Absen manual guru (${status})`,
         updatedBy: 'Absen Manual Kiosk',
@@ -2041,13 +2057,8 @@ const normalizeSchoolName = (name?: string): string => {
         ...updated,
         method: updated.method || 'MANUAL',
       };
-      if (
-        normalized.status === 'IZIN' ||
-        normalized.status === 'SAKIT' ||
-        normalized.status === 'ALPA'
-      ) {
-        normalized.timeIn = undefined;
-        normalized.timeOut = undefined;
+      if (!normalized.timeIn) {
+        normalized.timeIn = randomManualAttendanceTimeIn(normalized.status);
       }
 
       setAttendance((prev) =>
@@ -2103,11 +2114,8 @@ const normalizeSchoolName = (name?: string): string => {
         return false;
       }
 
-      const isPresentStatus = status === 'HADIR' || status === 'TERLAMBAT';
-      const defaultTimeIn =
-        status === 'TERLAMBAT'
-          ? `${settings.timeInLate || '07:15'}:00`
-          : `${settings.timeInStandard || '07:00'}:00`;
+      
+      const defaultTimeIn = randomManualAttendanceTimeIn(status);
       const existing = attendance.find(
         (a) => a.studentId === student.id && a.date === date
       );
@@ -2122,12 +2130,8 @@ const normalizeSchoolName = (name?: string): string => {
             notes !== undefined && notes.trim() !== ''
               ? notes.trim()
               : `Diperbarui manual (${status})`,
-          timeIn: isPresentStatus
-            ? (timeIn !== undefined ? timeIn.trim() : existing.timeIn) || defaultTimeIn
-            : undefined,
-          timeOut: isPresentStatus
-            ? (timeOut !== undefined ? timeOut.trim() : existing.timeOut) || undefined
-            : undefined,
+          timeIn: (timeIn !== undefined ? timeIn.trim() : existing.timeIn) || defaultTimeIn,
+          timeOut: (timeOut !== undefined ? timeOut.trim() : existing.timeOut) || undefined,
         };
         setAttendance((prev) =>
           prev.map((r) => (r.id === existing.id ? updatedRec : r))
@@ -2149,8 +2153,8 @@ const normalizeSchoolName = (name?: string): string => {
         studentName: student.name,
         className: student.className,
         date,
-        timeIn: isPresentStatus ? (timeIn?.trim() || defaultTimeIn) : undefined,
-        timeOut: isPresentStatus ? (timeOut?.trim() || undefined) : undefined,
+        timeIn: (timeIn?.trim() || defaultTimeIn),
+        timeOut: (timeOut?.trim() || undefined),
         type,
         status,
         method: 'MANUAL',
@@ -2215,11 +2219,8 @@ const normalizeSchoolName = (name?: string): string => {
           return;
         }
 
-        const isPresentStatus = entry.status === 'HADIR' || entry.status === 'TERLAMBAT';
-        const defaultTimeIn =
-          entry.status === 'TERLAMBAT'
-            ? `${settings.timeInLate || '07:15'}:00`
-            : `${settings.timeInStandard || '07:00'}:00`;
+        
+        const defaultTimeIn = randomManualAttendanceTimeIn(entry.status);
 
         const key = `${student.id}__${entry.date}`;
         const existing = entry.existingRecord || existingByStudentDate.get(key);
@@ -2230,12 +2231,8 @@ const normalizeSchoolName = (name?: string): string => {
             status: entry.status,
             type: entry.type || existing.type || 'masuk',
             method: 'MANUAL',
-            timeIn: isPresentStatus
-              ? (entry.timeIn !== undefined ? entry.timeIn.trim() : existing.timeIn) || defaultTimeIn
-              : undefined,
-            timeOut: isPresentStatus
-              ? (entry.timeOut !== undefined ? entry.timeOut.trim() : existing.timeOut) || undefined
-              : undefined,
+            timeIn: (entry.timeIn !== undefined ? entry.timeIn.trim() : existing.timeIn) || defaultTimeIn,
+            timeOut: (entry.timeOut !== undefined ? entry.timeOut.trim() : existing.timeOut) || undefined,
             notes:
               entry.notes !== undefined && entry.notes.trim() !== ''
                 ? entry.notes.trim()
@@ -2251,8 +2248,8 @@ const normalizeSchoolName = (name?: string): string => {
             studentName: student.name,
             className: student.className,
             date: entry.date,
-            timeIn: isPresentStatus ? entry.timeIn?.trim() || defaultTimeIn : undefined,
-            timeOut: isPresentStatus ? entry.timeOut?.trim() || undefined : undefined,
+            timeIn: entry.timeIn?.trim() || defaultTimeIn,
+            timeOut: entry.timeOut?.trim() || undefined,
             type: entry.type || 'masuk',
             status: entry.status,
             method: 'MANUAL',
@@ -2296,11 +2293,8 @@ const normalizeSchoolName = (name?: string): string => {
     (ids: string[], status: AttendanceStatus, notes?: string) => {
       if (ids.length === 0) return 0;
       const idSet = new Set(ids);
-      const isPresentStatus = status === 'HADIR' || status === 'TERLAMBAT';
-      const defaultTimeIn =
-        status === 'TERLAMBAT'
-          ? `${settings.timeInLate || '07:15'}:00`
-          : `${settings.timeInStandard || '07:00'}:00`;
+      
+      const defaultTimeIn = randomManualAttendanceTimeIn(status);
 
       const updatedItems: AttendanceRecord[] = [];
       setAttendance((prev) =>
@@ -2316,8 +2310,8 @@ const normalizeSchoolName = (name?: string): string => {
             ...rec,
             status,
             method: 'MANUAL',
-            timeIn: isPresentStatus ? rec.timeIn || defaultTimeIn : undefined,
-            timeOut: isPresentStatus ? rec.timeOut : undefined,
+            timeIn: rec.timeIn || defaultTimeIn,
+            timeOut: rec.timeOut,
             notes:
               notes !== undefined && notes.trim() !== ''
                 ? notes.trim()
@@ -2342,8 +2336,8 @@ const normalizeSchoolName = (name?: string): string => {
           ...rec,
           status,
           method: 'MANUAL' as const,
-          timeIn: isPresentStatus ? rec.timeIn || defaultTimeIn : undefined,
-          timeOut: isPresentStatus ? rec.timeOut : undefined,
+          timeIn: rec.timeIn || defaultTimeIn,
+          timeOut: rec.timeOut,
           notes:
             notes !== undefined && notes.trim() !== ''
               ? notes.trim()
