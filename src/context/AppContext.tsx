@@ -1418,7 +1418,7 @@ newRecords.forEach((rec, index) => {
     preserved = Array.from(preservedMap.values());
     try { localStorage.setItem('bulk_preserved_old_v1', JSON.stringify(preserved)); } catch {}
     const existing = new Set<string>();
-    [...preserved, ...attendance].forEach((r) => { if (r.date >= '2026-07-13' && r.date <= '2026-12-12') existing.add(`${r.studentId}|${r.date}`); });
+    preserved.forEach((r) => { if (r.date >= '2026-07-13' && r.date <= '2026-12-12') existing.add(`${r.studentId}|${r.date}`); });
     const newRecords: any[] = [];
     students.forEach((student) => {
       const isK6 = student.className === 'Kelas 6';
@@ -1434,7 +1434,7 @@ newRecords.forEach((rec, index) => {
           studentName: student.name,
           className: student.className,
           date,
-          timeIn: clock(r, 6 * 60 + 30, status === 'HADIR' ? 7 * 60 + 14 : status === 'TERLAMBAT' ? 7 * 60 + 30 : 7 * 60 + 30),
+          timeIn: clock(r, status === 'TERLAMBAT' ? 7 * 60 + 16 : 6 * 60 + 30, status === 'HADIR' ? 7 * 60 + 14 : 7 * 60 + 30),
           timeOut: status === 'HADIR' || status === 'TERLAMBAT' ? clock(r, 12 * 60 + 45, 13 * 60 + 30) : undefined,
           type: 'masuk',
           status,
@@ -1445,13 +1445,14 @@ newRecords.forEach((rec, index) => {
       });
     });
     setAttendance((prev) => {
-      const keys = new Set(prev.map((rec) => `${rec.studentId}|${rec.date}`));
+      const base = prev.filter((rec) => !(String(rec.id).startsWith('att-man-') && rec.date >= '2026-07-13' && rec.date <= '2026-12-12'));
+      const keys = new Set(base.map((rec) => `${rec.studentId}|${rec.date}`));
       const add = [...preserved, ...newRecords].filter((rec) => !keys.has(`${rec.studentId}|${rec.date}`));
-      return add.length ? [...prev, ...add] : prev;
+      return [...base, ...add];
     });
     try {
       const key = 'mi_rowosari_teacher_attendance_v1';
-      const old = JSON.parse(localStorage.getItem(key) || '[]');
+      const old = JSON.parse(localStorage.getItem(key) || '[]').filter((r: any) => !(String(r.id).startsWith('tatt-man-') && r.date >= '2026-07-13' && r.date <= '2026-12-12'));
       const tKeys = new Set(old.map((r: any) => `${r.teacherId}|${r.date}`));
       const tNew: any[] = [];
       teachers.forEach((t) => {
@@ -1467,7 +1468,7 @@ newRecords.forEach((rec, index) => {
             teacherNip: (t as any).nip || '',
             teacherRole: (t as any).role || '',
             date,
-            timeIn: clock(r, 6 * 60 + 30, status === 'HADIR' ? 7 * 60 + 14 : 7 * 60 + 30),
+            timeIn: clock(r, status === 'TERLAMBAT' ? 7 * 60 + 16 : 6 * 60 + 30, status === 'HADIR' ? 7 * 60 + 14 : 7 * 60 + 30),
             timeOut: status === 'HADIR' || status === 'TERLAMBAT' ? clock(r, 12 * 60 + 45, 13 * 60 + 30) : undefined,
             status,
             method: 'MANUAL',
