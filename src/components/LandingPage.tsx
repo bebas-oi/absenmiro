@@ -10,6 +10,7 @@ import {
   AlertTriangle,
   UserCheck,
   Hand,
+  Clock,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { ManualAttendanceModal } from './ManualAttendanceModal';
@@ -435,8 +436,8 @@ export const LandingPage: React.FC = () => {
                   </div>
                 )}
 
-                {/* Case 3: Sudah Absen Hari Ini */}
-                {currentScanResult.type === 'already_scanned' && currentScanResult.student && (
+                {/* Case 3: Sudah Absen Hari Ini (Siswa atau Guru) */}
+                {currentScanResult.type === 'already_scanned' && (currentScanResult.student || currentScanResult.teacher) && (
                   <div className="space-y-4 py-3">
                     <div className="w-14 h-14 rounded-full bg-amber-100 border-2 border-amber-400 flex items-center justify-center text-amber-600 mx-auto">
                       <AlertTriangle className="w-8 h-8" />
@@ -446,10 +447,19 @@ export const LandingPage: React.FC = () => {
                         ANDA SUDAH ABSEN HARI INI
                       </h3>
                       <div className="text-base font-black text-slate-900 uppercase mt-1">
-                        {currentScanResult.student.name}
+                        {currentScanResult.student?.name || currentScanResult.teacher?.name}
                       </div>
                       <p className="text-xs text-slate-600 font-semibold mt-1">
-                        <strong className="text-emerald-700">{currentScanResult.student.className}</strong> • Absensi pertama:{' '}
+                        <strong className="text-emerald-700">
+                          {currentScanResult.student
+                            ? currentScanResult.student.className
+                            : currentScanResult.teacher?.assignedSubject
+                            ? `Guru ${currentScanResult.teacher.assignedSubject}`
+                            : currentScanResult.teacher?.assignedClass
+                            ? `Wali ${currentScanResult.teacher.assignedClass}`
+                            : 'Dewan Guru'}
+                        </strong>{' '}
+                        • Absensi pertama:{' '}
                         <strong className="text-slate-900 font-sans">{currentScanResult.timeString} WIB</strong>
                       </p>
                     </div>
@@ -461,6 +471,41 @@ export const LandingPage: React.FC = () => {
                         className="text-amber-800 hover:text-amber-900 font-black underline cursor-pointer"
                       >
                         Lanjutkan Scan
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Case 4: Scan Terlalu Awal (Sebelum Rentang Bisa Scan Sebelum) */}
+                {currentScanResult.type === 'too_early' && (
+                  <div className="space-y-4 py-3">
+                    <div className="w-14 h-14 rounded-full bg-amber-100 border-2 border-amber-400 flex items-center justify-center text-amber-600 mx-auto">
+                      <Clock className="w-8 h-8" />
+                    </div>
+                    <div>
+                      <h3 className="text-lg sm:text-xl font-black text-amber-800 uppercase tracking-tight">
+                        SCAN BELUM DIBUKA
+                      </h3>
+                      {(currentScanResult.student || currentScanResult.teacher) && (
+                        <div className="text-base font-black text-slate-900 uppercase mt-1">
+                          {currentScanResult.student?.name || currentScanResult.teacher?.name}
+                        </div>
+                      )}
+                      <p className="text-xs sm:text-sm text-slate-700 font-bold mt-2 max-w-md mx-auto">
+                        {currentScanResult.message ||
+                          (currentScanResult.earliestTime
+                            ? `Belum waktunya absen. Scan mulai bisa dilakukan pukul ${currentScanResult.earliestTime} WIB.`
+                            : 'Belum waktunya absen.')}
+                      </p>
+                    </div>
+
+                    <div className="pt-2 flex items-center justify-between text-xs text-slate-500 max-w-sm mx-auto">
+                      <span>Kembali dalam <strong>{countdownSeconds} detik</strong></span>
+                      <button
+                        onClick={clearScanResult}
+                        className="text-amber-800 hover:text-amber-900 font-black underline cursor-pointer"
+                      >
+                        Tutup &amp; Coba Lagi
                       </button>
                     </div>
                   </div>

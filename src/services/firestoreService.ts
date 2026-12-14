@@ -2064,6 +2064,50 @@ export function subscribeCloudTeacherAttendance(
   );
 }
 
+export function subscribeCloudTodayTeacherAttendance(
+  date: string,
+  callback: (records: TeacherAttendanceRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test((date || '').trim())
+    ? date.trim()
+    : new Date().toISOString().slice(0, 10);
+  const q = query(
+    collection(db, TEACHER_ATTENDANCE_COLLECTION),
+    where('date', '==', cleanDate),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      if (snap.metadata.fromCache && snap.empty) return;
+      const items: TeacherAttendanceRecord[] = [];
+      snap.forEach((d) => items.push({ ...(d.data() as TeacherAttendanceRecord), id: d.id }));
+      callback(items);
+    },
+    (err) => {
+      console.warn('[Firestore] Today TeacherAttendance subscription notice:', err.message);
+      onError?.(err);
+    }
+  );
+}
+
+export async function fetchCloudTeacherAttendanceRecord(
+  recordId: string
+): Promise<TeacherAttendanceRecord | null> {
+  const safeId = sanitizeFirestoreDocId(recordId, '');
+  if (!safeId) return null;
+  try {
+    const snap = await getDoc(doc(db, TEACHER_ATTENDANCE_COLLECTION, safeId));
+    if (snap.exists()) {
+      return { ...(snap.data() as TeacherAttendanceRecord), id: snap.id };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchCloudTeacherAttendanceByRange(
   startDate: string,
   endDate: string

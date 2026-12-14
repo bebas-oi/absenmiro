@@ -156,6 +156,8 @@ export const initialSettings: SchoolSettings = {
   soundEnabled: true,
   kioskCooldownSeconds: 3,
   kioskManualPin: '123456',
+  earlyScanDuration: 0,
+  earlyScanUnit: 'minutes',
 };
 
 export const initialClasses: ClassRoom[] = [

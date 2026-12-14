@@ -144,7 +144,7 @@ export const ManualPinModal: React.FC<Props> = ({
         <div className="p-6 sm:p-7 space-y-5">
           <div className="text-center space-y-1.5">
             <p className="text-xs sm:text-sm text-slate-600 font-semibold">
-              Masukkan PIN Keamanan untuk membuka form <strong>Absensi Manual</strong> siswa.
+              Masukkan PIN Keamanan untuk membuka form <strong>Absensi Manual</strong> siswa &amp; guru.
             </p>
             <div className="inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-600 text-[11px] font-bold">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />

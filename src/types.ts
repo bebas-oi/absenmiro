@@ -19,7 +19,7 @@ export interface AppUser {
 }
 
 export interface ScanResultState {
-  type: 'success' | 'unrecognized' | 'already_scanned';
+  type: 'success' | 'unrecognized' | 'already_scanned' | 'too_early';
   student?: Student;
   teacher?: Teacher;
   timeString?: string;
@@ -30,6 +30,7 @@ export interface ScanResultState {
   message?: string;
   notes?: string;
   firstScannedTime?: string;
+  earliestTime?: string;
 }
 
 export interface AdminUser {
@@ -129,6 +130,8 @@ export interface SchoolSettings {
   soundEnabled: boolean;
   kioskCooldownSeconds: number;
   kioskManualPin?: string; // PIN for manual attendance access on Kiosk (default: '123456')
+  earlyScanDuration?: number; // Value before jam absen when scan is allowed (default: 0)
+  earlyScanUnit?: 'minutes' | 'hours'; // Unit for earlyScanDuration (default: 'minutes')
   schoolProfile?: SchoolProfileData;
   customKatrolSubjects?: string[];
 }

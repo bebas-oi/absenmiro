@@ -20,7 +20,9 @@
         "autoMode": { "type": "boolean" },
         "soundEnabled": { "type": "boolean" },
         "kioskCooldownSeconds": { "type": "number" },
-        "kioskManualPin": { "type": "string" }
+        "kioskManualPin": { "type": "string" },
+        "earlyScanDuration": { "type": "number" },
+        "earlyScanUnit": { "type": "string", "enum": ["minutes", "hours"] }
       }
     },
     "classes": {
@@ -50,7 +52,8 @@
         "phone": { "type": "string" },
         "email": { "type": "string" },
         "photoUrl": { "type": "string" },
-        "status": { "type": "string" }
+        "status": { "type": "string" },
+        "rfidUid": { "type": "string" }
       },
       "required": ["id", "name"]
     },

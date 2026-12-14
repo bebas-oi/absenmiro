@@ -53,6 +53,7 @@ import {
   deleteCloudStudent,
   deleteCloudTeacher,
   deleteCloudUser,
+  fetchCloudTeacherAttendanceRecord,
   isFirestoreQuotaError,
   saveCloudAchievement,
   saveCloudAttendance,
@@ -80,6 +81,7 @@ import {
   subscribeCloudSettings,
   subscribeCloudStudents,
   subscribeCloudTeachers,
+  subscribeCloudTodayTeacherAttendance,
   subscribeCloudUsers,
 } from '../services/firestoreService';
 import {
@@ -222,6 +224,7 @@ interface AppContextType {
   teachers: Teacher[];
   users: UserAccount[];
   attendance: AttendanceRecord[];
+  todayTeacherAttendance: TeacherAttendanceRecord[];
   achievements: SchoolAchievement[];
   settings: SchoolSettings;
 
@@ -250,6 +253,13 @@ interface AppContextType {
     notes?: string;
     customTime?: string;
   }) => boolean;
+  addManualTeacherAttendance: (data: {
+    teacherId: string;
+    status: AttendanceStatus;
+    type?: AttendanceType;
+    notes?: string;
+    customTime?: string;
+  }) => Promise<boolean>;
   updateAttendanceRecord: (record: AttendanceRecord, silent?: boolean) => boolean;
   upsertAttendanceForDate: (
     data: {
@@ -379,6 +389,57 @@ export const formatJakartaTime = (date: Date = new Date()): string => {
     const ss = String(date.getSeconds()).padStart(2, '0');
     return `${hh}:${mm}:${ss}`;
   }
+};
+
+const TEACHER_ATTENDANCE_STORAGE_KEY = 'mi_rowosari_teacher_attendance_v1';
+
+const isJakartaFriday = (date: Date = new Date()): boolean => {
+  try {
+    return (
+      new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Asia/Jakarta',
+        weekday: 'short',
+      }).format(date) === 'Fri'
+    );
+  } catch {
+    return date.getDay() === 5;
+  }
+};
+
+const parseTimeToMinutes = (hhmm: string): number => {
+  const parts = (hhmm || '').split(':');
+  const hh = Number(parts[0]);
+  const mm = Number(parts[1]);
+  if (Number.isNaN(hh) || Number.isNaN(mm)) return 0;
+  return hh * 60 + mm;
+};
+
+const formatMinutesToHHmm = (totalMinutes: number): string => {
+  const clamped = Math.max(0, Math.min(23 * 60 + 59, Math.floor(totalMinutes)));
+  const hh = String(Math.floor(clamped / 60)).padStart(2, '0');
+  const mm = String(clamped % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+};
+
+const getEarlyScanMinutes = (settings: SchoolSettings): number => {
+  const duration = Math.max(0, Number(settings.earlyScanDuration) || 0);
+  return settings.earlyScanUnit === 'hours' ? duration * 60 : duration;
+};
+
+const makeTeacherAttendanceId = (teacherId: string, date: string): string => {
+  const safeTid = (teacherId || 'guru').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 96);
+  const safeDate = (date || '').replace(/[^0-9-]/g, '').slice(0, 16);
+  return `ta_${safeTid}_${safeDate}`;
+};
+
+const getTeacherRoleDescription = (t: Teacher): string => {
+  if (t.assignedSubject) {
+    return `Guru ${t.assignedSubject}${t.assignedClass ? ` (${t.assignedClass})` : ''}`;
+  }
+  if (t.assignedClass) {
+    return `Wali ${t.assignedClass}`;
+  }
+  return 'Guru Mapel / Non-Wali';
 };
 
 const STORAGE_KEYS = {
@@ -579,6 +640,21 @@ const normalizeSchoolName = (name?: string): string => {
       if (!saved) return [];
       const parsed = JSON.parse(saved);
       return Array.isArray(parsed) ? parsed.filter((rec) => rec && !isLegacyMockAttendance(rec)) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  // 6.1 Today's Teacher Attendance state (synced with localStorage & Firestore teacher_attendance)
+  const [todayTeacherAttendance, setTodayTeacherAttendance] = useState<TeacherAttendanceRecord[]>(() => {
+    try {
+      const today = getTodayDateString();
+      const saved = localStorage.getItem(TEACHER_ATTENDANCE_STORAGE_KEY);
+      if (!saved) return [];
+      const parsed = JSON.parse(saved);
+      return Array.isArray(parsed)
+        ? parsed.filter((rec) => rec && rec.date === today)
+        : [];
     } catch {
       return [];
     }
@@ -902,6 +978,35 @@ const normalizeSchoolName = (name?: string): string => {
             }
           }, handleFirestoreReadError);
           unsubs.push(unsubAttendance);
+
+          const unsubTodayTeacherAtt = subscribeCloudTodayTeacherAttendance(
+            getTodayDateString(),
+            (cloudRecords) => {
+              const today = getTodayDateString();
+              try {
+                const rawLocal = localStorage.getItem(TEACHER_ATTENDANCE_STORAGE_KEY);
+                const localArr: TeacherAttendanceRecord[] = rawLocal ? JSON.parse(rawLocal) : [];
+                const byId = new Map<string, TeacherAttendanceRecord>();
+                localArr.forEach((r) => {
+                  if (r?.id) byId.set(r.id, r);
+                });
+                cloudRecords.forEach((r) => {
+                  if (!r?.id) return;
+                  const existing = byId.get(r.id);
+                  if (!existing || (r.updatedAt || 0) >= (existing.updatedAt || 0)) {
+                    byId.set(r.id, r);
+                  }
+                });
+                const mergedAll = Array.from(byId.values());
+                safeSetLocalStorage(TEACHER_ATTENDANCE_STORAGE_KEY, JSON.stringify(mergedAll));
+                setTodayTeacherAttendance(mergedAll.filter((r) => r.date === today));
+              } catch {
+                setTodayTeacherAttendance(cloudRecords);
+              }
+            },
+            handleFirestoreReadError
+          );
+          unsubs.push(unsubTodayTeacherAtt);
 
           const unsubExamSchedules = subscribeCloudExamSchedules((cloudSchedules) => {
             if (cloudSchedules && cloudSchedules.length > 0) setExamSchedules(cloudSchedules);
@@ -1285,18 +1390,17 @@ const normalizeSchoolName = (name?: string): string => {
     [hasRestrictedGuruScope, gradeKatrolSheets, allowedClassSet]
   );
 
-  // Determine current scan type based on time and settings
+  // Determine current scan type based on time and settings (Asia/Jakarta WIB)
   const determineScanType = useCallback((): AttendanceType => {
     if (scanMode === 'masuk') return 'masuk';
     if (scanMode === 'pulang') return 'pulang';
-    
-    // Auto Mode: check current time
+
     const now = new Date();
-    const currentHoursMinutes = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-    const isFriday = now.getDay() === 5;
+    const currentHoursMinutes = formatJakartaTime(now).slice(0, 5);
+    const isFriday = isJakartaFriday(now);
     const targetOutTime = isFriday ? settings.timeOutFriday : settings.timeOutStandard;
 
-    // If time is past standard leave time or after 11:30, treat as 'pulang'
+    // If time is past standard leave time or between 11:00 and 17:00, treat as 'pulang'
     if (currentHoursMinutes >= targetOutTime || (currentHoursMinutes >= '11:00' && currentHoursMinutes < '17:00')) {
       return 'pulang';
     }
@@ -1317,6 +1421,52 @@ const normalizeSchoolName = (name?: string): string => {
     return 'HADIR';
   }, [settings.timeInLate]);
 
+  const persistTeacherAttendanceLocal = useCallback((record: TeacherAttendanceRecord) => {
+    const today = getTodayDateString();
+    try {
+      const rawLocal = localStorage.getItem(TEACHER_ATTENDANCE_STORAGE_KEY);
+      const localArr: TeacherAttendanceRecord[] = rawLocal ? JSON.parse(rawLocal) : [];
+      const filtered = localArr.filter(
+        (r) => r && r.id !== record.id && !(r.teacherId === record.teacherId && r.date === record.date)
+      );
+      const nextAll = [record, ...filtered];
+      safeSetLocalStorage(TEACHER_ATTENDANCE_STORAGE_KEY, JSON.stringify(nextAll));
+      setTodayTeacherAttendance(nextAll.filter((r) => r.date === today));
+    } catch {
+      if (record.date === today) {
+        setTodayTeacherAttendance((prev) => [
+          record,
+          ...prev.filter((r) => r.id !== record.id && r.teacherId !== record.teacherId),
+        ]);
+      }
+    }
+  }, []);
+
+  const findExistingTeacherAttendanceForDate = useCallback(
+    (teacherId: string, date: string): TeacherAttendanceRecord | undefined => {
+      const expectedId = makeTeacherAttendanceId(teacherId, date);
+      const legacyId = `tatt-${teacherId}-${date}`;
+      const matchFn = (r: TeacherAttendanceRecord | undefined | null) =>
+        Boolean(
+          r &&
+            r.date === date &&
+            (r.teacherId === teacherId || r.id === expectedId || r.id === legacyId)
+        );
+
+      const fromState = todayTeacherAttendance.find(matchFn);
+      if (fromState) return fromState;
+
+      try {
+        const rawLocal = localStorage.getItem(TEACHER_ATTENDANCE_STORAGE_KEY);
+        const localArr: TeacherAttendanceRecord[] = rawLocal ? JSON.parse(rawLocal) : [];
+        return localArr.find(matchFn);
+      } catch {
+        return undefined;
+      }
+    },
+    [todayTeacherAttendance]
+  );
+
   // RFID Scan Engine
   const processRfidScan = useCallback(
     (rfidInput: string) => {
@@ -1324,6 +1474,14 @@ const normalizeSchoolName = (name?: string): string => {
       if (!cleanUid) {
         return { success: false, message: 'Kode RFID kosong.' };
       }
+
+      const today = getTodayDateString();
+      const timeStr = formatJakartaTime(new Date());
+      const nowMinutes = parseTimeToMinutes(timeStr);
+      const startMinutes = parseTimeToMinutes(settings.timeInStart || '06:30');
+      const earlyMinutes = getEarlyScanMinutes(settings);
+      const earliestStartMinutes = Math.max(0, startMinutes - earlyMinutes);
+      const earliestTimeFormatted = formatMinutesToHHmm(earliestStartMinutes);
 
       // Find student
       const student = students.find(
@@ -1337,40 +1495,122 @@ const normalizeSchoolName = (name?: string): string => {
         );
 
         if (teacher) {
-          const today = getTodayDateString();
-          const timeStr = formatJakartaTime(new Date());
-          const finalStatus = determineStatusForTime(timeStr);
-          const recordId = `tatt-${teacher.id}-${today}`;
+          const existingTeacherToday = findExistingTeacherAttendanceForDate(teacher.id, today);
 
+          if (existingTeacherToday && existingTeacherToday.updatedAt) {
+            const timeDiffSec = (Date.now() - existingTeacherToday.updatedAt) / 1000;
+            if (timeDiffSec < (settings.kioskCooldownSeconds || 3)) {
+              showWarningToast(`${teacher.name} baru saja melakukan tap! Harap tunggu sejenak.`);
+              return { success: false, message: 'Harap tunggu jeda tap.' };
+            }
+          }
+
+          if (!existingTeacherToday && nowMinutes < earliestStartMinutes) {
+            const msg = `Belum waktunya absen. Scan mulai bisa dilakukan pukul ${earliestTimeFormatted} WIB.`;
+            if (settings.soundEnabled) playErrorBeep();
+            showErrorToast(msg);
+            triggerScanResult(
+              {
+                type: 'too_early',
+                teacher,
+                rawUid: cleanUid,
+                timeString: timeStr,
+                dateString: formattedIndonesianDate,
+                earliestTime: earliestTimeFormatted,
+                message: msg,
+              },
+              5000
+            );
+            return { success: false, message: msg };
+          }
+
+          const scanType = determineScanType();
+
+          if (scanType === 'masuk' && existingTeacherToday) {
+            const firstTime = existingTeacherToday.timeIn
+              ? `${existingTeacherToday.timeIn} WIB`
+              : existingTeacherToday.status;
+            if (settings.soundEnabled) playWarningChime();
+            showWarningToast(`${teacher.name} sudah tercatat absensi hari ini (${firstTime})!`);
+            triggerScanResult(
+              {
+                type: 'already_scanned',
+                teacher,
+                timeString: existingTeacherToday.timeIn || timeStr.slice(0, 5),
+                firstScannedTime: existingTeacherToday.timeIn,
+                dateString: formattedIndonesianDate,
+                status:
+                  existingTeacherToday.status === 'DINAS'
+                    ? 'HADIR'
+                    : existingTeacherToday.status,
+                message: 'Anda sudah melakukan absensi masuk hari ini.',
+              },
+              4500
+            );
+            return { success: false, message: 'Guru sudah absensi masuk hari ini.' };
+          }
+
+          const hhmm = timeStr.slice(0, 5);
+          const recordId = makeTeacherAttendanceId(teacher.id, today);
+
+          if (scanType === 'pulang' && existingTeacherToday) {
+            const updatedTeacherRec: TeacherAttendanceRecord = {
+              ...existingTeacherToday,
+              id: existingTeacherToday.id || recordId,
+              timeOut: hhmm,
+              notes: existingTeacherToday.notes
+                ? `${existingTeacherToday.notes} | Pulang: ${hhmm}`
+                : `Pulang via RFID Kiosk (${hhmm})`,
+              updatedBy: 'Kiosk RFID',
+              updatedAt: Date.now(),
+            };
+
+            persistTeacherAttendanceLocal(updatedTeacherRec);
+            saveCloudTeacherAttendance(updatedTeacherRec);
+
+            if (settings.soundEnabled) playSuccessChime();
+            setLastScanned({
+              teacher,
+              timeString: timeStr,
+              status: 'HADIR',
+              type: 'pulang',
+            } as any);
+            triggerScanResult(
+              {
+                type: 'success',
+                teacher,
+                timeString: timeStr,
+                dateString: formattedIndonesianDate,
+                status: 'HADIR',
+                attendanceType: 'pulang',
+                notes: `Presensi Pulang Guru (${hhmm})`,
+              },
+              4500
+            );
+            showSuccessToast(`Presensi pulang guru ${teacher.name} berhasil dicatat!`);
+            return { success: true, message: `Presensi pulang guru ${teacher.name} berhasil.` };
+          }
+
+          const finalStatus = scanType === 'pulang' ? 'HADIR' : determineStatusForTime(timeStr);
           const teacherRecord: TeacherAttendanceRecord = {
             id: recordId,
             teacherId: teacher.id,
             teacherName: teacher.name,
             teacherNip: teacher.nip && teacher.nip !== '-' ? teacher.nip : '',
-            teacherRole: teacher.assignedSubject ? `Guru ${teacher.assignedSubject}` : (teacher.assignedClass ? `Wali ${teacher.assignedClass}` : 'Dewan Guru'),
+            teacherRole: getTeacherRoleDescription(teacher),
             date: today,
-            timeIn: timeStr,
+            timeIn: scanType === 'masuk' ? hhmm : undefined,
+            timeOut: scanType === 'pulang' ? hhmm : undefined,
             status: finalStatus,
-            notes: 'Absensi Guru via RFID Kiosk',
+            notes:
+              scanType === 'pulang'
+                ? `Presensi Pulang Guru via RFID Kiosk (${hhmm})`
+                : 'Absensi Guru via RFID Kiosk',
             updatedBy: 'Kiosk RFID',
             updatedAt: Date.now(),
           };
 
-          try {
-            const LOCAL_KEY = 'mi_rowosari_teacher_attendance_v1';
-            const rawLocal = localStorage.getItem(LOCAL_KEY);
-            let localArr: TeacherAttendanceRecord[] = rawLocal ? JSON.parse(rawLocal) : [];
-            const idx = localArr.findIndex((r) => r.id === recordId);
-            if (idx !== -1) {
-              localArr[idx] = teacherRecord;
-            } else {
-              localArr = [teacherRecord, ...localArr];
-            }
-            localStorage.setItem(LOCAL_KEY, JSON.stringify(localArr));
-          } catch {
-            // ignore
-          }
-
+          persistTeacherAttendanceLocal(teacherRecord);
           saveCloudTeacherAttendance(teacherRecord);
 
           if (settings.soundEnabled) {
@@ -1385,7 +1625,7 @@ const normalizeSchoolName = (name?: string): string => {
             teacher,
             timeString: timeStr,
             status: finalStatus,
-            type: 'success',
+            type: scanType,
           } as any);
 
           triggerScanResult({
@@ -1394,7 +1634,8 @@ const normalizeSchoolName = (name?: string): string => {
             timeString: timeStr,
             dateString: formattedIndonesianDate,
             status: finalStatus,
-            notes: 'Absensi Guru via RFID Kiosk',
+            attendanceType: scanType,
+            notes: teacherRecord.notes,
           }, 4500);
 
           showSuccessToast(`Absensi guru ${teacher.name} (${finalStatus}) berhasil dicatat!`);
@@ -1411,10 +1652,6 @@ const normalizeSchoolName = (name?: string): string => {
         return { success: false, message: `Kartu RFID ${cleanUid} tidak ditemukan.` };
       }
 
-      const today = getTodayDateString();
-      const timeStr = formatJakartaTime(new Date());
-
-      const scanType = determineScanType();
       const existingToday = attendance.find(
         (a) => a.studentId === student.id && a.date === today
       );
@@ -1428,6 +1665,27 @@ const normalizeSchoolName = (name?: string): string => {
         }
       }
 
+      // Check early scan gate before first scan of the day
+      if (!existingToday && nowMinutes < earliestStartMinutes) {
+        const msg = `Belum waktunya absen. Scan mulai bisa dilakukan pukul ${earliestTimeFormatted} WIB.`;
+        if (settings.soundEnabled) playErrorBeep();
+        showErrorToast(msg);
+        triggerScanResult(
+          {
+            type: 'too_early',
+            student,
+            rawUid: cleanUid,
+            timeString: timeStr,
+            dateString: formattedIndonesianDate,
+            earliestTime: earliestTimeFormatted,
+            message: msg,
+          },
+          5000
+        );
+        return { success: false, message: msg };
+      }
+
+      const scanType = determineScanType();
       let finalStatus: AttendanceStatus = 'HADIR';
 
       if (scanType === 'masuk') {
@@ -1552,10 +1810,21 @@ const normalizeSchoolName = (name?: string): string => {
         return { success: true, message: `Presensi Pulang berhasil: ${student.name}` };
       }
     },
-    [students, attendance, settings, determineScanType, determineStatusForTime, triggerScanResult, formattedIndonesianDate]
+    [
+      students,
+      teachers,
+      attendance,
+      settings,
+      determineScanType,
+      determineStatusForTime,
+      triggerScanResult,
+      formattedIndonesianDate,
+      findExistingTeacherAttendanceForDate,
+      persistTeacherAttendanceLocal,
+    ]
   );
 
-  // Manual Attendance
+  // Manual Attendance (Siswa)
   const addManualAttendance = useCallback(
     ({
       studentId,
@@ -1636,6 +1905,104 @@ const normalizeSchoolName = (name?: string): string => {
       return true;
     },
     [students, attendance, settings]
+  );
+
+  // Manual Attendance (Guru) — prevents duplicate attendance for the same day
+  const addManualTeacherAttendance = useCallback(
+    async ({
+      teacherId,
+      status,
+      type = 'masuk',
+      notes,
+      customTime,
+    }: {
+      teacherId: string;
+      status: AttendanceStatus;
+      type?: AttendanceType;
+      notes?: string;
+      customTime?: string;
+    }): Promise<boolean> => {
+      const teacher = teachers.find((t) => t.id === teacherId);
+      if (!teacher) {
+        showErrorToast('Guru tidak ditemukan!');
+        return false;
+      }
+
+      const today = getTodayDateString();
+      const expectedId = makeTeacherAttendanceId(teacher.id, today);
+      const legacyId = `tatt-${teacher.id}-${today}`;
+
+      let existing = findExistingTeacherAttendanceForDate(teacher.id, today);
+
+      if (!existing) {
+        const [cloudCanonical, cloudLegacy] = await Promise.all([
+          fetchCloudTeacherAttendanceRecord(expectedId),
+          fetchCloudTeacherAttendanceRecord(legacyId),
+        ]);
+        existing = cloudCanonical || cloudLegacy || undefined;
+        if (existing) {
+          persistTeacherAttendanceLocal(existing);
+        }
+      }
+
+      if (existing) {
+        if (settings.soundEnabled) playWarningChime();
+        const timeInfo = existing.timeIn
+          ? ` pukul ${existing.timeIn} WIB`
+          : existing.timeOut
+          ? ` (Pulang ${existing.timeOut} WIB)`
+          : '';
+        await showWarningAlert(
+          'Sudah Absen Hari Ini',
+          `${teacher.name} sudah tercatat absen hari ini (${existing.status}${timeInfo}). Tidak dapat mencatat absensi dua kali.`
+        );
+        return false;
+      }
+
+      const rawTime = customTime || formatJakartaTime(new Date());
+      const hhmm = rawTime.slice(0, 5);
+      const isPresent = status === 'HADIR' || status === 'TERLAMBAT';
+
+      const newRecord: TeacherAttendanceRecord = {
+        id: expectedId,
+        teacherId: teacher.id,
+        teacherName: teacher.name,
+        teacherNip: teacher.nip && teacher.nip !== '-' ? teacher.nip : '',
+        teacherRole: getTeacherRoleDescription(teacher),
+        date: today,
+        timeIn: isPresent && type === 'masuk' ? hhmm : undefined,
+        timeOut: isPresent && type === 'pulang' ? hhmm : undefined,
+        status,
+        notes: (notes || '').trim() || `Absen manual guru (${status})`,
+        updatedBy: 'Absen Manual Kiosk',
+        updatedAt: Date.now(),
+      };
+
+      persistTeacherAttendanceLocal(newRecord);
+      try {
+        await saveCloudTeacherAttendance(newRecord);
+      } catch (err) {
+        console.warn('[Firestore] Manual teacher attendance save warning:', err);
+        showWarningToast('Tersimpan lokal; sinkronisasi cloud tertunda.');
+      }
+
+      if (settings.soundEnabled) {
+        if (status === 'TERLAMBAT') {
+          playWarningChime();
+        } else {
+          playSuccessChime();
+        }
+      }
+
+      showSuccessToast(`Absen manual guru ${teacher.name} (${status}) berhasil dicatat`);
+      return true;
+    },
+    [
+      teachers,
+      settings.soundEnabled,
+      findExistingTeacherAttendanceForDate,
+      persistTeacherAttendanceLocal,
+    ]
   );
 
   const updateAttendanceRecord = useCallback(
@@ -2745,6 +3112,7 @@ const normalizeSchoolName = (name?: string): string => {
         teachers,
         users,
         attendance,
+        todayTeacherAttendance,
         settings,
         accessibleStudents,
         accessibleAttendance,
@@ -2761,6 +3129,7 @@ const normalizeSchoolName = (name?: string): string => {
         setIsMobileNavOpen,
         processRfidScan,
         addManualAttendance,
+        addManualTeacherAttendance,
         updateAttendanceRecord,
         upsertAttendanceForDate,
         batchUpdateAttendanceStatus,

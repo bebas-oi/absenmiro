@@ -57,8 +57,25 @@ export const SettingsScheduleView: React.FC = () => {
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    updateSettings(form);
+    const normalizedForm: SchoolSettings = {
+      ...form,
+      earlyScanDuration: Math.max(0, Math.floor(Number(form.earlyScanDuration) || 0)),
+      earlyScanUnit: form.earlyScanUnit === 'hours' ? 'hours' : 'minutes',
+    };
+    setForm(normalizedForm);
+    updateSettings(normalizedForm);
     showSuccessToast('Pengaturan jam dan data madrasah berhasil disimpan!');
+  };
+
+  const computeEarliestScanTime = () => {
+    const parts = (form.timeInStart || '06:30').split(':');
+    const hh = Number(parts[0]);
+    const mm = Number(parts[1]);
+    const baseMinutes = (Number.isNaN(hh) ? 6 : hh) * 60 + (Number.isNaN(mm) ? 30 : mm);
+    const val = Math.max(0, Math.floor(Number(form.earlyScanDuration) || 0));
+    const offset = form.earlyScanUnit === 'hours' ? val * 60 : val;
+    const clamped = Math.max(0, baseMinutes - offset);
+    return `${String(Math.floor(clamped / 60)).padStart(2, '0')}:${String(clamped % 60).padStart(2, '0')}`;
   };
 
   const handleReset = async () => {
@@ -118,7 +135,47 @@ export const SettingsScheduleView: React.FC = () => {
                 className="w-full px-3.5 py-2 text-xs sm:text-sm border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-hidden font-mono font-black"
               />
               <span className="text-[11px] font-bold text-slate-400 mt-0.5 block">
-                Siswa bisa mulai tap sebelum jam ini
+                Jam resmi mulai absen masuk siswa &amp; guru
+              </span>
+            </div>
+
+            <div>
+              <label className="block text-xs font-black uppercase tracking-wider text-slate-700 mb-1">
+                Bisa Scan Sebelum Jam Absen
+              </label>
+              <div className="flex items-center space-x-2">
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={Math.max(0, Number(form.earlyScanDuration ?? 0))}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    const parsed = raw === '' ? 0 : Math.max(0, Math.floor(Number(raw) || 0));
+                    handleChange('earlyScanDuration', parsed);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === '-' || e.key === 'e' || e.key === 'E') {
+                      e.preventDefault();
+                    }
+                  }}
+                  className="w-24 px-3.5 py-2 text-xs sm:text-sm border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-hidden font-mono font-black text-emerald-800"
+                />
+                <select
+                  value={form.earlyScanUnit === 'hours' ? 'hours' : 'minutes'}
+                  onChange={(e) =>
+                    handleChange('earlyScanUnit', e.target.value === 'hours' ? 'hours' : 'minutes')
+                  }
+                  className="flex-1 px-3 py-2 text-xs sm:text-sm border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-hidden font-bold bg-white text-slate-800 cursor-pointer"
+                >
+                  <option value="minutes">Menit</option>
+                  <option value="hours">Jam</option>
+                </select>
+              </div>
+              <span className="text-[11px] font-bold text-emerald-700 mt-0.5 block">
+                {Math.max(0, Number(form.earlyScanDuration ?? 0)) === 0
+                  ? `Scan diterima mulai pukul ${form.timeInStart || '06:30'} WIB (bawaan 0 menit)`
+                  : `Scan siswa & guru mulai bisa diterima pukul ${computeEarliestScanTime()} WIB`}
               </span>
             </div>
 

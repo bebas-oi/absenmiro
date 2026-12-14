@@ -14,6 +14,7 @@ import {
   Filter,
   Volume2,
   VolumeX,
+  Clock,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { ManualAttendanceModal } from './ManualAttendanceModal';
@@ -320,7 +321,7 @@ export const KioskScanner: React.FC = () => {
                   className="inline-flex items-center space-x-2.5 px-6 py-2.5 rounded-2xl border-2 border-emerald-600 bg-white hover:bg-emerald-50 text-emerald-800 font-black text-xs sm:text-sm uppercase tracking-wider shadow-xs hover:shadow-md transition-all active:scale-98 cursor-pointer"
                 >
                   <Hand className="w-4 h-4 text-emerald-600" />
-                  <span>✋ ABSEN MANUAL SISWA</span>
+                  <span>✋ ABSEN MANUAL</span>
                 </button>
                 <p className="text-[11px] text-slate-400 font-medium mt-1">
                   Memerlukan PIN Petugas jika kartu lupa dibawa, rusak, atau izin/sakit
@@ -517,7 +518,7 @@ export const KioskScanner: React.FC = () => {
                 </div>
               )}
 
-              {currentScanResult.type === 'already_scanned' && currentScanResult.student && (
+              {currentScanResult.type === 'already_scanned' && (currentScanResult.student || currentScanResult.teacher) && (
                 <div className="space-y-4 py-3">
                   <div className="w-14 h-14 rounded-full bg-amber-100 border-2 border-amber-400 flex items-center justify-center text-amber-600 mx-auto">
                     <AlertTriangle className="w-8 h-8" />
@@ -527,10 +528,19 @@ export const KioskScanner: React.FC = () => {
                       ANDA SUDAH ABSEN HARI INI
                     </h3>
                     <div className="text-base font-black text-slate-900 uppercase mt-1">
-                      {currentScanResult.student.name}
+                      {currentScanResult.student?.name || currentScanResult.teacher?.name}
                     </div>
                     <p className="text-xs text-slate-600 font-semibold mt-1">
-                      Kelas <strong className="text-emerald-700">{currentScanResult.student.className}</strong> • Absensi pertama:{' '}
+                      <strong className="text-emerald-700">
+                        {currentScanResult.student
+                          ? `Kelas ${currentScanResult.student.className}`
+                          : currentScanResult.teacher?.assignedSubject
+                          ? `Guru ${currentScanResult.teacher.assignedSubject}`
+                          : currentScanResult.teacher?.assignedClass
+                          ? `Wali ${currentScanResult.teacher.assignedClass}`
+                          : 'Dewan Guru'}
+                      </strong>{' '}
+                      • Absensi pertama:{' '}
                       <strong className="text-slate-900 font-sans">{currentScanResult.timeString} WIB</strong>
                     </p>
                   </div>
@@ -542,6 +552,40 @@ export const KioskScanner: React.FC = () => {
                       className="text-amber-800 hover:text-amber-900 font-black underline cursor-pointer"
                     >
                       Lanjutkan Scan
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {currentScanResult.type === 'too_early' && (
+                <div className="space-y-4 py-3">
+                  <div className="w-14 h-14 rounded-full bg-amber-100 border-2 border-amber-400 flex items-center justify-center text-amber-600 mx-auto">
+                    <Clock className="w-8 h-8" />
+                  </div>
+                  <div>
+                    <h3 className="text-lg sm:text-xl font-black text-amber-800 uppercase tracking-tight">
+                      SCAN BELUM DIBUKA
+                    </h3>
+                    {(currentScanResult.student || currentScanResult.teacher) && (
+                      <div className="text-base font-black text-slate-900 uppercase mt-1">
+                        {currentScanResult.student?.name || currentScanResult.teacher?.name}
+                      </div>
+                    )}
+                    <p className="text-xs sm:text-sm text-slate-700 font-bold mt-2 max-w-md mx-auto">
+                      {currentScanResult.message ||
+                        (currentScanResult.earliestTime
+                          ? `Belum waktunya absen. Scan mulai bisa dilakukan pukul ${currentScanResult.earliestTime} WIB.`
+                          : 'Belum waktunya absen.')}
+                    </p>
+                  </div>
+
+                  <div className="pt-2 flex items-center justify-between text-xs text-slate-500 max-w-sm mx-auto">
+                    <span>Kembali dalam <strong>{countdownSeconds} detik</strong></span>
+                    <button
+                      onClick={clearScanResult}
+                      className="text-amber-800 hover:text-amber-900 font-black underline cursor-pointer"
+                    >
+                      Tutup &amp; Coba Lagi
                     </button>
                   </div>
                 </div>

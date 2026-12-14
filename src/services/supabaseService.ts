@@ -212,6 +212,8 @@ function mapSettingsToDb(s: SchoolSettings) {
     sound_enabled: s.soundEnabled,
     kiosk_cooldown_seconds: s.kioskCooldownSeconds,
     kiosk_manual_pin: s.kioskManualPin,
+    early_scan_duration: s.earlyScanDuration ?? 0,
+    early_scan_unit: s.earlyScanUnit || 'minutes',
     updated_at: new Date().toISOString(),
   };
 }
@@ -239,6 +241,8 @@ function mapDbToSettings(d: any): SchoolSettings {
     soundEnabled: d.sound_enabled ?? true,
     kioskCooldownSeconds: d.kiosk_cooldown_seconds ?? 5,
     kioskManualPin: d.kiosk_manual_pin || '123456',
+    earlyScanDuration: Math.max(0, Number(d.early_scan_duration ?? 0)),
+    earlyScanUnit: d.early_scan_unit === 'hours' ? 'hours' : 'minutes',
   };
 }
 
