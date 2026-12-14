@@ -1285,7 +1285,7 @@ const normalizeSchoolName = (name?: string): string => {
   }, [students]);
 
   useEffect(() => {
-    safeSetLocalStorage(STORAGE_KEYS.ATTENDANCE, JSON.stringify([...attendance].sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 1000)));
+    safeSetLocalStorage(STORAGE_KEYS.ATTENDANCE, JSON.stringify([...attendance].sort((a, b) => (b.date || '').localeCompare(a.date || '')).filter((r) => !String(r.id).startsWith('att-man-')).slice(0, 1000)));
     const needsRandomTime = (rec: AttendanceRecord) =>
       !rec.timeIn &&
       rec.method === 'MANUAL' &&
@@ -1420,6 +1420,24 @@ newRecords.forEach((rec, index) => {
     const existing = new Set<string>();
     preserved.forEach((r) => { if (r.date >= '2026-07-13' && r.date <= '2026-12-12') existing.add(`${r.studentId}|${r.date}`); });
     const newRecords: any[] = [];
+    const K6_TARGET: Record<string, [number, number]> = { 'ADNAN KHIAR ARDANI': [1, 2], 'AHMAD SYAKIR MAULIDI': [4, 4], 'AKBAR JULIAN PRATAMA': [9, 2], 'AKHMAD RIFANDI SAPUTRA': [1, 0], 'ALFIATUN NURIL HABIBAH': [2, 2], 'ALIF MAULANA': [2, 0], 'ALIFA AULIA RAMADHANI': [10, 2], 'ANINDYA APTA WIDYADHANA': [7, 1], 'FATHIR RIFATULLOH': [6, 1], 'KEYLA SETIANA DEWI': [3, 0], 'KHAULA SAFRINA RAMADHANI': [6, 3], 'MIFTAH FALAH ALKHOLIFI': [6, 1], 'MIKHAILA ALVIRA': [4, 3], 'MUHAMMAD AQIL SOFWAN': [1, 0], 'MUHAMMAD ULIL ALBAB': [0, 0], 'NAUFAL RIFQI ADITYA': [6, 0], 'RIFQIL ADZANA AKBAR': [0, 0], 'SAHIRA RAMADHANI': [1, 1] };
+    students.filter((s) => s.className === 'Kelas 6').forEach((student) => {
+      const target = K6_TARGET[student.name];
+      if (!target) return;
+      let needS = Math.max(0, target[0] - preserved.filter((r) => r.studentId === student.id && r.status === 'SAKIT').length);
+      let needI = Math.max(0, target[1] - preserved.filter((r) => r.studentId === student.id && r.status === 'IZIN').length);
+      const shuffled = [...days];
+      const r0 = rng(`K6SI|${student.id}`);
+      for (let i = shuffled.length - 1; i > 0; i--) { const j = Math.floor(r0() * (i + 1)); const tmp = shuffled[i]; shuffled[i] = shuffled[j]; shuffled[j] = tmp; }
+      shuffled.forEach((date) => {
+        if (existing.has(`${student.id}|${date}`)) return;
+        let status = '';
+        if (needS > 0) { status = 'SAKIT'; needS--; } else if (needI > 0) { status = 'IZIN'; needI--; } else return;
+        existing.add(`${student.id}|${date}`);
+        const r = rng(`${student.id}|${date}`);
+        newRecords.push({ id: `att-man-${student.id}-${date}`, studentId: student.id, nis: (student as any).nis || '', studentName: student.name, className: student.className, date, timeIn: clock(r, 6 * 60 + 30, 7 * 60 + 30), type: 'masuk', status, method: 'MANUAL', notes: `Absen kelas manual (${status})`, timestamp: new Date(`${date}T07:00:00+07:00`).getTime() });
+      });
+    });
     students.forEach((student) => {
       const isK6 = student.className === 'Kelas 6';
       const statuses = plan(`${student.className}|${student.id}`, 4, isK6 ? 0 : 3, isK6 ? 0 : 3);
