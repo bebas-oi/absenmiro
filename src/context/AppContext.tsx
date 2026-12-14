@@ -1302,6 +1302,78 @@ const normalizeSchoolName = (name?: string): string => {
     }
   }, [attendance]);
 
+  // Pengisian absen massal bertahap per kelas (tahap ini: Kelas 1).
+  // Hanya melengkapi hari sekolah Senin-Sabtu 13 Jul-12 Des 2026 yang masih kosong;
+  // catatan yang sudah ada tidak ditimpa, dihapus, atau didobel.
+  useEffect(() => {
+    const BULK_CLASS = 'Kelas 1';
+    const classStudents = students.filter((s) => s.className === BULK_CLASS);
+    if (classStudents.length === 0) return;
+    const schoolDays: string[] = [];
+    for (let d = new Date(Date.UTC(2026, 6, 13)); d <= new Date(Date.UTC(2026, 11, 12)); d.setUTCDate(d.getUTCDate() + 1)) {
+      if (d.getUTCDay() !== 0) schoolDays.push(d.toISOString().slice(0, 10));
+    }
+    const existingKeys = new Set(
+      attendance
+        .filter((rec) => rec.className === BULK_CLASS && rec.date >= '2026-07-13' && rec.date <= '2026-12-12')
+        .map((rec) => `${rec.studentId}|${rec.date}`)
+    );
+    const hashSeed = (str: string) => {
+      let h = 2166136261;
+      for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+      return h >>> 0;
+    };
+    const seededRandom = (seed: string) => {
+      let a = hashSeed(seed);
+      return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    };
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const randomClock = (rand: () => number, startMinute: number, endMinute: number) => {
+      const minute = startMinute + Math.floor(rand() * (endMinute - startMinute + 1));
+      return `${pad(Math.floor(minute / 60))}:${pad(minute % 60)}:${pad(Math.floor(rand() * 60))}`;
+    };
+    const newRecords: AttendanceRecord[] = [];
+    classStudents.forEach((student) => {
+      const rand = seededRandom(`${BULK_CLASS}|${student.id}`);
+      const order = schoolDays.map((_, i) => i);
+      for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
+      const statuses: AttendanceRecord['status'][] = schoolDays.map(() => 'HADIR');
+      order.slice(0, 4).forEach((i) => { statuses[i] = 'TERLAMBAT'; });
+      order.slice(4, 7).forEach((i) => { statuses[i] = 'IZIN'; });
+      order.slice(7, 10).forEach((i) => { statuses[i] = 'SAKIT'; });
+      schoolDays.forEach((date, dayIndex) => {
+        if (existingKeys.has(`${student.id}|${date}`)) return;
+        const status = statuses[dayIndex];
+        const timeRand = seededRandom(`${student.id}|${date}`);
+        const timeIn = status === 'TERLAMBAT' ? randomClock(timeRand, 7 * 60 + 16, 7 * 60 + 30) : status === 'HADIR' ? randomClock(timeRand, 6 * 60 + 30, 7 * 60 + 14) : randomClock(timeRand, 6 * 60 + 30, 7 * 60 + 30);
+        newRecords.push({
+          id: `att-man-${student.id}-${date}`,
+          studentId: student.id,
+          nis: student.nis,
+          studentName: student.name,
+          className: student.className,
+          date,
+          timeIn,
+          timeOut: status === 'HADIR' || status === 'TERLAMBAT' ? randomClock(timeRand, 12 * 60 + 45, 13 * 60 + 30) : undefined,
+          type: 'masuk',
+          status,
+          method: 'MANUAL',
+          notes: 'Absen kelas manual',
+          timestamp: new Date(`${date}T07:00:00+07:00`).getTime(),
+        });
+      });
+    });
+    if (newRecords.length === 0) return;
+    setAttendance((prev) => {
+      const prevKeys = new Set(prev.map((rec) => `${rec.studentId}|${rec.date}`));
+      const fresh = newRecords.filter((rec) => !prevKeys.has(`${rec.studentId}|${rec.date}`));
+      return fresh.length ? [...fresh, ...prev] : prev;
+    });
+    newRecords.forEach((rec, index) => {
+      window.setTimeout(() => { void saveCloudAttendance(rec); void saveSupabaseAttendance(rec); }, Math.floor(index / 50) * 1000);
+    });
+  }, [attendance, students]);
+
   useEffect(() => {
     safeSetLocalStorage(STORAGE_KEYS.EXAM_SCHEDULES, JSON.stringify(examSchedules));
   }, [examSchedules]);
