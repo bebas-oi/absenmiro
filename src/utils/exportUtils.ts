@@ -138,13 +138,13 @@ export function printFormalReport(records: AttendanceRecord[], title: string, se
   }
   const html = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Laporan Presensi Siswa - MI Islamiyah Rowosari</title><style>'
     + '@page{size:A4 landscape;margin:7mm}*{box-sizing:border-box}body{font-family:Arial,sans-serif;color:#0f172a;margin:0}'
-    + '.sheet{page-break-after:always;padding:2mm}.sheet:last-child{page-break-after:auto}'
+    + '.sheet{page-break-after:always;padding:2mm;width:277mm;max-width:100%;margin:0 auto;background:#fff}.sheet:last-child{page-break-after:auto}'
     + '.kop{text-align:center;border-bottom:3px double #0f172a;padding-bottom:5px;margin-bottom:6px}.kop1{font-size:16px;font-weight:800;letter-spacing:.5px}.kop2{font-size:12px;font-weight:700;text-transform:uppercase}'
     + '.meta{display:flex;gap:18px;flex-wrap:wrap;font-size:10.5px;margin-bottom:3px}.legend{font-size:9.5px;margin-bottom:5px}'
     + 'table{border-collapse:collapse;width:100%;table-layout:fixed}th,td{border:1px solid #475569;text-align:center;font-size:8.5px;padding:2px 0;line-height:1.15;white-space:nowrap;overflow:hidden}'
     + 'th{background:#e2e8f0}th span{font-size:6.5px;font-weight:400}td.name{text-align:left;padding-left:4px;font-size:8.5px}'
     + '.off{background:#cbd5e1;color:#64748b}.cT{color:#b45309;font-weight:700}.cI{color:#1d4ed8;font-weight:700}.cS{color:#7c3aed;font-weight:700}.cA{color:#dc2626;font-weight:800}'
-    + '.kaldik{font-size:9px;margin-top:5px}.signs{display:flex;justify-content:space-between;gap:60px;margin-top:10px;font-size:11px;clear:both}.sign{width:340px;max-width:45%;text-align:center;white-space:normal;overflow:visible}.sign p{margin:1px 0;white-space:normal;overflow:visible}.space{height:46px}.nm{font-weight:800;text-decoration:underline;white-space:normal}'
+    + '.kaldik{font-size:9px;margin-top:5px}.signs{display:flex;justify-content:space-between;gap:40px;margin-top:10px;padding:0 12mm;font-size:11px;clear:both;background:#fff}.sign{width:340px;max-width:45%;text-align:center;white-space:normal;overflow:visible}.sign p{margin:1px 0;white-space:normal;overflow:visible}.space{height:46px}.nm{font-weight:800;text-decoration:underline;white-space:normal}'
     + '</style></head><body>' + sheets + '</body></html>';
   printHtmlDocument(html);
 }
