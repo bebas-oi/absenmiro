@@ -1400,8 +1400,8 @@ newRecords.forEach((rec, index) => {
   // Catatan lama dipertahankan; Kelas 6 hanya dilengkapi Hadir/Terlambat.
   useEffect(() => {
     if (!students.length || !teachers.length) return;
-    if ((window as any).__bulkAllPrint) return;
-    (window as any).__bulkAllPrint = true;
+    if (attendance.filter((r) => String(r.id).startsWith('att-man-')).length > 15000) return;
+    (window as any).__bulkAllPrint = true; // jalan lagi bila sinkron cloud menimpa state
     const days: string[] = [];
     for (let d = new Date(Date.UTC(2026, 6, 13)); d <= new Date(Date.UTC(2026, 11, 12)); d.setUTCDate(d.getUTCDate() + 1)) {
       if (d.getUTCDay() !== 0) days.push(d.toISOString().slice(0, 10));
@@ -1498,7 +1498,7 @@ newRecords.forEach((rec, index) => {
       });
       if (tNew.length) localStorage.setItem(key, JSON.stringify([...old, ...tNew]));
     } catch {}
-  }, [students, teachers]);
+  }, [students, teachers, attendance]);
   // SORT CLASSES FROM GRADE 1 & RBAC ACCESS CONTROL FILTERING
   // Supports both single-class Wali Kelas and multi-class Guru Mapel (PJOK/TIK)
   // =========================================================================
