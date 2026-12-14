@@ -144,7 +144,7 @@ export function printFormalReport(records: AttendanceRecord[], title: string, se
     + 'table{border-collapse:collapse;width:100%;table-layout:fixed}th,td{border:1px solid #475569;text-align:center;font-size:8.5px;padding:2px 0;line-height:1.15;white-space:nowrap;overflow:hidden}'
     + 'th{background:#e2e8f0}th span{font-size:6.5px;font-weight:400}td.name{text-align:left;padding-left:4px;font-size:8.5px}'
     + '.off{background:#cbd5e1;color:#64748b}.cT{color:#b45309;font-weight:700}.cI{color:#1d4ed8;font-weight:700}.cS{color:#7c3aed;font-weight:700}.cA{color:#dc2626;font-weight:800}'
-    + '.kaldik{font-size:9px;margin-top:5px}.signs{display:flex;justify-content:space-between;margin-top:8px;font-size:10.5px}.sign{width:240px;text-align:center}.sign p{margin:1px 0}.space{height:42px}.nm{font-weight:800;text-decoration:underline}'
+    + '.kaldik{font-size:9px;margin-top:5px}.signs{display:flex;justify-content:space-between;gap:60px;margin-top:10px;font-size:11px;clear:both}.sign{width:340px;max-width:45%;text-align:center;white-space:normal;overflow:visible}.sign p{margin:1px 0;white-space:normal;overflow:visible}.space{height:46px}.nm{font-weight:800;text-decoration:underline;white-space:normal}'
     + '</style></head><body>' + sheets + '</body></html>';
   printHtmlDocument(html);
 }
