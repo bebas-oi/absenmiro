@@ -755,10 +755,10 @@ export const AttendanceReportsView: React.FC = () => {
   const getHomeroomTeacherName = (): string | undefined => {
     if (selectedClasses.length !== 1) return undefined;
     const className = selectedClasses[0];
-    const room = accessibleClasses.find((c) => c.name === className);
-    const byId = room?.homeroomTeacherId ? teachers.find((t) => t.id === room.homeroomTeacherId)?.name : undefined;
+    const room = Array.isArray(accessibleClasses) ? accessibleClasses.find((c: any) => c?.name === className) : undefined;
+    const byId = room?.homeroomTeacherId && Array.isArray(teachers) ? teachers.find((t: any) => t?.id === room.homeroomTeacherId)?.name : undefined;
     if (byId) return byId;
-    const byAssigned = teachers.find((t) => t.assignedClass === className)?.name;
+    const byAssigned = Array.isArray(teachers) ? teachers.find((t: any) => t?.assignedClass === className)?.name : undefined;
     if (byAssigned) return byAssigned;
     const fallback: Record<string, string> = {
       'Kelas 1': 'Tri Susi Aririmba, S.Pd',
