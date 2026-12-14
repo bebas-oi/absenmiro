@@ -501,7 +501,7 @@ export const AttendanceReportsView: React.FC = () => {
           const target = new Date(selectedDate);
           const recDate = new Date(rec.date);
           const diffDays = (target.getTime() - recDate.getTime()) / (1000 * 3600 * 24);
-          matchPeriod = diffDays >= 0 && diffDays <= 7;
+          matchPeriod = diffDays >= 0 && diffDays < 7;
         } else if (periodType === 'bulanan') {
           matchPeriod = rec.date.startsWith(selectedMonth);
         } else if (periodType === 'tahunan') {
@@ -734,6 +734,24 @@ export const AttendanceReportsView: React.FC = () => {
   const totalAlpa = filteredRecords.filter((r) => r.status === 'ALPA').length;
 
   // Export handlers
+  const getPeriodRange = () => {
+    const fmt = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    if (periodType === 'harian') return { startDate: selectedDate, endDate: selectedDate };
+    if (periodType === 'mingguan') {
+      const end = new Date(selectedDate + 'T00:00:00');
+      const start = new Date(end);
+      start.setDate(end.getDate() - 6);
+      return { startDate: fmt(start), endDate: selectedDate };
+    }
+    if (periodType === 'bulanan') {
+      const [y, m] = selectedMonth.split('-').map(Number);
+      const lastDay = new Date(y, m, 0).getDate();
+      return { startDate: `${selectedMonth}-01`, endDate: `${selectedMonth}-${String(lastDay).padStart(2, '0')}` };
+    }
+    if (periodType === 'tahunan') return { startDate: `${selectedYear}-01-01`, endDate: `${selectedYear}-12-31` };
+    return { startDate, endDate };
+  };
+
   const handleExportExcel = () => {
     if (targetRecordsToExport.length === 0) {
       showWarningToast('Tidak ada data presensi yang sesuai untuk diekspor.');
@@ -747,8 +765,8 @@ export const AttendanceReportsView: React.FC = () => {
         selectedStudentFilter !== 'all'
           ? accessibleStudents.find((s) => s.id === selectedStudentFilter)?.name
           : undefined,
-      startDate: periodType === 'periodik' ? startDate : undefined,
-      endDate: periodType === 'periodik' ? endDate : undefined,
+      startDate: getPeriodRange().startDate,
+      endDate: getPeriodRange().endDate,
     };
 
     exportAttendanceToExcel(
@@ -776,8 +794,8 @@ export const AttendanceReportsView: React.FC = () => {
         selectedStudentFilter !== 'all'
           ? accessibleStudents.find((s) => s.id === selectedStudentFilter)?.name
           : undefined,
-      startDate: periodType === 'periodik' ? startDate : undefined,
-      endDate: periodType === 'periodik' ? endDate : undefined,
+      startDate: getPeriodRange().startDate,
+      endDate: getPeriodRange().endDate,
     };
 
     printFormalReport(targetRecordsToExport, periodType, settings, filterInfo);
