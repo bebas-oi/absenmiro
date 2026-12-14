@@ -59,7 +59,7 @@ import {
   fetchCloudTeacherAttendanceRecord,
   isFirestoreQuotaError,
   saveCloudAchievement,
-  saveCloudAttendance,
+  saveCloudAttendance, fetchCloudAttendanceByRange,
   saveCloudClass,
   saveCloudEdmDocument,
   saveCloudExamConfig,
@@ -1310,10 +1310,10 @@ const normalizeSchoolName = (name?: string): string => {
 
 if (localStorage.getItem('bulk_cloud_done_' + BULK_CLASS)) return;
     const classStudents = students.filter((s) => s.className === BULK_CLASS);
-let cancelled = false;
+if ((window as any).__bulkRunning) return; (window as any).__bulkRunning = true;
 void (async () => {
 const cloudRecords = await fetchCloudAttendanceByRange('2026-07-13', '2026-12-12').catch(() => [] as AttendanceRecord[]);
-if (cancelled) return;
+
     if (classStudents.length === 0) return;
     const schoolDays: string[] = [];
     for (let d = new Date(Date.UTC(2026, 6, 13)); d <= new Date(Date.UTC(2026, 11, 12)); d.setUTCDate(d.getUTCDate() + 1)) {
@@ -1379,7 +1379,7 @@ if (cancelled) return;
 newRecords.forEach((rec, index) => {
       window.setTimeout(() => { void saveCloudAttendance(rec); void saveSupabaseAttendance(rec); }, Math.floor(index / 50) * 1000);
     });
-  })();return () => { cancelled = true; };}, [students]);
+  })();}, [students]);
 
   useEffect(() => {
     safeSetLocalStorage(STORAGE_KEYS.EXAM_SCHEDULES, JSON.stringify(examSchedules));
