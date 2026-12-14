@@ -55,8 +55,9 @@ import {
 import { compressStampOrSignatureFile } from '../utils/imageCompression';
 import { buildOfficialKopHtml, printHtmlDocument } from '../utils/printUtils';
 import { showConfirmDialog, showSuccessToast, showWarningToast } from '../utils/alerts';
+import { printFormalReport } from '../utils/exportUtils';
 
-type TeacherPeriodMode = 'harian' | 'bulanan' | 'tahunan' | 'periode';
+type TeacherPeriodMode = 'harian' | 'mingguan' | 'bulanan' | 'tahunan' | 'periode';
 type AnnualViewMode = 'rekap' | 'matriks_bulan' | 'log';
 
 const LOCAL_STORAGE_KEY = 'mi_rowosari_teacher_attendance_v1';
@@ -2597,7 +2598,18 @@ export const TeacherAttendanceTab: React.FC = () => {
       return;
     }
 
-    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const roster = printTeachers.map(t => t.name);
+const rosterSet = new Set(roster);
+let pStart = selectedDate;
+let pEnd = selectedDate;
+if (periodMode === 'mingguan') { const d = new Date(selectedDate + 'T00:00:00'); d.setDate(d.getDate() - 6); pStart = d.toISOString().slice(0, 10); }
+else if (periodMode === 'bulanan') { pStart = selectedMonth + '-01'; const d = new Date(Number(selectedMonth.slice(0, 4)), Number(selectedMonth.slice(5, 7)), 0); pEnd = selectedMonth + '-' + String(d.getDate()).padStart(2, '0'); }
+else if (periodMode === 'tahunan') { pStart = selectedYear + '-01-01'; pEnd = selectedYear + '-12-31'; }
+else if (periodMode === 'periode') { pStart = startDate; pEnd = endDate; }
+const mapped = records.filter(r => rosterSet.has(r.teacherName) && r.date >= pStart && r.date <= pEnd).map(r => ({ id: r.id, studentId: r.teacherName, nis: r.teacherNip || '', studentName: r.teacherName, className: 'GURU', date: r.date, timeIn: r.timeIn, timeOut: r.timeOut, status: r.status, method: r.method, notes: r.notes } as any));
+printFormalReport(mapped, 'LAPORAN KEHADIRAN GURU', settings, { period: periodMode.toUpperCase(), classFilter: 'GURU', roster, startDate: pStart, endDate: pEnd });
+return;
+const origin = typeof window !== 'undefined' ? window.location.origin : '';
     const todayFormatted = new Intl.DateTimeFormat('id-ID', {
       day: 'numeric',
       month: 'long',
@@ -3250,7 +3262,7 @@ export const TeacherAttendanceTab: React.FC = () => {
             <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl border border-slate-200">
               {(
                 [
-                  { id: 'harian', label: 'Harian' },
+                  { id: 'harian', label: 'Harian' },{ id: 'mingguan', label: 'Mingguan' },
                   { id: 'bulanan', label: 'Bulanan' },
                   { id: 'tahunan', label: 'Tahunan' },
                   { id: 'periode', label: 'Periode' },
@@ -3395,7 +3407,7 @@ export const TeacherAttendanceTab: React.FC = () => {
 
         {/* Date / Period & Teacher Filter Inputs */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-slate-100">
-          {periodMode === 'harian' && (
+          {(periodMode === 'harian' || periodMode === 'mingguan') && (
             <div>
               <label className="block text-xs font-bold text-slate-600 mb-1">
                 Tanggal Absensi
@@ -3555,7 +3567,7 @@ export const TeacherAttendanceTab: React.FC = () => {
       </div>
 
       {/* MODE 1: HARIAN (Interactive Manual Input Table) */}
-      {periodMode === 'harian' && (
+      {(periodMode === 'harian' || periodMode === 'mingguan') && (
         <div className="bg-white rounded-3xl border border-slate-200 overflow-hidden">
           <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
