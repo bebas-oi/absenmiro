@@ -94,7 +94,7 @@ export function exportAttendanceToExcel(
 }
 
 export function printFormalReport(records: AttendanceRecord[], title: string, settings: SchoolSettings, filterInfo: { period: string; classFilter: string; homeroomTeacherName?: string; startDate?: string; endDate?: string; studentName?: string; nis?: string }) {
-  const codeOf = (s: string) => s === 'HADIR' ? 'H' : s === 'TERLAMBAT' ? 'T' : s === 'IZIN' ? 'I' : s === 'SAKIT' ? 'S' : 'A';
+  const ttd: any = (() => { try { return JSON.parse(localStorage.getItem('mi_matrix_ttd_v1') || '{}'); } catch { return {}; } })(); const ttdImg = (k: string) => (!ttd.blanko && ttd[k + 'On'] !== false && ttd[k + 'Img']) ? '<img src="' + ttd[k + 'Img'] + '" style="position:absolute;left:50%;top:50%;height:' + (ttd[k + 'Size'] || 64) + 'px;transform:translate(calc(-50% + ' + (ttd[k + 'X'] || 0) + 'px),calc(-50% + ' + (ttd[k + 'Y'] || 0) + 'px));object-fit:contain;pointer-events:none"/>' : ''; const codeOf = (s: string) => s === 'HADIR' ? 'H' : s === 'TERLAMBAT' ? 'T' : s === 'IZIN' ? 'I' : s === 'SAKIT' ? 'S' : 'A';
   const dates = records.map(r => r.date).filter(Boolean).sort();
   const start = filterInfo.startDate || dates[0] || new Date().toISOString().slice(0, 10);
   const end = filterInfo.endDate || dates[dates.length - 1] || start;
@@ -132,8 +132,8 @@ export function printFormalReport(records: AttendanceRecord[], title: string, se
       + '<div class="legend">Keterangan: <b>H</b>=Hadir &nbsp;<b>T</b>=Terlambat &nbsp;<b>I</b>=Izin &nbsp;<b>S</b>=Sakit &nbsp;<b>A</b>=Alfa &nbsp;|&nbsp; Kolom arsir = Minggu/libur kaldik/di luar periode</div>'
       + '<table><thead><tr>' + head + '</tr></thead><tbody>' + rows + '</tbody></table>'
       + '<div class="kaldik">Keterangan kaldik ' + monthNames[m] + ' ' + y + ': ' + (offList.length ? offList.join(', ') : 'tidak ada hari libur dalam periode ini') + '. ' + (({'2026-7':'Tanggal sebelum 13/07/2026 belum awal tahun ajaran. 13/07/2026 Awal Masuk Tahun Ajaran 2026/2027. 13/07/2026-18/07/2026 Pengenalan Lingkungan Madrasah.','2026-8':'17/08/2026 Hari Kemerdekaan Indonesia (libur). 25/08/2026 Maulid Nabi Muhammad saw. (libur).','2026-11':'23/11/2026-05/12/2026 Rentang ASAS Gasal.','2026-12':'23/11/2026-05/12/2026 Rentang ASAS Gasal. 18 atau 19/12/2026 Penyerahan Laporan Hasil Belajar Semester Gasal. 21/12/2026-02/01/2027 Libur Semester Gasal. 25/12/2026 Hari Raya Natal.'} as Record<string,string>)[y + '-' + (m + 1)] || '') + ' Sumber: Kaldik Madrasah 2026/2027 Pendis (Kepdirjen Pendis No. 4860 Tahun 2026).</div>'
-      + '<div class="signs"><div class="sign"><p>Mengetahui,</p><p><b>Kepala Madrasah</b></p><div class="space"></div><p class="nm">' + 'Muhamad Mansyur, S.Pd' + '</p><p>NIP. ' + '197605142005011003' + '</p></div>'
-      + '<div class="sign"><p>Rowosari, ' + formatDateDMY(new Date().toISOString()) + '</p><p><b>Wali Kelas</b></p><div class="space"></div><p class="nm">' + (filterInfo.homeroomTeacherName || '—') + '</p><p>NIP. ........................</p></div></div></section>';
+      + '<div class="signs"><div class="sign"><p>Mengetahui,</p><p><b>Kepala Madrasah</b></p><div class="space">' + ttdImg('head') + ttdImg('stamp') + '</div><p class="nm">' + 'Muhamad Mansyur, S.Pd' + '</p><p>NIP. ' + '197605142005011003' + '</p></div>'
+      + '<div class="sign"><p>Rowosari, ' + formatDateDMY(new Date().toISOString()) + '</p><p><b>Wali Kelas</b></p><div class="space">' + ttdImg('wali') + '</div><p class="nm">' + (filterInfo.homeroomTeacherName || '—') + '</p><p>NIP. ........................</p></div></div></section>';
     cur.setMonth(cur.getMonth() + 1);
   }
   const html = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Laporan Presensi Siswa - MI Islamiyah Rowosari</title><style>'
@@ -143,8 +143,8 @@ export function printFormalReport(records: AttendanceRecord[], title: string, se
     + '.meta{display:flex;gap:18px;flex-wrap:wrap;font-size:10.5px;margin-bottom:3px}.legend{font-size:9.5px;margin-bottom:5px}'
     + 'table{border-collapse:collapse;width:100%;table-layout:fixed}th,td{border:1px solid #475569;text-align:center;font-size:8.5px;padding:2px 0;line-height:1.15;white-space:nowrap;overflow:hidden}'
     + 'th{background:#e2e8f0}th span{font-size:6.5px;font-weight:400}td.name{text-align:left;padding-left:4px;font-size:8.5px}'
-    + '.off{background:#cbd5e1;color:#64748b}.cT{color:#b45309;font-weight:700}.cI{color:#1d4ed8;font-weight:700}.cS{color:#7c3aed;font-weight:700}.cA{color:#dc2626;font-weight:800}'
-    + '.kaldik{font-size:9px;margin-top:5px}.signs{display:flex;justify-content:space-between;gap:40px;margin-top:10px;padding:0 12mm;font-size:11px;clear:both;background:#fff}.sign{width:340px;max-width:45%;text-align:center;white-space:normal;overflow:visible}.sign p{margin:1px 0;white-space:normal;overflow:visible}.space{height:46px}.nm{font-weight:800;text-decoration:underline;white-space:normal}'
+    + '.off{background:#fee2e2!important;color:#dc2626!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}th.off{color:#dc2626!important;font-weight:800}.cT{color:#b45309;font-weight:700}.cI{color:#1d4ed8;font-weight:700}.cS{color:#7c3aed;font-weight:700}.cA{color:#dc2626;font-weight:800}'
+    + '.kaldik{font-size:9px;margin-top:5px}.signs{display:flex;justify-content:space-between;gap:40px;margin-top:10px;padding:0 12mm;font-size:11px;clear:both;background:#fff}.sign{width:340px;max-width:45%;text-align:center;white-space:normal;overflow:visible}.sign p{margin:1px 0;white-space:normal;overflow:visible}.space{height:56px;position:relative}.nm{font-weight:800;text-decoration:underline;white-space:normal}'
     + '</style></head><body>' + sheets + '</body></html>';
   printHtmlDocument(html);
 }
