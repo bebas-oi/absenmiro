@@ -35,6 +35,7 @@ export const TeachersView: React.FC = () => {
     email: '',
     gender: 'L' as 'L' | 'P',
     photoUrl: '',
+    rfidUid: '',
   });
 
   const handleOpenAdd = () => {
@@ -49,6 +50,7 @@ export const TeachersView: React.FC = () => {
       email: '',
       gender: 'L',
       photoUrl: '',
+      rfidUid: '',
     });
     setIsModalOpen(true);
   };
@@ -65,6 +67,7 @@ export const TeachersView: React.FC = () => {
       email: t.email,
       gender: t.gender || 'L',
       photoUrl: t.photoUrl || '',
+      rfidUid: t.rfidUid || '',
     });
     setIsModalOpen(true);
   };
@@ -88,6 +91,7 @@ export const TeachersView: React.FC = () => {
       email: form.email.trim(),
       gender: form.gender,
       photoUrl: form.photoUrl.trim(),
+      rfidUid: form.rfidUid.trim().toUpperCase() || undefined,
     };
 
     if (editingTeacher) {
@@ -273,6 +277,9 @@ export const TeachersView: React.FC = () => {
                           </div>
                           <div className="text-[11px] font-mono font-bold text-slate-500 mt-0.5">
                             NIP/NUPTK: {t.nip && t.nip !== '-' ? t.nip : '-'}
+                          </div>
+                          <div className="text-[11px] font-mono font-bold text-emerald-700 mt-0.5">
+                            RFID: {t.rfidUid ? t.rfidUid : '-'}
                           </div>
                           <span
                             className={`inline-block mt-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
@@ -517,6 +524,19 @@ export const TeachersView: React.FC = () => {
                     className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-hidden text-xs"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-black uppercase tracking-wider text-slate-700 mb-1">
+                  Nomor Kartu RFID (UID) <span className="text-slate-400 font-semibold">(Opsional)</span>
+                </label>
+                <input
+                  type="text"
+                  placeholder="Contoh: E2806894"
+                  value={form.rfidUid}
+                  onChange={(e) => setForm({ ...form, rfidUid: e.target.value.toUpperCase() })}
+                  className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-hidden font-mono font-bold uppercase"
+                />
               </div>
 
               <div className="pt-4 border-t border-slate-200 flex items-center justify-end space-x-2">

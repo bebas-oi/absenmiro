@@ -21,9 +21,10 @@ export interface AppUser {
 export interface ScanResultState {
   type: 'success' | 'unrecognized' | 'already_scanned';
   student?: Student;
+  teacher?: Teacher;
   timeString?: string;
   dateString?: string;
-  status?: AttendanceStatus;
+  status?: AttendanceStatus | string;
   attendanceType?: AttendanceType;
   rawUid?: string;
   message?: string;
@@ -86,6 +87,7 @@ export interface Teacher {
   email: string;
   photoUrl?: string;
   gender: 'L' | 'P';
+  rfidUid?: string;
 }
 
 export interface AttendanceRecord {

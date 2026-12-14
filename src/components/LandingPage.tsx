@@ -245,6 +245,86 @@ export const LandingPage: React.FC = () => {
             {currentScanResult && (
               <div className="w-full bg-white rounded-3xl border-2 border-emerald-500 shadow-xl p-6 sm:p-8 text-center space-y-4 animate-in zoom-in-95 duration-200">
                 {/* Case 1: Absensi Berhasil */}
+                {currentScanResult.type === 'success' && currentScanResult.teacher && (
+                  <>
+                    <div className="inline-flex items-center space-x-2 px-4 py-1.5 rounded-full bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-black uppercase tracking-wider">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+                      <span>ABSENSI GURU BERHASIL</span>
+                    </div>
+
+                    <div className="relative inline-block">
+                      <img
+                        src={
+                          currentScanResult.teacher.photoUrl ||
+                          'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=150&auto=format&fit=crop&q=80'
+                        }
+                        alt={currentScanResult.teacher.name}
+                        className={`w-24 h-24 sm:w-32 sm:h-32 rounded-full object-cover mx-auto border-4 shadow-lg bg-white ${
+                          currentScanResult.status === 'TERLAMBAT'
+                            ? 'border-amber-500 shadow-amber-500/20'
+                            : 'border-emerald-500 shadow-emerald-500/20'
+                        }`}
+                      />
+                      <div className="absolute bottom-1 right-1 p-2 rounded-full bg-emerald-600 text-white border-2 border-white">
+                        <UserCheck className="w-4 h-4" />
+                      </div>
+                    </div>
+
+                    <div>
+                      <h3 className="text-xl sm:text-2xl font-black text-slate-900 uppercase tracking-tight">
+                        {currentScanResult.teacher.name}
+                      </h3>
+                      <div className="flex items-center justify-center space-x-2.5 text-xs sm:text-sm font-bold text-slate-600 mt-1">
+                        <span>
+                          NIP: <strong className="text-slate-900 font-sans">{currentScanResult.teacher.nip && currentScanResult.teacher.nip !== '-' ? currentScanResult.teacher.nip : '-'}</strong>
+                        </span>
+                        <span className="text-slate-300">•</span>
+                        <span>
+                          <strong className="text-emerald-700 uppercase">
+                            {currentScanResult.teacher.assignedSubject
+                              ? `Guru ${currentScanResult.teacher.assignedSubject}`
+                              : currentScanResult.teacher.assignedClass
+                              ? `Wali ${currentScanResult.teacher.assignedClass}`
+                              : 'Dewan Guru'}
+                          </strong>
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3 bg-slate-50 p-3.5 rounded-2xl border border-slate-200 max-w-md mx-auto">
+                      <div>
+                        <div className="text-[10px] font-black uppercase text-slate-400">Status</div>
+                        <div
+                          className={`mt-1 inline-block px-3 py-1 rounded-xl text-xs sm:text-sm font-black uppercase tracking-wider ${
+                            currentScanResult.status === 'TERLAMBAT'
+                              ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                              : 'bg-emerald-100 text-emerald-900 border border-emerald-300'
+                          }`}
+                        >
+                          {currentScanResult.status}
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="text-[10px] font-black uppercase text-slate-400">Waktu Absen</div>
+                        <div className="mt-1 font-sans font-black text-sm sm:text-base text-slate-900">
+                          {currentScanResult.timeString} <span className="text-[10px] font-sans text-emerald-700">WIB</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="pt-2 flex items-center justify-between text-xs text-slate-500 max-w-md mx-auto">
+                      <span>Kembali dalam <strong>{countdownSeconds} detik</strong></span>
+                      <button
+                        onClick={clearScanResult}
+                        className="text-emerald-700 hover:text-emerald-800 font-black underline cursor-pointer"
+                      >
+                        Scan Berikutnya
+                      </button>
+                    </div>
+                  </>
+                )}
+
                 {currentScanResult.type === 'success' && currentScanResult.student && (
                   <>
                     <div className="inline-flex items-center space-x-2 px-4 py-1.5 rounded-full bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-black uppercase tracking-wider">

@@ -19,6 +19,7 @@ import {
   SchoolAchievement,
   Student,
   Teacher,
+  TeacherAttendanceRecord,
 } from '../types';
 import { createDefaultEdmDocument, createDefaultPkkmDocument } from '../data/edmPkkmTemplates';
 import {
@@ -65,6 +66,7 @@ import {
   saveCloudSettings,
   saveCloudStudent,
   saveCloudTeacher,
+  saveCloudTeacherAttendance,
   saveCloudUser,
   subscribeCloudAchievements,
   subscribeCloudAttendance,
@@ -1329,6 +1331,76 @@ const normalizeSchoolName = (name?: string): string => {
       );
 
       if (!student) {
+        // Check if it's a teacher RFID card
+        const teacher = teachers.find(
+          (t) => t.rfidUid && t.rfidUid.toUpperCase() === cleanUid
+        );
+
+        if (teacher) {
+          const today = getTodayDateString();
+          const timeStr = formatJakartaTime(new Date());
+          const finalStatus = determineStatusForTime(timeStr);
+          const recordId = `tatt-${teacher.id}-${today}`;
+
+          const teacherRecord: TeacherAttendanceRecord = {
+            id: recordId,
+            teacherId: teacher.id,
+            teacherName: teacher.name,
+            teacherNip: teacher.nip && teacher.nip !== '-' ? teacher.nip : '',
+            teacherRole: teacher.assignedSubject ? `Guru ${teacher.assignedSubject}` : (teacher.assignedClass ? `Wali ${teacher.assignedClass}` : 'Dewan Guru'),
+            date: today,
+            timeIn: timeStr,
+            status: finalStatus,
+            notes: 'Absensi Guru via RFID Kiosk',
+            updatedBy: 'Kiosk RFID',
+            updatedAt: Date.now(),
+          };
+
+          try {
+            const LOCAL_KEY = 'mi_rowosari_teacher_attendance_v1';
+            const rawLocal = localStorage.getItem(LOCAL_KEY);
+            let localArr: TeacherAttendanceRecord[] = rawLocal ? JSON.parse(rawLocal) : [];
+            const idx = localArr.findIndex((r) => r.id === recordId);
+            if (idx !== -1) {
+              localArr[idx] = teacherRecord;
+            } else {
+              localArr = [teacherRecord, ...localArr];
+            }
+            localStorage.setItem(LOCAL_KEY, JSON.stringify(localArr));
+          } catch {
+            // ignore
+          }
+
+          saveCloudTeacherAttendance(teacherRecord);
+
+          if (settings.soundEnabled) {
+            if (finalStatus === 'TERLAMBAT') {
+              playWarningChime();
+            } else {
+              playSuccessChime();
+            }
+          }
+
+          setLastScanned({
+            teacher,
+            timeString: timeStr,
+            status: finalStatus,
+            type: 'success',
+          } as any);
+
+          triggerScanResult({
+            type: 'success',
+            teacher,
+            timeString: timeStr,
+            dateString: formattedIndonesianDate,
+            status: finalStatus,
+            notes: 'Absensi Guru via RFID Kiosk',
+          }, 4500);
+
+          showSuccessToast(`Absensi guru ${teacher.name} (${finalStatus}) berhasil dicatat!`);
+          return { success: true, message: `Absensi guru ${teacher.name} berhasil.` };
+        }
+
         if (settings.soundEnabled) playErrorBeep();
         showErrorToast(`Kartu RFID [${cleanUid}] Tidak Terdaftar!`);
         triggerScanResult({
@@ -1336,7 +1408,7 @@ const normalizeSchoolName = (name?: string): string => {
           rawUid: cleanUid,
           message: 'Silakan hubungi admin madrasah.',
         }, 4000);
-        return { success: false, message: `Kartu RFID ${cleanUid} tidak ditemukan atau siswa nonaktif.` };
+        return { success: false, message: `Kartu RFID ${cleanUid} tidak ditemukan.` };
       }
 
       const today = getTodayDateString();
@@ -2047,6 +2119,26 @@ const normalizeSchoolName = (name?: string): string => {
   // Teacher CRUD
   const addTeacher = useCallback(
     (teacherData: Omit<Teacher, 'id'>) => {
+      if (teacherData.rfidUid) {
+        const cleanTid = teacherData.rfidUid.trim().toLowerCase();
+        const dupStudent = students.find((s) => s.rfidUid.toLowerCase() === cleanTid);
+        if (dupStudent) {
+          showWarningAlert(
+            'RFID Sudah Terdaftar',
+            `Nomor RFID ${teacherData.rfidUid} sudah digunakan oleh siswa ${dupStudent.name} (${dupStudent.className})!`
+          );
+          return null as any;
+        }
+        const dupTeacher = teachers.find((t) => t.rfidUid && t.rfidUid.toLowerCase() === cleanTid);
+        if (dupTeacher) {
+          showWarningAlert(
+            'RFID Sudah Terdaftar',
+            `Nomor RFID ${teacherData.rfidUid} sudah digunakan oleh guru ${dupTeacher.name}!`
+          );
+          return null as any;
+        }
+      }
+
       const newTeacher: Teacher = {
         ...teacherData,
         id: `t-${Date.now()}`,
@@ -2067,14 +2159,36 @@ const normalizeSchoolName = (name?: string): string => {
         }
       }
 
-      showSuccessToast(`Wali kelas ${newTeacher.name} berhasil ditambahkan.`);
+      showSuccessToast(`Data guru ${newTeacher.name} berhasil ditambahkan.`);
       return newTeacher;
     },
-    [classes]
+    [classes, students, teachers]
   );
 
   const updateTeacher = useCallback(
     (updated: Teacher) => {
+      if (updated.rfidUid) {
+        const cleanTid = updated.rfidUid.trim().toLowerCase();
+        const dupStudent = students.find((s) => s.rfidUid.toLowerCase() === cleanTid);
+        if (dupStudent) {
+          showWarningAlert(
+            'RFID Sudah Terdaftar',
+            `Nomor RFID ${updated.rfidUid} sudah digunakan oleh siswa ${dupStudent.name} (${dupStudent.className})!`
+          );
+          return;
+        }
+        const dupTeacher = teachers.find(
+          (t) => t.id !== updated.id && t.rfidUid && t.rfidUid.toLowerCase() === cleanTid
+        );
+        if (dupTeacher) {
+          showWarningAlert(
+            'RFID Sudah Terdaftar',
+            `Nomor RFID ${updated.rfidUid} sudah digunakan oleh guru ${dupTeacher.name}!`
+          );
+          return;
+        }
+      }
+
       setTeachers((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
       saveCloudTeacher(updated);
       saveSupabaseTeacher(updated);
@@ -2100,9 +2214,9 @@ const normalizeSchoolName = (name?: string): string => {
         });
       }
 
-      showSuccessToast(`Data wali kelas ${updated.name} berhasil diperbarui.`);
+      showSuccessToast(`Data guru ${updated.name} berhasil diperbarui.`);
     },
-    [classes]
+    [classes, students, teachers]
   );
 
   const deleteTeacher = useCallback(
