@@ -1306,7 +1306,7 @@ const normalizeSchoolName = (name?: string): string => {
   // Hanya melengkapi hari sekolah Senin-Sabtu 13 Jul-12 Des 2026 yang masih kosong;
   // catatan yang sudah ada tidak ditimpa, dihapus, atau didobel.
   useEffect(() => {
-    const BULK_CLASS = 'Kelas 1';
+    const BULK_CLASS = '__selesai__';
 
 if (localStorage.getItem('bulk_cloud_done2_' + BULK_CLASS)) return;
     const classStudents = students.filter((s) => s.className === BULK_CLASS);
@@ -1396,6 +1396,90 @@ newRecords.forEach((rec, index) => {
   }, [examInstruments]);
 
   // =========================================================================
+  // Pengisian absen semua kelas + guru 13 Jul-12 Des 2026 untuk cetak (lokal deterministik).
+  // Catatan lama dipertahankan; Kelas 6 hanya dilengkapi Hadir/Terlambat.
+  useEffect(() => {
+    if (!students.length || !teachers.length) return;
+    if ((window as any).__bulkAllPrint) return;
+    (window as any).__bulkAllPrint = true;
+    const days: string[] = [];
+    for (let d = new Date(Date.UTC(2026, 6, 13)); d <= new Date(Date.UTC(2026, 11, 12)); d.setUTCDate(d.getUTCDate() + 1)) {
+      if (d.getUTCDay() !== 0) days.push(d.toISOString().slice(0, 10));
+    }
+    const hash = (s: string) => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; };
+    const rng = (seed: string) => { let a = hash(seed); return () => { a |= 0; a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; };
+    const clock = (r: () => number, from: number, to: number) => { const m = from + Math.floor(r() * (to - from + 1)); const s = Math.floor(r() * 60); return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}:${String(s).padStart(2, '0')}`; };
+    const plan = (seed: string, late: number, izin: number, sakit: number) => { const idx = days.map((_, i) => i); const r = rng(seed); for (let i = idx.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); const tmp = idx[i]; idx[i] = idx[j]; idx[j] = tmp; } const map = new Map<string, string>(); idx.forEach((di, k) => { map.set(days[di], k < late ? 'TERLAMBAT' : k < late + izin ? 'IZIN' : k < late + izin + sakit ? 'SAKIT' : 'HADIR'); }); return map; };
+    let preserved: any[] = [];
+    try { preserved = JSON.parse(localStorage.getItem('bulk_preserved_old_v1') || '[]'); } catch {}
+    const oldNow = attendance.filter((r) => r.date >= '2026-07-13' && r.date <= '2026-12-12' && !String(r.id).startsWith('att-man-'));
+    const preservedMap = new Map<string, any>();
+    [...preserved, ...oldNow].forEach((r) => preservedMap.set(`${r.studentId}|${r.date}`, r));
+    preserved = Array.from(preservedMap.values());
+    try { localStorage.setItem('bulk_preserved_old_v1', JSON.stringify(preserved)); } catch {}
+    const existing = new Set<string>();
+    [...preserved, ...attendance].forEach((r) => { if (r.date >= '2026-07-13' && r.date <= '2026-12-12') existing.add(`${r.studentId}|${r.date}`); });
+    const newRecords: any[] = [];
+    students.forEach((student) => {
+      const isK6 = student.className === 'Kelas 6';
+      const statuses = plan(`${student.className}|${student.id}`, 4, isK6 ? 0 : 3, isK6 ? 0 : 3);
+      days.forEach((date) => {
+        if (existing.has(`${student.id}|${date}`)) return;
+        const status = statuses.get(date) || 'HADIR';
+        const r = rng(`${student.id}|${date}`);
+        newRecords.push({
+          id: `att-man-${student.id}-${date}`,
+          studentId: student.id,
+          nis: (student as any).nis || '',
+          studentName: student.name,
+          className: student.className,
+          date,
+          timeIn: clock(r, 6 * 60 + 30, status === 'HADIR' ? 7 * 60 + 14 : status === 'TERLAMBAT' ? 7 * 60 + 30 : 7 * 60 + 30),
+          timeOut: status === 'HADIR' || status === 'TERLAMBAT' ? clock(r, 12 * 60 + 45, 13 * 60 + 30) : undefined,
+          type: 'masuk',
+          status,
+          method: 'MANUAL',
+          notes: 'Absen kelas manual',
+          timestamp: new Date(`${date}T07:00:00+07:00`).getTime(),
+        });
+      });
+    });
+    setAttendance((prev) => {
+      const keys = new Set(prev.map((rec) => `${rec.studentId}|${rec.date}`));
+      const add = [...preserved, ...newRecords].filter((rec) => !keys.has(`${rec.studentId}|${rec.date}`));
+      return add.length ? [...prev, ...add] : prev;
+    });
+    try {
+      const key = 'mi_rowosari_teacher_attendance_v1';
+      const old = JSON.parse(localStorage.getItem(key) || '[]');
+      const tKeys = new Set(old.map((r: any) => `${r.teacherId}|${r.date}`));
+      const tNew: any[] = [];
+      teachers.forEach((t) => {
+        const statuses = plan(`Guru|${t.id}`, 4, 3, 3);
+        days.forEach((date) => {
+          if (tKeys.has(`${t.id}|${date}`)) return;
+          const status = statuses.get(date) || 'HADIR';
+          const r = rng(`${t.id}|${date}`);
+          tNew.push({
+            id: `tatt-man-${t.id}-${date}`,
+            teacherId: t.id,
+            teacherName: t.name,
+            teacherNip: (t as any).nip || '',
+            teacherRole: (t as any).role || '',
+            date,
+            timeIn: clock(r, 6 * 60 + 30, status === 'HADIR' ? 7 * 60 + 14 : 7 * 60 + 30),
+            timeOut: status === 'HADIR' || status === 'TERLAMBAT' ? clock(r, 12 * 60 + 45, 13 * 60 + 30) : undefined,
+            status,
+            method: 'MANUAL',
+            notes: 'Absen guru manual',
+            updatedBy: 'Admin',
+            updatedAt: new Date(`${date}T07:00:00+07:00`).getTime(),
+          });
+        });
+      });
+      if (tNew.length) localStorage.setItem(key, JSON.stringify([...old, ...tNew]));
+    } catch {}
+  }, [students, teachers]);
   // SORT CLASSES FROM GRADE 1 & RBAC ACCESS CONTROL FILTERING
   // Supports both single-class Wali Kelas and multi-class Guru Mapel (PJOK/TIK)
   // =========================================================================
