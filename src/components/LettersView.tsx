@@ -20,16 +20,31 @@ import {
   Save,
   Archive,
   FileImage,
+  Inbox,
+  Send,
+  CheckCircle2,
 } from 'lucide-react';
 import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
 import { useApp } from '../context/AppContext';
-import { LetterCategory, SchoolLetter, SharedSchoolAssets } from '../types';
+import {
+  LetterAgendaConfig,
+  LetterAgendaEntry,
+  LetterCategory,
+  SchoolLetter,
+  SharedSchoolAssets,
+} from '../types';
 import {
   batchSaveCloudLetters,
   deleteCloudLetter,
+  deleteCloudLetterAgenda,
   saveCloudLetter,
+  saveCloudLetterAgenda,
+  saveCloudLetterAgendaConfig,
   saveCloudSchoolAssets,
+  seedArchivedKeluarAgenda2026Once,
+  subscribeCloudLetterAgenda,
+  subscribeCloudLetterAgendaConfig,
   subscribeCloudLetters,
   subscribeCloudSchoolAssets,
 } from '../services/firestoreService';
@@ -38,9 +53,13 @@ import {
   compressStampOrSignatureFile,
 } from '../utils/imageCompression';
 import { showConfirmDialog, showSuccessToast, showWarningToast } from '../utils/alerts';
-import { buildOfficialKopHtml, printHtmlDocument } from '../utils/printUtils';
+import { printHtmlDocument } from '../utils/printUtils';
+import {
+  LetterAgendaSection,
+  buildNextAgendaNumber,
+  createDefaultAgendaConfig,
+} from './LetterAgendaSection';
 
-const LETTERS_STORAGE_KEY = 'mi_rowosari_letters_v1';
 const MI_LOGO_PATH = '/assets/aistudio/Logo_MI_Rowosari_2_b88f498f.png';
 
 const DEFAULT_STAMP_X = -52;
@@ -605,37 +624,32 @@ function createLetterFromTemplate(
 export const LettersView: React.FC = () => {
   const { activeAcademicYear, settings } = useApp();
 
-  const hadLocalSavedLettersRef = useRef(false);
-  const [letters, setLetters] = useState<SchoolLetter[]>(() => {
-    try {
-      const raw = localStorage.getItem(LETTERS_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          hadLocalSavedLettersRef.current = true;
-          return parsed;
-        }
-      }
-    } catch {
-      // ignore
-    }
-    return [
-      createInitialSampleLetter(
-        activeAcademicYear,
-        settings.headmaster || 'Muhamad Mansyur, S.Pd',
-        settings.headmasterNip || '19810617 200710 1 001'
-      ),
-    ];
-  });
+  const [letters, setLetters] = useState<SchoolLetter[]>(() => [
+    createInitialSampleLetter(
+      activeAcademicYear,
+      settings.headmaster || 'Muhamad Mansyur, S.Pd',
+      settings.headmasterNip || '19810617 200710 1 001'
+    ),
+  ]);
   const [sharedAssets, setSharedAssets] = useState<SharedSchoolAssets | null>(null);
+  const [agendaEntries, setAgendaEntries] = useState<LetterAgendaEntry[]>([]);
+  const [agendaConfig, setAgendaConfig] = useState<LetterAgendaConfig>(() =>
+    createDefaultAgendaConfig(settings.headmaster, settings.headmasterNip)
+  );
+  const [incomingModalSignal, setIncomingModalSignal] = useState(0);
 
   const lettersRef = useRef<SchoolLetter[]>(letters);
   lettersRef.current = letters;
+  const agendaEntriesRef = useRef<LetterAgendaEntry[]>(agendaEntries);
+  agendaEntriesRef.current = agendaEntries;
   const letterSaveTimersRef = useRef<Record<string, number>>({});
   const hasHandledInitialCloudLettersRef = useRef(false);
+  const hasTriggeredKeluarSeedRef = useRef(false);
 
   const [selectedLetterId, setSelectedLetterId] = useState<string>(() => letters[0]?.id || '');
-  const [viewModeTab, setViewModeTab] = useState<'editor' | 'archive'>('editor');
+  const [viewModeTab, setViewModeTab] = useState<
+    'editor' | 'agenda_masuk' | 'agenda_keluar' | 'archive'
+  >('editor');
   const [archiveCategoryFilter, setArchiveCategoryFilter] = useState<'all' | LetterCategory>('all');
   const [archiveShowAllYears, setArchiveShowAllYears] = useState(false);
   const [editorSection, setEditorSection] = useState<'isi' | 'rincian' | 'kop_ttd'>('isi');
@@ -660,18 +674,67 @@ export const LettersView: React.FC = () => {
     dragScale: number;
   } | null>(null);
 
+  // Sync outgoing letter automatically into Buku Agenda Surat Keluar on Cloud Firestore
+  const syncOutgoingLetterToAgenda = async (letter: SchoolLetter) => {
+    const safeLetterId = letter.id.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const agendaId = `keluar_${safeLetterId}`.slice(0, 160);
+    const currentEntries = agendaEntriesRef.current;
+    const existing = currentEntries.find(
+      (e) => e.id === agendaId || e.sourceLetterId === letter.id
+    );
+    const outgoingRows = currentEntries.filter((e) => e.direction === 'keluar');
+    const recipientText = [letter.recipientLine1, letter.recipientLine2]
+      .map((x) => (x || '').replace(/^Kepada\s+Yth\.\s*/i, '').trim())
+      .filter(Boolean)
+      .join('\n');
+
+    const nextEntry: LetterAgendaEntry = {
+      id: existing?.id || agendaId,
+      direction: 'keluar',
+      academicYear: letter.academicYear || activeAcademicYear,
+      agendaNumber: existing?.agendaNumber || buildNextAgendaNumber(outgoingRows),
+      agendaDate: letter.letterDate || existing?.agendaDate || new Date().toISOString().split('T')[0],
+      senderOrRecipient: recipientText || letter.recipientLine1 || '-',
+      letterNumber: letter.letterNumber || '-',
+      letterDate: letter.letterDate || '',
+      subject: letter.subject || '-',
+      disposition: existing?.disposition || CATEGORY_LABELS[letter.category] || 'Surat Keluar',
+      notesParaf: existing?.notesParaf || '',
+      sourceLetterId: letter.id,
+      updatedAt: Date.now(),
+    };
+
+    // Skip redundant write if synced fields are identical
+    if (
+      existing &&
+      existing.academicYear === nextEntry.academicYear &&
+      existing.agendaDate === nextEntry.agendaDate &&
+      existing.senderOrRecipient === nextEntry.senderOrRecipient &&
+      existing.letterNumber === nextEntry.letterNumber &&
+      existing.letterDate === nextEntry.letterDate &&
+      existing.subject === nextEntry.subject
+    ) {
+      return;
+    }
+
+    await saveCloudLetterAgenda(nextEntry);
+  };
+
   const scheduleCloudSaveLetter = (letter: SchoolLetter, delayMs = 450) => {
     const prevTimer = letterSaveTimersRef.current[letter.id];
     if (prevTimer) window.clearTimeout(prevTimer);
     letterSaveTimersRef.current[letter.id] = window.setTimeout(() => {
       delete letterSaveTimersRef.current[letter.id];
-      saveCloudLetter(letter).catch((err) => {
+      Promise.all([
+        saveCloudLetter(letter),
+        syncOutgoingLetterToAgenda(letter),
+      ]).catch((err) => {
         console.warn('[Letters] Cloud save deferred/failed:', err);
       });
     }, delayMs);
   };
 
-  // Sync letters & shared school Stamp/TTD from Cloud Firestore in real time
+  // Sync letters, shared school Stamp/TTD, and Buku Agenda exclusively from Cloud Firestore server
   useEffect(() => {
     const shrinkLetterImages = async (ltr: SchoolLetter): Promise<SchoolLetter> => {
       const next = { ...ltr };
@@ -706,30 +769,15 @@ export const LettersView: React.FC = () => {
         return;
       }
 
-      if (isInitial && hadLocalSavedLettersRef.current) {
-        const cloudMap = new Map(cloudLetters.map((l) => [l.id, l]));
-        const unsyncedNewer = lettersRef.current.filter((ll) => {
-          const cl = cloudMap.get(ll.id);
-          return !cl || (ll.updatedAt || 0) > (cl.updatedAt || 0);
-        });
-        if (unsyncedNewer.length > 0) {
-          Promise.all(unsyncedNewer.map(shrinkLetterImages))
-            .then((safeList) => batchSaveCloudLetters(safeList))
-            .catch((err) => console.warn('[Letters] Push unsynced local letters warning:', err));
-        }
-      }
-
       setLetters((prev) => {
         const prevMap = new Map<string, SchoolLetter>(prev.map((p) => [p.id, p]));
-        const merged = cloudLetters.map((cl) => {
+        return cloudLetters.map((cl) => {
           const local = prevMap.get(cl.id);
-          // Preserve a slightly newer in-flight local edit while debounce hasn't flushed
           if (local && letterSaveTimersRef.current[cl.id] && (local.updatedAt || 0) > (cl.updatedAt || 0)) {
             return local;
           }
           return cl;
         });
-        return merged;
       });
     });
 
@@ -737,22 +785,33 @@ export const LettersView: React.FC = () => {
       setSharedAssets(assets);
     });
 
+    const unsubAgenda = subscribeCloudLetterAgenda((entries) => {
+      setAgendaEntries(entries);
+    });
+
+    const unsubAgendaConfig = subscribeCloudLetterAgendaConfig((cfg) => {
+      if (cfg) {
+        setAgendaConfig(cfg);
+      }
+    });
+
+    if (!hasTriggeredKeluarSeedRef.current) {
+      hasTriggeredKeluarSeedRef.current = true;
+      seedArchivedKeluarAgenda2026Once().catch((err) => {
+        console.warn('[Letters] Archived keluar agenda seed warning:', err);
+      });
+    }
+
     return () => {
       unsubLetters();
       unsubAssets();
+      unsubAgenda();
+      unsubAgendaConfig();
       Object.keys(letterSaveTimersRef.current).forEach((id) => {
         window.clearTimeout(letterSaveTimersRef.current[id]);
       });
     };
   }, []);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(LETTERS_STORAGE_KEY, JSON.stringify(letters));
-    } catch {
-      // ignore
-    }
-  }, [letters]);
 
   useEffect(() => {
     const handlePointerMove = (e: PointerEvent) => {
@@ -842,6 +901,14 @@ export const LettersView: React.FC = () => {
       .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   }, [letters, activeAcademicYear, searchQuery]);
 
+  const outgoingAgendaCount = useMemo(() => {
+    const letterIdSet = new Set(letters.map((l) => l.id));
+    const standaloneCount = agendaEntries.filter(
+      (e) => e.direction === 'keluar' && (!e.sourceLetterId || !letterIdSet.has(e.sourceLetterId))
+    ).length;
+    return letters.length + standaloneCount;
+  }, [letters, agendaEntries]);
+
   // Archive collection (supports all academic years toggle & category filter)
   const archiveLetters = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -922,20 +989,20 @@ export const LettersView: React.FC = () => {
     const updatedLetter = { ...letter, updatedAt: now };
     const updatedList = letters.map((l) => (l.id === letter.id ? updatedLetter : l));
     setLetters(updatedList);
-    try {
-      localStorage.setItem(LETTERS_STORAGE_KEY, JSON.stringify(updatedList));
-    } catch {
-      // ignore
-    }
     if (letterSaveTimersRef.current[letter.id]) {
       window.clearTimeout(letterSaveTimersRef.current[letter.id]);
       delete letterSaveTimersRef.current[letter.id];
     }
     try {
-      await saveCloudLetter(updatedLetter);
-      showSuccessToast(`Surat "${letter.letterNumber}" berhasil disimpan ke Cloud & tersinkron di semua perangkat!`);
+      await Promise.all([
+        saveCloudLetter(updatedLetter),
+        syncOutgoingLetterToAgenda(updatedLetter),
+      ]);
+      showSuccessToast(
+        `Surat "${letter.letterNumber}" tersimpan di Server Cloud & otomatis terisi ke Buku Agenda Surat Keluar!`
+      );
     } catch {
-      showWarningToast('Tersimpan lokal; sinkronisasi ke Cloud Firestore gagal. Periksa koneksi internet.');
+      showWarningToast('Sinkronisasi ke Server Cloud Firestore gagal. Periksa koneksi internet.');
     }
   };
 
@@ -959,8 +1026,11 @@ export const LettersView: React.FC = () => {
     setSelectedLetterId(created.id);
     setViewModeTab('editor');
     setEditorSection('isi');
-    saveCloudLetter(created).catch((err) => console.warn('[Letters] Cloud create warning:', err));
-    showSuccessToast(`Surat baru dibuat dengan nomor otomatis: ${nextNumber}`);
+    Promise.all([
+      saveCloudLetter(created),
+      syncOutgoingLetterToAgenda(created),
+    ]).catch((err) => console.warn('[Letters] Cloud create warning:', err));
+    showSuccessToast(`Surat baru dibuat (${nextNumber}) & otomatis tercatat di Buku Agenda Surat Keluar.`);
   };
 
   const handleDuplicateLetter = (src: SchoolLetter) => {
@@ -979,19 +1049,26 @@ export const LettersView: React.FC = () => {
     };
     setLetters((prev) => [copy, ...prev]);
     setSelectedLetterId(copy.id);
-    saveCloudLetter(copy).catch((err) => console.warn('[Letters] Cloud duplicate warning:', err));
-    showSuccessToast(`Surat diduplikasi dengan nomor baru: ${nextNumber}`);
+    Promise.all([
+      saveCloudLetter(copy),
+      syncOutgoingLetterToAgenda(copy),
+    ]).catch((err) => console.warn('[Letters] Cloud duplicate warning:', err));
+    showSuccessToast(`Surat diduplikasi (${nextNumber}) & otomatis tercatat di Buku Agenda.`);
   };
 
   const handleDeleteLetter = async (id: string) => {
     const ok = await showConfirmDialog(
       'Hapus Surat?',
-      'Surat yang dipilih akan dihapus permanen dari daftar surat.'
+      'Surat yang dipilih beserta entri otomatisnya di Buku Agenda Surat Keluar akan dihapus permanen.'
     );
     if (!ok) return;
     setLetters((prev) => prev.filter((l) => l.id !== id));
-    deleteCloudLetter(id).catch((err) => console.warn('[Letters] Cloud delete warning:', err));
-    showSuccessToast('Surat berhasil dihapus.');
+    const safeAgendaId = `keluar_${id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+    Promise.all([
+      deleteCloudLetter(id),
+      deleteCloudLetterAgenda(safeAgendaId).catch(() => undefined),
+    ]).catch((err) => console.warn('[Letters] Cloud delete warning:', err));
+    showSuccessToast('Surat berhasil dihapus dari server.');
   };
 
   const updateLetterField = <K extends keyof SchoolLetter>(
@@ -1100,10 +1177,11 @@ export const LettersView: React.FC = () => {
     if (updatedTarget) scheduleCloudSaveLetter(updatedTarget);
   };
 
-  const handleImageUpload = async (
-    letterId: string,
-    field: 'customStampUrl' | 'customSignatureUrl',
-    file: File | undefined
+  // Server-authoritative Stamp & Signature Upload (stored in Cloud Firestore school_assets/default, never localStorage)
+  const handleUploadSharedAsset = async (
+    field: 'customStampUrl' | 'customSignatureUrl' | 'customTuSignatureUrl',
+    file: File | undefined,
+    letterIdToAttach?: string
   ) => {
     if (!file) return;
     if (!file.type.startsWith('image/')) {
@@ -1121,36 +1199,93 @@ export const LettersView: React.FC = () => {
         maxChars: 155000,
       });
       const now = Date.now();
-      const target = lettersRef.current.find((l) => l.id === letterId);
-      if (!target) return;
-      const updatedLetter: SchoolLetter = {
-        ...target,
+      await saveCloudSchoolAssets({ [field]: compressedUrl, updatedAt: now });
+      setSharedAssets((prev) => ({
+        id: 'default',
+        ...(prev || {}),
         [field]: compressedUrl,
-        ...(field === 'customStampUrl' ? { showStamp: true } : { showSignature: true }),
         updatedAt: now,
-      };
-      setLetters((prev) => prev.map((l) => (l.id === letterId ? updatedLetter : l)));
-      if (letterSaveTimersRef.current[letterId]) {
-        window.clearTimeout(letterSaveTimersRef.current[letterId]);
-        delete letterSaveTimersRef.current[letterId];
+      }));
+
+      if (letterIdToAttach && (field === 'customStampUrl' || field === 'customSignatureUrl')) {
+        const target = lettersRef.current.find((l) => l.id === letterIdToAttach);
+        if (target) {
+          const updatedLetter: SchoolLetter = {
+            ...target,
+            [field]: compressedUrl,
+            ...(field === 'customStampUrl' ? { showStamp: true } : { showSignature: true }),
+            updatedAt: now,
+          };
+          setLetters((prev) => prev.map((l) => (l.id === letterIdToAttach ? updatedLetter : l)));
+          if (letterSaveTimersRef.current[letterIdToAttach]) {
+            window.clearTimeout(letterSaveTimersRef.current[letterIdToAttach]);
+            delete letterSaveTimersRef.current[letterIdToAttach];
+          }
+          await saveCloudLetter(updatedLetter);
+        }
       }
-      await Promise.all([
-        saveCloudLetter(updatedLetter),
-        saveCloudSchoolAssets({ [field]: compressedUrl, updatedAt: now }),
-      ]);
-      showSuccessToast(
-        field === 'customStampUrl'
-          ? 'Gambar stempel diunggah & tersinkron di semua perangkat.'
-          : 'Gambar tanda tangan diunggah & tersinkron di semua perangkat.'
-      );
+
+      const labelMap = {
+        customStampUrl: 'Gambar stempel tersimpan permanen di Server Cloud.',
+        customSignatureUrl: 'Gambar TTD Kepala Madrasah tersimpan permanen di Server Cloud.',
+        customTuSignatureUrl: 'Gambar TTD Petugas Administrasi / TU tersimpan permanen di Server Cloud.',
+      };
+      showSuccessToast(labelMap[field]);
     } catch (err) {
       console.error('[Letters] Upload/cloud save error:', err);
       showWarningToast(
         err instanceof Error && err.message.includes('Ukuran')
           ? err.message
-          : 'Gagal menyimpan gambar ke Cloud Firestore. Periksa koneksi internet Anda.'
+          : 'Gagal menyimpan gambar ke Server Cloud Firestore. Periksa koneksi internet Anda.'
       );
     }
+  };
+
+  const handleRemoveSharedAsset = async (
+    field: 'customStampUrl' | 'customSignatureUrl' | 'customTuSignatureUrl',
+    letterIdToClear?: string
+  ) => {
+    const labelMap = {
+      customStampUrl: 'Stempel Madrasah',
+      customSignatureUrl: 'TTD Kepala Madrasah',
+      customTuSignatureUrl: 'TTD Petugas Administrasi / TU',
+    };
+    const ok = await showConfirmDialog(
+      `Hapus ${labelMap[field]} dari Server?`,
+      `${labelMap[field]} akan dihapus dari penyimpanan Server Cloud untuk dokumen persuratan.`
+    );
+    if (!ok) return;
+    const now = Date.now();
+    try {
+      await saveCloudSchoolAssets({ [field]: undefined, updatedAt: now });
+      setSharedAssets((prev) => {
+        if (!prev) return prev;
+        const copy = { ...prev, updatedAt: now };
+        delete copy[field];
+        return copy;
+      });
+
+      if (letterIdToClear && (field === 'customStampUrl' || field === 'customSignatureUrl')) {
+        const target = lettersRef.current.find((l) => l.id === letterIdToClear);
+        if (target && target[field]) {
+          const updatedLetter: SchoolLetter = { ...target, updatedAt: now };
+          delete updatedLetter[field];
+          setLetters((prev) => prev.map((l) => (l.id === letterIdToClear ? updatedLetter : l)));
+          await saveCloudLetter(updatedLetter);
+        }
+      }
+      showSuccessToast(`${labelMap[field]} dihapus dari Server Cloud.`);
+    } catch {
+      showWarningToast('Gagal menghapus aset dari Server Cloud Firestore.');
+    }
+  };
+
+  const handleImageUpload = async (
+    letterId: string,
+    field: 'customStampUrl' | 'customSignatureUrl',
+    file: File | undefined
+  ) => {
+    await handleUploadSharedAsset(field, file, letterId);
   };
 
   const renderEmailHtml = (emailLine: string) => {
@@ -1212,15 +1347,18 @@ export const LettersView: React.FC = () => {
     const signCustomHeight = Math.round((54 * signScale) / 100);
     const signCustomMaxWidth = Math.round((140 * signScale) / 100);
 
+    const effectiveStampUrl = sharedAssets?.customStampUrl || letter.customStampUrl || '';
+    const effectiveSignatureUrl = sharedAssets?.customSignatureUrl || letter.customSignatureUrl || '';
+
     const stampHtml = letter.showStamp
-      ? letter.customStampUrl
-        ? `<img src="${letter.customStampUrl}" alt="Stempel" style="position:absolute;left:${stampX}px;top:${stampY}px;width:${stampSize}px;height:${stampSize}px;object-fit:contain;opacity:0.88;mix-blend-mode:multiply;pointer-events:none;z-index:2;" />`
+      ? effectiveStampUrl
+        ? `<img src="${effectiveStampUrl}" alt="Stempel" style="position:absolute;left:${stampX}px;top:${stampY}px;width:${stampSize}px;height:${stampSize}px;object-fit:contain;opacity:0.88;mix-blend-mode:multiply;pointer-events:none;z-index:2;" />`
         : `<div style="position:absolute;left:${stampX}px;top:${stampY}px;width:${stampSize}px;height:${stampSize}px;opacity:0.86;transform:rotate(-6deg);pointer-events:none;z-index:2;">${buildStampSvgHtml('print-stamp', stampSize)}</div>`
       : '';
 
     const signatureHtml = letter.showSignature
-      ? letter.customSignatureUrl
-        ? `<img src="${letter.customSignatureUrl}" alt="Tanda Tangan" style="position:absolute;left:${signX}px;top:${signY}px;height:${signCustomHeight}px;max-width:${signCustomMaxWidth}px;object-fit:contain;z-index:3;" />`
+      ? effectiveSignatureUrl
+        ? `<img src="${effectiveSignatureUrl}" alt="Tanda Tangan" style="position:absolute;left:${signX}px;top:${signY}px;height:${signCustomHeight}px;max-width:${signCustomMaxWidth}px;object-fit:contain;z-index:3;" />`
         : `<div style="position:absolute;left:${signX}px;top:${signY}px;z-index:3;">${buildSignatureSvgHtml(signScale)}</div>`
       : '';
 
@@ -1614,61 +1752,8 @@ export const LettersView: React.FC = () => {
   };
 
   const handlePrintAgendaRekap = () => {
-    const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    const kopHtml = buildOfficialKopHtml(origin, { compact: true });
-    const rowsHtml = archiveLetters
-      .map(
-        (lt, idx) => `
-      <tr>
-        <td style="text-align:center;padding:6px;border:1px solid #334155;">${idx + 1}</td>
-        <td style="padding:6px;border:1px solid #334155;font-family:monospace;font-weight:bold;">${escapeHtml(lt.letterNumber)}</td>
-        <td style="text-align:center;padding:6px;border:1px solid #334155;">${formatDateIndonesian(lt.letterDate)}</td>
-        <td style="text-align:center;padding:6px;border:1px solid #334155;">${escapeHtml(CATEGORY_LABELS[lt.category])}</td>
-        <td style="padding:6px;border:1px solid #334155;font-weight:bold;">${escapeHtml(lt.subject)}</td>
-        <td style="padding:6px;border:1px solid #334155;">${escapeHtml(lt.recipientLine1)}</td>
-      </tr>
-    `
-      )
-      .join('');
-
-    const html = `
-      <!DOCTYPE html>
-      <html lang="id">
-        <head>
-          <meta charset="utf-8">
-          <title>Buku Agenda Surat Keluar - ${escapeHtml(activeAcademicYear)}</title>
-          <style>
-            @page { size: 215mm 330mm; margin: 14mm; }
-            body { font-family: 'Times New Roman', serif; color: #0f172a; font-size: 11.5px; margin: 0; }
-            h2 { text-align: center; text-transform: uppercase; font-size: 14.5px; margin: 12px 0 4px 0; }
-            p.sub { text-align: center; font-weight: bold; margin: 0 0 14px 0; font-size: 11.5px; }
-            table { width: 100%; border-collapse: collapse; }
-            th { background: #0f172a !important; color: #ffffff !important; padding: 7px 6px; border: 1px solid #0f172a; font-size: 10.5px; text-transform: uppercase; }
-          </style>
-        </head>
-        <body>
-          ${kopHtml}
-          <h2>BUKU AGENDA ARSIP SURAT KELUAR</h2>
-          <p class="sub">Tahun Ajaran ${escapeHtml(activeAcademicYear)} (${archiveLetters.length} Surat Tersimpan)</p>
-          <table>
-            <thead>
-              <tr>
-                <th style="width:34px;">No</th>
-                <th style="width:180px;">Nomor Surat</th>
-                <th style="width:110px;">Tanggal</th>
-                <th style="width:105px;">Kategori</th>
-                <th>Hal / Perihal</th>
-                <th>Tujuan</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${rowsHtml || '<tr><td colspan="6" style="text-align:center;padding:12px;border:1px solid #334155;">Belum ada surat tersimpan.</td></tr>'}
-            </tbody>
-          </table>
-        </body>
-      </html>
-    `;
-    printHtmlDocument(html);
+    setViewModeTab('agenda_keluar');
+    showSuccessToast('Dibuka di Buku Agenda Surat Keluar format resmi (siap cetak & tanda tangan).');
   };
 
   const renderPreviewEmailLinks = (emailLine: string) => {
@@ -1724,13 +1809,13 @@ export const LettersView: React.FC = () => {
         </div>
       </div>
 
-      {/* Main Mode Switcher: Buat & Edit Surat vs Kumpulan Surat Tersimpan */}
+      {/* Main Mode Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 bg-white p-1.5 rounded-2xl border border-slate-200 shadow-xs">
+        <div className="flex flex-wrap items-center gap-1.5 bg-white p-1.5 rounded-2xl border border-slate-200 shadow-xs">
           <button
             type="button"
             onClick={() => setViewModeTab('editor')}
-            className={`px-4 py-2 rounded-xl text-xs font-black flex items-center space-x-2 transition-all cursor-pointer ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center space-x-2 transition-all cursor-pointer ${
               viewModeTab === 'editor'
                 ? 'bg-emerald-600 text-white shadow-sm'
                 : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
@@ -1741,15 +1826,43 @@ export const LettersView: React.FC = () => {
           </button>
           <button
             type="button"
+            onClick={() => setViewModeTab('agenda_masuk')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center space-x-2 transition-all cursor-pointer ${
+              viewModeTab === 'agenda_masuk'
+                ? 'bg-emerald-600 text-white shadow-sm'
+                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            <Inbox className="w-3.5 h-3.5" />
+            <span>
+              Buku Agenda Surat Masuk ({agendaEntries.filter((e) => e.direction === 'masuk').length})
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewModeTab('agenda_keluar')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center space-x-2 transition-all cursor-pointer ${
+              viewModeTab === 'agenda_keluar'
+                ? 'bg-emerald-600 text-white shadow-sm'
+                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            <Send className="w-3.5 h-3.5" />
+            <span>
+              Buku Agenda Surat Keluar ({outgoingAgendaCount})
+            </span>
+          </button>
+          <button
+            type="button"
             onClick={() => setViewModeTab('archive')}
-            className={`px-4 py-2 rounded-xl text-xs font-black flex items-center space-x-2 transition-all cursor-pointer ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center space-x-2 transition-all cursor-pointer ${
               viewModeTab === 'archive'
                 ? 'bg-emerald-600 text-white shadow-sm'
                 : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
             }`}
           >
             <Archive className="w-3.5 h-3.5" />
-            <span>Kumpulan Surat Tersimpan ({letters.length})</span>
+            <span>Kumpulan Surat ({letters.length})</span>
           </button>
         </div>
       </div>
@@ -1763,7 +1876,18 @@ export const LettersView: React.FC = () => {
             className="px-4 py-2 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center space-x-1.5 shadow-sm cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            <span>Buat Surat Baru (Pemberitahuan)</span>
+            <span>Buat Surat Keluar</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setViewModeTab('agenda_masuk');
+              setIncomingModalSignal((n) => n + 1);
+            }}
+            className="px-4 py-2 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-black flex items-center space-x-1.5 shadow-sm cursor-pointer"
+          >
+            <Inbox className="w-4 h-4 text-emerald-400" />
+            <span>+ Catat Surat Masuk</span>
           </button>
           <button
             type="button"
@@ -1804,7 +1928,7 @@ export const LettersView: React.FC = () => {
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              placeholder="Cari nomor / hal / isi surat..."
+              placeholder="Cari nomor / hal / pengirim..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-2xl text-xs font-semibold text-slate-900 focus:bg-white focus:outline-hidden focus:border-emerald-600"
@@ -1834,6 +1958,32 @@ export const LettersView: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* ===================================================================== */}
+      {/* BUKU AGENDA SURAT MASUK & KELUAR                                      */}
+      {/* ===================================================================== */}
+      {(viewModeTab === 'agenda_masuk' || viewModeTab === 'agenda_keluar') && (
+        <LetterAgendaSection
+          direction={viewModeTab === 'agenda_masuk' ? 'masuk' : 'keluar'}
+          academicYear={activeAcademicYear}
+          letters={letters}
+          agendaEntries={agendaEntries}
+          agendaConfig={agendaConfig}
+          sharedAssets={sharedAssets}
+          searchQuery={searchQuery}
+          openCreateSignal={incomingModalSignal}
+          onSaveAgendaEntry={saveCloudLetterAgenda}
+          onDeleteAgendaEntry={deleteCloudLetterAgenda}
+          onSaveAgendaConfig={saveCloudLetterAgendaConfig}
+          onUploadSharedAsset={(field, file) => handleUploadSharedAsset(field, file)}
+          onRemoveSharedAsset={(field) => handleRemoveSharedAsset(field)}
+          onOpenLetterInEditor={(letterId) => {
+            setSelectedLetterId(letterId);
+            setViewModeTab('editor');
+          }}
+          onCreateOutgoingLetter={() => handleCreateLetter('pemberitahuan')}
+        />
+      )}
 
       {/* ===================================================================== */}
       {/* TAB 2: KUMPULAN SURAT TERSIMPAN (ARSIP AGENDA SURAT)                  */}
@@ -2602,21 +2752,29 @@ export const LettersView: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Stamp & Signature Toggles + Optional Upload */}
+                  {/* Stamp & Signature Toggles + Server Cloud Upload */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 bg-emerald-50/60 rounded-2xl border border-emerald-200">
                     <div className="space-y-2">
-                      <label className="flex items-center space-x-2 text-xs font-black text-slate-800 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={selectedLetter.showStamp}
-                          onChange={(e) =>
-                            updateLetterField(selectedLetter.id, 'showStamp', e.target.checked)
-                          }
-                          className="rounded accent-emerald-600"
-                        />
-                        <Stamp className="w-3.5 h-3.5 text-blue-700" />
-                        <span>Tampilkan Stempel</span>
-                      </label>
+                      <div className="flex items-center justify-between gap-1">
+                        <label className="flex items-center space-x-2 text-xs font-black text-slate-800 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={selectedLetter.showStamp}
+                            onChange={(e) =>
+                              updateLetterField(selectedLetter.id, 'showStamp', e.target.checked)
+                            }
+                            className="rounded accent-emerald-600"
+                          />
+                          <Stamp className="w-3.5 h-3.5 text-blue-700" />
+                          <span>Tampilkan Stempel</span>
+                        </label>
+                        {(sharedAssets?.customStampUrl || selectedLetter.customStampUrl) && (
+                          <span className="inline-flex items-center space-x-1 text-[9.5px] font-black text-emerald-700 bg-white px-2 py-0.5 rounded-full border border-emerald-200">
+                            <CheckCircle2 className="w-2.5 h-2.5" />
+                            <span>Server Cloud</span>
+                          </span>
+                        )}
+                      </div>
                       <div className="flex flex-wrap items-center gap-1.5">
                         <button
                           type="button"
@@ -2624,34 +2782,17 @@ export const LettersView: React.FC = () => {
                           className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-[10px] font-bold text-slate-700 hover:bg-slate-50 flex items-center space-x-1 cursor-pointer"
                         >
                           <Upload className="w-3 h-3" />
-                          <span>Ganti PNG Stempel</span>
+                          <span>Ganti PNG Stempel (Server)</span>
                         </button>
-                        {sharedAssets?.customStampUrl &&
-                          selectedLetter.customStampUrl !== sharedAssets.customStampUrl && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                updateLetterField(
-                                  selectedLetter.id,
-                                  'customStampUrl',
-                                  sharedAssets.customStampUrl
-                                );
-                                showSuccessToast('Stempel Madrasah dari Cloud diterapkan.');
-                              }}
-                              className="px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold cursor-pointer"
-                            >
-                              Pakai Stempel Cloud
-                            </button>
-                          )}
-                        {selectedLetter.customStampUrl && (
+                        {(sharedAssets?.customStampUrl || selectedLetter.customStampUrl) && (
                           <button
                             type="button"
                             onClick={() =>
-                              updateLetterField(selectedLetter.id, 'customStampUrl', undefined)
+                              handleRemoveSharedAsset('customStampUrl', selectedLetter.id)
                             }
                             className="px-2 py-1 rounded-lg bg-rose-50 text-rose-700 text-[10px] font-bold cursor-pointer"
                           >
-                            Default
+                            Hapus Stempel Server
                           </button>
                         )}
                       </div>
@@ -2672,18 +2813,26 @@ export const LettersView: React.FC = () => {
                     </div>
 
                     <div className="space-y-2">
-                      <label className="flex items-center space-x-2 text-xs font-black text-slate-800 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={selectedLetter.showSignature}
-                          onChange={(e) =>
-                            updateLetterField(selectedLetter.id, 'showSignature', e.target.checked)
-                          }
-                          className="rounded accent-emerald-600"
-                        />
-                        <PenTool className="w-3.5 h-3.5 text-slate-800" />
-                        <span>Tampilkan Tanda Tangan</span>
-                      </label>
+                      <div className="flex items-center justify-between gap-1">
+                        <label className="flex items-center space-x-2 text-xs font-black text-slate-800 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={selectedLetter.showSignature}
+                            onChange={(e) =>
+                              updateLetterField(selectedLetter.id, 'showSignature', e.target.checked)
+                            }
+                            className="rounded accent-emerald-600"
+                          />
+                          <PenTool className="w-3.5 h-3.5 text-slate-800" />
+                          <span>Tampilkan Tanda Tangan</span>
+                        </label>
+                        {(sharedAssets?.customSignatureUrl || selectedLetter.customSignatureUrl) && (
+                          <span className="inline-flex items-center space-x-1 text-[9.5px] font-black text-emerald-700 bg-white px-2 py-0.5 rounded-full border border-emerald-200">
+                            <CheckCircle2 className="w-2.5 h-2.5" />
+                            <span>Server Cloud</span>
+                          </span>
+                        )}
+                      </div>
                       <div className="flex flex-wrap items-center gap-1.5">
                         <button
                           type="button"
@@ -2691,38 +2840,17 @@ export const LettersView: React.FC = () => {
                           className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-[10px] font-bold text-slate-700 hover:bg-slate-50 flex items-center space-x-1 cursor-pointer"
                         >
                           <Upload className="w-3 h-3" />
-                          <span>Ganti PNG TTD</span>
+                          <span>Ganti PNG TTD (Server)</span>
                         </button>
-                        {sharedAssets?.customSignatureUrl &&
-                          selectedLetter.customSignatureUrl !== sharedAssets.customSignatureUrl && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                updateLetterField(
-                                  selectedLetter.id,
-                                  'customSignatureUrl',
-                                  sharedAssets.customSignatureUrl
-                                );
-                                showSuccessToast('TTD Kepala Sekolah dari Cloud diterapkan.');
-                              }}
-                              className="px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold cursor-pointer"
-                            >
-                              Pakai TTD Cloud
-                            </button>
-                          )}
-                        {selectedLetter.customSignatureUrl && (
+                        {(sharedAssets?.customSignatureUrl || selectedLetter.customSignatureUrl) && (
                           <button
                             type="button"
                             onClick={() =>
-                              updateLetterField(
-                                selectedLetter.id,
-                                'customSignatureUrl',
-                                undefined
-                              )
+                              handleRemoveSharedAsset('customSignatureUrl', selectedLetter.id)
                             }
                             className="px-2 py-1 rounded-lg bg-rose-50 text-rose-700 text-[10px] font-bold cursor-pointer"
                           >
-                            Default
+                            Hapus TTD Server
                           </button>
                         )}
                       </div>
@@ -3250,9 +3378,9 @@ export const LettersView: React.FC = () => {
                                     : 'hover:outline-1 hover:outline-dashed hover:outline-blue-500'
                                 }`}
                               >
-                                {selectedLetter.customStampUrl ? (
+                                {(sharedAssets?.customStampUrl || selectedLetter.customStampUrl) ? (
                                   <img
-                                    src={selectedLetter.customStampUrl}
+                                    src={sharedAssets?.customStampUrl || selectedLetter.customStampUrl}
                                     alt="Stempel"
                                     draggable={false}
                                     className="w-full h-full object-contain opacity-85 mix-blend-multiply pointer-events-none"
@@ -3283,9 +3411,9 @@ export const LettersView: React.FC = () => {
                                     : 'hover:outline-1 hover:outline-dashed hover:outline-emerald-600'
                                 }`}
                               >
-                                {selectedLetter.customSignatureUrl ? (
+                                {(sharedAssets?.customSignatureUrl || selectedLetter.customSignatureUrl) ? (
                                   <img
-                                    src={selectedLetter.customSignatureUrl}
+                                    src={sharedAssets?.customSignatureUrl || selectedLetter.customSignatureUrl}
                                     alt="Tanda Tangan"
                                     draggable={false}
                                     style={{

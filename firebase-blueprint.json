@@ -411,9 +411,72 @@
         "customStampUrl": { "type": "string", "maxLength": 250000 },
         "customSignatureUrl": { "type": "string", "maxLength": 250000 },
         "customGuruSignatureUrl": { "type": "string", "maxLength": 250000 },
+        "customTuSignatureUrl": { "type": "string", "maxLength": 250000 },
         "updatedAt": { "type": "number" }
       },
       "required": ["id", "updatedAt"]
+    },
+    "letter_agenda": {
+      "title": "LetterAgendaEntry",
+      "description": "Buku Agenda entries for Surat Masuk and auto-synced Surat Keluar",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "direction": { "type": "string", "enum": ["masuk", "keluar"] },
+        "academicYear": { "type": "string", "maxLength": 32 },
+        "agendaNumber": { "type": "string", "maxLength": 32 },
+        "agendaDate": { "type": "string", "maxLength": 32 },
+        "senderOrRecipient": { "type": "string", "maxLength": 240 },
+        "letterNumber": { "type": "string", "maxLength": 120 },
+        "letterDate": { "type": "string", "maxLength": 32 },
+        "subject": { "type": "string", "maxLength": 400 },
+        "disposition": { "type": "string", "maxLength": 240 },
+        "notesParaf": { "type": "string", "maxLength": 240 },
+        "sourceLetterId": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "number" }
+      },
+      "required": [
+        "id",
+        "direction",
+        "academicYear",
+        "agendaNumber",
+        "agendaDate",
+        "senderOrRecipient",
+        "letterNumber",
+        "subject",
+        "updatedAt"
+      ]
+    },
+    "letter_agenda_configs": {
+      "title": "LetterAgendaConfig",
+      "description": "Server-persisted signature block metadata and stamp/signature layout for Buku Agenda",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "pengelolaArsip": { "type": "string", "maxLength": 120 },
+        "tuTitleLine1": { "type": "string", "maxLength": 120 },
+        "tuTitleLine2": { "type": "string", "maxLength": 160 },
+        "tuName": { "type": "string", "maxLength": 120 },
+        "headDateText": { "type": "string", "maxLength": 120 },
+        "headTitleLine1": { "type": "string", "maxLength": 120 },
+        "headTitleLine2": { "type": "string", "maxLength": 120 },
+        "headName": { "type": "string", "maxLength": 120 },
+        "headNip": { "type": "string", "maxLength": 64 },
+        "showStamp": { "type": "boolean" },
+        "showHeadSignature": { "type": "boolean" },
+        "showTuSignature": { "type": "boolean" },
+        "stampOffsetX": { "type": "number" },
+        "stampOffsetY": { "type": "number" },
+        "stampSize": { "type": "number" },
+        "headSignOffsetX": { "type": "number" },
+        "headSignOffsetY": { "type": "number" },
+        "headSignScale": { "type": "number" },
+        "tuSignOffsetX": { "type": "number" },
+        "tuSignOffsetY": { "type": "number" },
+        "tuSignScale": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "pengelolaArsip", "tuName", "headName", "updatedAt"]
     },
     "rombel_items": {
       "title": "RombelWorkspaceItem",
@@ -627,6 +690,14 @@
       "ekstrakurikuler_workspaces": {
         "entity": "ekstrakurikuler_workspaces",
         "description": "Ekstrakurikuler administration workspace per academic year"
+      },
+      "letter_agenda": {
+        "entity": "letter_agenda",
+        "description": "Buku Agenda Surat Masuk dan Surat Keluar"
+      },
+      "letter_agenda_configs": {
+        "entity": "letter_agenda_configs",
+        "description": "Configuration for Buku Agenda signers, dates, and stamp/signature positioning"
       }
     }
   }

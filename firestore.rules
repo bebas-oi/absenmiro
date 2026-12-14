@@ -206,12 +206,13 @@ service cloud.firestore {
         && assetId.matches('^[a-zA-Z0-9_\\-]+$')
         && request.resource.data.keys().hasAll(['id', 'updatedAt'])
         && request.resource.data.keys().hasOnly([
-          'id', 'customStampUrl', 'customSignatureUrl', 'customGuruSignatureUrl', 'updatedAt'
+          'id', 'customStampUrl', 'customSignatureUrl', 'customGuruSignatureUrl', 'customTuSignatureUrl', 'updatedAt'
         ])
         && request.resource.data.id == assetId
         && (!('customStampUrl' in request.resource.data) || (request.resource.data.customStampUrl is string && request.resource.data.customStampUrl.size() <= 250000))
         && (!('customSignatureUrl' in request.resource.data) || (request.resource.data.customSignatureUrl is string && request.resource.data.customSignatureUrl.size() <= 250000))
         && (!('customGuruSignatureUrl' in request.resource.data) || (request.resource.data.customGuruSignatureUrl is string && request.resource.data.customGuruSignatureUrl.size() <= 250000))
+        && (!('customTuSignatureUrl' in request.resource.data) || (request.resource.data.customTuSignatureUrl is string && request.resource.data.customTuSignatureUrl.size() <= 250000))
         && request.resource.data.updatedAt is number;
       allow delete: if assetId is string && assetId.size() > 0 && assetId.size() <= 64;
     }
@@ -500,6 +501,89 @@ service cloud.firestore {
       allow read: if true;
       allow create, update: if isValidBerkasId(workspaceId) && isValidEkstraWorkspace(request.resource.data, workspaceId);
       allow delete: if isValidBerkasId(workspaceId);
+    }
+
+    function isValidLetterAgendaEntry(data, agendaId) {
+      return data.keys().hasAll([
+          'id', 'direction', 'academicYear', 'agendaNumber', 'agendaDate',
+          'senderOrRecipient', 'letterNumber', 'subject', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'direction', 'academicYear', 'agendaNumber', 'agendaDate',
+          'senderOrRecipient', 'letterNumber', 'letterDate', 'subject',
+          'disposition', 'notesParaf', 'sourceLetterId', 'updatedAt'
+        ])
+        && data.id == agendaId
+        && data.direction in ['masuk', 'keluar']
+        && data.academicYear is string && data.academicYear.size() <= 32
+        && data.agendaNumber is string && data.agendaNumber.size() <= 32
+        && data.agendaDate is string && data.agendaDate.size() <= 32
+        && data.senderOrRecipient is string && data.senderOrRecipient.size() <= 240
+        && data.letterNumber is string && data.letterNumber.size() <= 120
+        && (!('letterDate' in data) || (data.letterDate is string && data.letterDate.size() <= 32))
+        && data.subject is string && data.subject.size() <= 400
+        && (!('disposition' in data) || (data.disposition is string && data.disposition.size() <= 240))
+        && (!('notesParaf' in data) || (data.notesParaf is string && data.notesParaf.size() <= 240))
+        && (!('sourceLetterId' in data) || (data.sourceLetterId is string && data.sourceLetterId.size() <= 160))
+        && data.updatedAt is number && data.updatedAt > 0;
+    }
+
+    // Buku Agenda Surat Masuk & Surat Keluar
+    match /letter_agenda/{agendaId} {
+      allow read: if true;
+      allow create, update: if agendaId is string
+        && agendaId.size() > 0 && agendaId.size() <= 160
+        && agendaId.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidLetterAgendaEntry(request.resource.data, agendaId);
+      allow delete: if agendaId is string && agendaId.size() > 0 && agendaId.size() <= 160;
+    }
+
+    function isValidLetterAgendaConfig(data, configId) {
+      return data.keys().hasAll([
+          'id', 'pengelolaArsip', 'tuName', 'headName', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'pengelolaArsip', 'tuTitleLine1', 'tuTitleLine2', 'tuName',
+          'headDateText', 'headTitleLine1', 'headTitleLine2', 'headName', 'headNip',
+          'showStamp', 'showHeadSignature', 'showTuSignature',
+          'stampOffsetX', 'stampOffsetY', 'stampSize',
+          'headSignOffsetX', 'headSignOffsetY', 'headSignScale',
+          'tuSignOffsetX', 'tuSignOffsetY', 'tuSignScale',
+          'updatedAt'
+        ])
+        && data.id == configId
+        && data.pengelolaArsip is string && data.pengelolaArsip.size() <= 120
+        && (!('tuTitleLine1' in data) || (data.tuTitleLine1 is string && data.tuTitleLine1.size() <= 120))
+        && (!('tuTitleLine2' in data) || (data.tuTitleLine2 is string && data.tuTitleLine2.size() <= 160))
+        && data.tuName is string && data.tuName.size() <= 120
+        && (!('headDateText' in data) || (data.headDateText is string && data.headDateText.size() <= 120))
+        && (!('headTitleLine1' in data) || (data.headTitleLine1 is string && data.headTitleLine1.size() <= 120))
+        && (!('headTitleLine2' in data) || (data.headTitleLine2 is string && data.headTitleLine2.size() <= 120))
+        && data.headName is string && data.headName.size() <= 120
+        && (!('headNip' in data) || (data.headNip is string && data.headNip.size() <= 64))
+        && (!('showStamp' in data) || data.showStamp is bool)
+        && (!('showHeadSignature' in data) || data.showHeadSignature is bool)
+        && (!('showTuSignature' in data) || data.showTuSignature is bool)
+        && (!('stampOffsetX' in data) || data.stampOffsetX is number)
+        && (!('stampOffsetY' in data) || data.stampOffsetY is number)
+        && (!('stampSize' in data) || data.stampSize is number)
+        && (!('headSignOffsetX' in data) || data.headSignOffsetX is number)
+        && (!('headSignOffsetY' in data) || data.headSignOffsetY is number)
+        && (!('headSignScale' in data) || data.headSignScale is number)
+        && (!('tuSignOffsetX' in data) || data.tuSignOffsetX is number)
+        && (!('tuSignOffsetY' in data) || data.tuSignOffsetY is number)
+        && (!('tuSignScale' in data) || data.tuSignScale is number)
+        && data.updatedAt is number && data.updatedAt > 0;
+    }
+
+    // Buku Agenda Signature & Layout Config
+    match /letter_agenda_configs/{configId} {
+      allow read: if true;
+      allow create, update: if configId is string
+        && configId.size() > 0 && configId.size() <= 64
+        && configId.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidLetterAgendaConfig(request.resource.data, configId);
+      allow delete: if configId is string && configId.size() > 0 && configId.size() <= 64;
     }
   }
 }

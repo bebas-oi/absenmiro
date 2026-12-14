@@ -566,6 +566,50 @@ export interface SchoolLetter {
   updatedAt: number;
 }
 
+export type LetterAgendaDirection = 'masuk' | 'keluar';
+
+export interface LetterAgendaEntry {
+  id: string;
+  direction: LetterAgendaDirection;
+  academicYear: string;
+  agendaNumber: string;
+  agendaDate: string; // Tgl. Diterima (masuk) or Tgl. Surat/Kirim (keluar) YYYY-MM-DD
+  senderOrRecipient: string; // Asal Surat / Pengirim (masuk) or Tujuan / Penerima (keluar)
+  letterNumber: string;
+  letterDate?: string; // YYYY-MM-DD
+  subject: string; // Perihal / Ringkasan Isi
+  disposition?: string; // Disposisi / Tujuan (masuk) or Kategori / Pengolah (keluar)
+  notesParaf?: string; // Ket. / Paraf
+  sourceLetterId?: string; // Linked SchoolLetter.id for auto-synced Surat Keluar
+  updatedAt: number;
+}
+
+export interface LetterAgendaConfig {
+  id: string; // 'default'
+  pengelolaArsip: string;
+  tuTitleLine1: string;
+  tuTitleLine2: string;
+  tuName: string;
+  headDateText: string;
+  headTitleLine1: string;
+  headTitleLine2: string;
+  headName: string;
+  headNip: string;
+  showStamp: boolean;
+  showHeadSignature: boolean;
+  showTuSignature: boolean;
+  stampOffsetX: number;
+  stampOffsetY: number;
+  stampSize: number;
+  headSignOffsetX: number;
+  headSignOffsetY: number;
+  headSignScale: number;
+  tuSignOffsetX: number;
+  tuSignOffsetY: number;
+  tuSignScale: number;
+  updatedAt: number;
+}
+
 export type OrgChartTier = 'pembina' | 'kepala' | 'staf' | 'waka' | 'guru' | 'siswa';
 
 export interface OrgChartNode {
@@ -736,6 +780,7 @@ export interface SharedSchoolAssets {
   customStampUrl?: string;
   customSignatureUrl?: string;
   customGuruSignatureUrl?: string;
+  customTuSignatureUrl?: string;
   updatedAt: number;
 }
 

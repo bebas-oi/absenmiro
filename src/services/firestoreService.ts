@@ -27,6 +27,8 @@ import {
   ExamScheduleItem,
   ExamType,
   GradeKatrolSheet,
+  LetterAgendaConfig,
+  LetterAgendaEntry,
   MadrasahBerkas,
   NotaDocument,
   PkkmDocument,
@@ -74,6 +76,8 @@ const ROMBEL_ITEMS_COLLECTION = 'rombel_items';
 const ROMBEL_BOARDS_COLLECTION = 'rombel_boards';
 const TEACHER_ATTENDANCE_COLLECTION = 'teacher_attendance';
 const EKSTRA_WORKSPACES_COLLECTION = 'ekstrakurikuler_workspaces';
+const LETTER_AGENDA_COLLECTION = 'letter_agenda';
+const LETTER_AGENDA_CONFIGS_COLLECTION = 'letter_agenda_configs';
 
 function sanitizeFirestoreDocId(rawId: string, fallback = 'doc'): string {
   const cleaned = (rawId || fallback).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
@@ -1148,6 +1152,9 @@ export async function saveCloudSchoolAssets(
     if (patch.customGuruSignatureUrl === undefined && 'customGuruSignatureUrl' in patch) {
       delete next.customGuruSignatureUrl;
     }
+    if (patch.customTuSignatureUrl === undefined && 'customTuSignatureUrl' in patch) {
+      delete next.customTuSignatureUrl;
+    }
     await setDoc(docRef, stripUndefined(next));
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
@@ -1216,6 +1223,244 @@ export async function deleteCloudLetter(letterId: string): Promise<void> {
     await deleteDoc(doc(db, SCHOOL_LETTERS_COLLECTION, safeId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+// ==========================================
+// BUKU AGENDA SURAT MASUK & KELUAR
+// ==========================================
+export function subscribeCloudLetterAgenda(
+  callback: (entries: LetterAgendaEntry[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const q = query(collection(db, LETTER_AGENDA_COLLECTION), limit(500));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: LetterAgendaEntry[] = [];
+      snap.forEach((d) => {
+        items.push({ ...(d.data() as LetterAgendaEntry), id: d.id });
+      });
+      items.sort((a, b) => (a.agendaDate || '').localeCompare(b.agendaDate || '') || (a.agendaNumber || '').localeCompare(b.agendaNumber || '', undefined, { numeric: true }));
+      callback(items);
+    },
+    (err) => {
+      console.warn('[Firestore] LetterAgenda subscription notice:', err.message);
+      onError?.(err);
+    }
+  );
+}
+
+export async function saveCloudLetterAgenda(entry: LetterAgendaEntry): Promise<void> {
+  const safeId = sanitizeFirestoreDocId(entry.id, `agenda-${Date.now()}`);
+  const path = `${LETTER_AGENDA_COLLECTION}/${safeId}`;
+  try {
+    await setDoc(
+      doc(db, LETTER_AGENDA_COLLECTION, safeId),
+      stripUndefined({ ...entry, id: safeId })
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteCloudLetterAgenda(agendaId: string): Promise<void> {
+  const safeId = sanitizeFirestoreDocId(agendaId);
+  const path = `${LETTER_AGENDA_COLLECTION}/${safeId}`;
+  try {
+    await deleteDoc(doc(db, LETTER_AGENDA_COLLECTION, safeId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeCloudLetterAgendaConfig(
+  callback: (config: LetterAgendaConfig | null) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const docRef = doc(db, LETTER_AGENDA_CONFIGS_COLLECTION, 'default');
+  return onSnapshot(
+    docRef,
+    (snap) => {
+      if (snap.metadata.fromCache && !snap.exists()) return;
+      if (snap.exists()) {
+        callback({ ...(snap.data() as LetterAgendaConfig), id: snap.id });
+      } else {
+        callback(null);
+      }
+    },
+    (err) => {
+      console.warn('[Firestore] LetterAgendaConfig subscription notice:', err.message);
+      onError?.(err);
+    }
+  );
+}
+
+export async function saveCloudLetterAgendaConfig(config: LetterAgendaConfig): Promise<void> {
+  const safeId = sanitizeFirestoreDocId(config.id || 'default', 'default');
+  const path = `${LETTER_AGENDA_CONFIGS_COLLECTION}/${safeId}`;
+  try {
+    await setDoc(
+      doc(db, LETTER_AGENDA_CONFIGS_COLLECTION, safeId),
+      stripUndefined({ ...config, id: safeId })
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export const ARCHIVED_KELUAR_2026_ENTRIES: LetterAgendaEntry[] = [
+  {
+    id: 'keluar_arsip_2026_07',
+    direction: 'keluar',
+    academicYear: '2026/2027',
+    agendaNumber: '001',
+    agendaDate: '2026-01-05',
+    letterDate: '2026-01-05',
+    letterNumber: '07/LPM-NU.75/I/2026',
+    senderOrRecipient: 'Bapak/Ibu Wali Murid\nMI Islamiyah Rowosari',
+    subject: 'Daring karena acara HAB Kemenag ke-80',
+    disposition: 'Pemberitahuan',
+    notesParaf: '',
+    updatedAt: 1767571200000,
+  },
+  {
+    id: 'keluar_arsip_2026_27',
+    direction: 'keluar',
+    academicYear: '2026/2027',
+    agendaNumber: '002',
+    agendaDate: '2026-05-28',
+    letterDate: '2026-05-28',
+    letterNumber: '27/LPM-NU.75/V/2026',
+    senderOrRecipient: 'Bapak/Ibu Guru\nMI Islamiyah Rowosari',
+    subject: 'Rapat Kelulusan Siswa TA 2025/2026',
+    disposition: '-',
+    notesParaf: '',
+    updatedAt: 1779926400000,
+  },
+  {
+    id: 'keluar_arsip_2026_32',
+    direction: 'keluar',
+    academicYear: '2026/2027',
+    agendaNumber: '003',
+    agendaDate: '2026-06-08',
+    letterDate: '2026-06-08',
+    letterNumber: '32/LPM-NU.75/VI/2026',
+    senderOrRecipient: 'Bapak/Ibu Wali Murid\nKelas 1-5\nMI Islamiyah Rowosari',
+    subject: 'Pengambilan Raport',
+    disposition: '-',
+    notesParaf: '',
+    updatedAt: 1780876800000,
+  },
+  {
+    id: 'keluar_arsip_2026_33',
+    direction: 'keluar',
+    academicYear: '2026/2027',
+    agendaNumber: '004',
+    agendaDate: '2026-07-08',
+    letterDate: '2026-07-08',
+    letterNumber: '33/LPM-NU.75/VII/2026',
+    senderOrRecipient: 'Bapak/Ibu Guru\nMI Islamiyah Rowosari',
+    subject: 'Pembagian Tugas Guru MI',
+    disposition: '',
+    notesParaf: '',
+    updatedAt: 1783468800000,
+  },
+  {
+    id: 'keluar_arsip_2026_34',
+    direction: 'keluar',
+    academicYear: '2026/2027',
+    agendaNumber: '005',
+    agendaDate: '2026-10-15',
+    letterDate: '2026-10-15',
+    letterNumber: '34/LPM-NU.75/X/2026',
+    senderOrRecipient: 'Bapak/Ibu Guru\nMI Islamiyah Rowosari',
+    subject: 'Rapat Guru',
+    disposition: '',
+    notesParaf: '',
+    updatedAt: 1792022400000,
+  },
+  {
+    id: 'keluar_arsip_2026_47',
+    direction: 'keluar',
+    academicYear: '2026/2027',
+    agendaNumber: '006',
+    agendaDate: '2026-10-21',
+    letterDate: '2026-10-21',
+    letterNumber: '47/LPM-NU.75/X/2026',
+    senderOrRecipient: 'Bapak/Ibu Wali Murid\nMI Islamiyah Rowosari',
+    subject: 'Daring karena acara HSN 2026',
+    disposition: 'Pemberitahuan',
+    notesParaf: '',
+    updatedAt: 1792540800000,
+  },
+];
+
+export async function seedArchivedKeluarAgenda2026Once(): Promise<boolean> {
+  const sentinelRef = doc(db, LETTER_AGENDA_CONFIGS_COLLECTION, 'seed_keluar_2026');
+  try {
+    const sentinelSnap = await getDoc(sentinelRef);
+    if (sentinelSnap.exists()) {
+      return false;
+    }
+
+    const existingSnap = await getDocs(query(collection(db, LETTER_AGENDA_COLLECTION), limit(500)));
+    const existingIds = new Set<string>();
+    const existingNumbers = new Set<string>();
+    let sample048Doc: LetterAgendaEntry | null = null;
+
+    existingSnap.forEach((d) => {
+      const data = { ...(d.data() as LetterAgendaEntry), id: d.id };
+      existingIds.add(d.id);
+      if (data.direction === 'keluar' && data.letterNumber) {
+        existingNumbers.add(data.letterNumber.trim().toLowerCase());
+      }
+      if (d.id === 'keluar_letter-sample-048' || data.sourceLetterId === 'letter-sample-048') {
+        sample048Doc = data;
+      }
+    });
+
+    const batch = writeBatch(db);
+    const now = Date.now();
+    let insertedCount = 0;
+
+    for (const entry of ARCHIVED_KELUAR_2026_ENTRIES) {
+      const normNum = entry.letterNumber.trim().toLowerCase();
+      if (!existingIds.has(entry.id) && !existingNumbers.has(normNum)) {
+        batch.set(
+          doc(db, LETTER_AGENDA_COLLECTION, entry.id),
+          stripUndefined({ ...entry, updatedAt: now })
+        );
+        insertedCount += 1;
+      }
+    }
+
+    if (
+      sample048Doc &&
+      ['001', '002', '003', '004', '005', '006'].includes(
+        String((sample048Doc as LetterAgendaEntry).agendaNumber || '').trim()
+      )
+    ) {
+      const docToUpdate = sample048Doc as LetterAgendaEntry;
+      batch.set(
+        doc(db, LETTER_AGENDA_COLLECTION, docToUpdate.id),
+        stripUndefined({ ...docToUpdate, agendaNumber: '007', updatedAt: now })
+      );
+    }
+
+    batch.set(sentinelRef, {
+      id: 'seed_keluar_2026',
+      pengelolaArsip: 'Petugas Administrasi',
+      tuName: 'Ali Mas’ud, S.Pd.',
+      headName: 'Muhamad Mansyur, S.Pd.',
+      updatedAt: now,
+    });
+
+    await batch.commit();
+    return insertedCount > 0;
+  } catch (err) {
+    console.warn('[Firestore] seedArchivedKeluarAgenda2026Once notice:', err);
+    return false;
   }
 }
 
