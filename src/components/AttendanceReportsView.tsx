@@ -755,11 +755,15 @@ export const AttendanceReportsView: React.FC = () => {
   const getHomeroomTeacherName = (): string | undefined => {
     if (selectedClasses.length !== 1) return undefined;
     const className = selectedClasses[0];
-    const room = Array.isArray(accessibleClasses) ? accessibleClasses.find((c: any) => c?.name === className) : undefined;
-    const byId = room?.homeroomTeacherId && Array.isArray(teachers) ? teachers.find((t: any) => t?.id === room.homeroomTeacherId)?.name : undefined;
-    if (byId) return byId;
-    const byAssigned = Array.isArray(teachers) ? teachers.find((t: any) => t?.assignedClass === className)?.name : undefined;
-    if (byAssigned) return byAssigned;
+    try {
+      const room = Array.isArray(accessibleClasses) ? accessibleClasses.find((c: any) => c?.name === className) : undefined;
+      const byId = room?.homeroomTeacherId && Array.isArray(teachers) ? teachers.find((t: any) => t?.id === room.homeroomTeacherId)?.name : undefined;
+      if (byId) return byId;
+      const byAssigned = Array.isArray(teachers) ? teachers.find((t: any) => t?.assignedClass === className)?.name : undefined;
+      if (byAssigned) return byAssigned;
+    } catch {
+      // Abaikan; gunakan nama wali kelas bawaan di bawah.
+    }
     const fallback: Record<string, string> = {
       'Kelas 1': 'Tri Susi Aririmba, S.Pd',
       'Kelas 2': 'Eva Ayu Lestari, S.Pd',
