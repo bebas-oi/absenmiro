@@ -1307,16 +1307,20 @@ const normalizeSchoolName = (name?: string): string => {
   // catatan yang sudah ada tidak ditimpa, dihapus, atau didobel.
   useEffect(() => {
     const BULK_CLASS = 'Kelas 1';
-if (BULK_CLASS === 'Kelas 1') return;
-if (localStorage.getItem('bulk_done_' + BULK_CLASS)) return;
+
+if (localStorage.getItem('bulk_cloud_done_' + BULK_CLASS)) return;
     const classStudents = students.filter((s) => s.className === BULK_CLASS);
+let cancelled = false;
+void (async () => {
+const cloudRecords = await fetchCloudAttendanceByRange('2026-07-13', '2026-12-12').catch(() => [] as AttendanceRecord[]);
+if (cancelled) return;
     if (classStudents.length === 0) return;
     const schoolDays: string[] = [];
     for (let d = new Date(Date.UTC(2026, 6, 13)); d <= new Date(Date.UTC(2026, 11, 12)); d.setUTCDate(d.getUTCDate() + 1)) {
       if (d.getUTCDay() !== 0) schoolDays.push(d.toISOString().slice(0, 10));
     }
     const existingKeys = new Set(
-      attendance
+      cloudRecords
         .filter((rec) => rec.className === BULK_CLASS && rec.date >= '2026-07-13' && rec.date <= '2026-12-12')
         .map((rec) => `${rec.studentId}|${rec.date}`)
     );
@@ -1365,17 +1369,17 @@ if (localStorage.getItem('bulk_done_' + BULK_CLASS)) return;
         });
       });
     });
-    if (newRecords.length === 0) return;
+    if (newRecords.length === 0) { localStorage.setItem('bulk_cloud_done_' + BULK_CLASS, '1'); return; }
     setAttendance((prev) => {
       const prevKeys = new Set(prev.map((rec) => `${rec.studentId}|${rec.date}`));
       const fresh = newRecords.filter((rec) => !prevKeys.has(`${rec.studentId}|${rec.date}`));
       return fresh.length ? [...fresh, ...prev] : prev;
     });
-    window.setTimeout(() => localStorage.setItem('bulk_done_' + BULK_CLASS, '1'), newRecords.length * 20 + 90000);
+    window.setTimeout(() => localStorage.setItem('bulk_cloud_done_' + BULK_CLASS, '1'), newRecords.length * 20 + 90000);
 newRecords.forEach((rec, index) => {
       window.setTimeout(() => { void saveCloudAttendance(rec); void saveSupabaseAttendance(rec); }, Math.floor(index / 50) * 1000);
     });
-  }, [attendance, students]);
+  })();return () => { cancelled = true; };}, [students]);
 
   useEffect(() => {
     safeSetLocalStorage(STORAGE_KEYS.EXAM_SCHEDULES, JSON.stringify(examSchedules));
