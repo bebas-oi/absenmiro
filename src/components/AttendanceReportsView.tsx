@@ -413,7 +413,7 @@ const fetchedItems = supabaseItems && supabaseItems.length > 0 ? supabaseItems :
           key: `${startDate}_${endDate}`,
           startDate,
           endDate,
-          label: `Periode ${startDate} s.d. ${endDate}`,
+          label: `Periode ${formatDateDMY(startDate)} s.d. ${formatDateDMY(endDate)}`,
         });
       }
     }
@@ -427,7 +427,7 @@ const fetchedItems = supabaseItems && supabaseItems.length > 0 ? supabaseItems :
       key: `${batchDate}_${batchDate}`,
       startDate: batchDate,
       endDate: batchDate,
-      label: `Tanggal ${batchDate}`,
+      label: `Tanggal ${formatDateDMY(batchDate)}`,
     });
   }, [isBatchModalOpen, batchDate, loadCloudRange]);
 

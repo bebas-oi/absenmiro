@@ -1315,7 +1315,7 @@ export const TeacherAttendanceTab: React.FC = () => {
 
     const confirmed = await showConfirmDialog(
       'Hadirkan Semua Guru?',
-      `Isi status HADIR dengan jam masuk & pulang acak berbeda tiap guru untuk ${sortedTeachers.length} guru pada tanggal ${formatDateIndonesian(selectedDate)}? Guru yang sudah berstatus khusus (Izin/Sakit/Alpa/Dinas/Terlambat) tetap dipertahankan.`
+      `Isi status HADIR dengan jam masuk & pulang acak berbeda tiap guru untuk ${sortedTeachers.length} guru pada tanggal ${formatDateDMY(selectedDate)}? Guru yang sudah berstatus khusus (Izin/Sakit/Alpa/Dinas/Terlambat) tetap dipertahankan.`
     );
     if (!confirmed) return;
 
@@ -2283,7 +2283,7 @@ export const TeacherAttendanceTab: React.FC = () => {
 
     const detailRows = filteredPeriodRecords.map((rec, idx) => ({
       No: idx + 1,
-      Tanggal: rec.date,
+      Tanggal: formatDateDMY(rec.date),
       'Nama Guru': rec.teacherName,
       'NIP / NUPTK': rec.teacherNip || '-',
       Jabatan: rec.teacherRole || '-',
@@ -2299,7 +2299,7 @@ export const TeacherAttendanceTab: React.FC = () => {
     XLSX.utils.book_append_sheet(wb, wsDetail, 'Rincian Harian');
 
     const suffix =
-      periodMode === 'tahunan' ? `Tahunan_${selectedYear}` : `Periode_${formatDateDMY(startDate)}_sd_${endDate}`;
+      periodMode === 'tahunan' ? `Tahunan_${selectedYear}` : `Periode_${startDate}_sd_${endDate}`;
     XLSX.writeFile(wb, `Absensi_Guru_${suffix}.xlsx`);
   };
 
@@ -2614,7 +2614,7 @@ export const TeacherAttendanceTab: React.FC = () => {
     if (periodMode === 'harian') {
       orientation = 'portrait';
       reportTitle = 'DAFTAR HADIR HARIAN DEWAN GURU';
-      periodSubtitle = `Hari / Tanggal: ${formatDateIndonesian(selectedDate)} · Tahun Ajaran ${settings.activeAcademicYear}`;
+      periodSubtitle = `Hari / Tanggal: ${formatDateDMY(selectedDate)} · Tahun Ajaran ${settings.activeAcademicYear}`;
 
       const rowsHtml = printTeachers
         .map((t, idx) => {
@@ -2783,7 +2783,7 @@ export const TeacherAttendanceTab: React.FC = () => {
     } else {
       orientation = 'portrait';
       reportTitle = 'LAPORAN KEHADIRAN GURU PER PERIODE';
-      periodSubtitle = `Periode: ${formatDateIndonesian(startDate)} s/d ${formatDateIndonesian(endDate)}`;
+      periodSubtitle = `Periode: ${formatDateDMY(startDate)} s/d ${formatDateDMY(endDate)}`;
 
       const printSummaryRows = periodSummaryRows.filter((row) =>
         selectedPrintTeacherIdSet.has(row.teacher.id)
@@ -3563,7 +3563,7 @@ export const TeacherAttendanceTab: React.FC = () => {
                 Pengisian Absensi Guru Harian
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                {formatDateIndonesian(selectedDate)} · Klik tombol status untuk langsung menyimpan atau edit jam dan keterangan
+                {formatDateDMY(selectedDate)} · Klik tombol status untuk langsung menyimpan atau edit jam dan keterangan
               </p>
             </div>
 
@@ -4032,7 +4032,7 @@ export const TeacherAttendanceTab: React.FC = () => {
                 <h3 className="text-sm sm:text-base font-black text-slate-900">
                   {periodMode === 'tahunan'
                     ? `Rekapitulasi Kehadiran Guru Tahun ${selectedYear}`
-                    : `Rekapitulasi Kehadiran Guru Periode ${formatDateDMY(startDate)} s/d ${endDate}`}
+                    : `Rekapitulasi Kehadiran Guru Periode ${formatDateDMY(startDate)} s/d ${formatDateDMY(endDate)}`}
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
                   Ringkasan statistik kehadiran setiap guru berdasarkan log absensi manual
@@ -4299,7 +4299,7 @@ export const TeacherAttendanceTab: React.FC = () => {
                                 {idx + 1}
                               </td>
                               <td className="py-2.5 px-3 font-mono tabular-nums font-bold text-slate-800">
-                                {rec.date}
+                                {formatDateDMY(rec.date)}
                               </td>
                               <td className="py-2.5 px-3">
                                 <div className="font-bold text-slate-900">{rec.teacherName}</div>
@@ -6455,7 +6455,7 @@ export const TeacherAttendanceTab: React.FC = () => {
                                 {i + 1}
                               </td>
                               <td className="py-2 px-3 font-mono font-bold text-slate-700">
-                                {rec.date}
+                                {formatDateDMY(rec.date)}
                               </td>
                               <td className="py-2 px-3 font-black text-slate-900">
                                 {rec.teacherName}
