@@ -34,6 +34,7 @@ try {
     app,
     {
       localCache: memoryLocalCache(),
+    },
         
       
     databaseId
