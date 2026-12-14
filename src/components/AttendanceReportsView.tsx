@@ -30,7 +30,7 @@ import {
   generateDistinctRandomAttendanceTimes,
   getScheduledTimeOutBase,
 } from '../utils/attendanceTimeUtils';
-import { exportAttendanceToExcel, printFormalReport } from '../utils/exportUtils';
+import { exportAttendanceToExcel, printFormalReport, formatDateDMY } from '../utils/exportUtils';
 import { showConfirmDialog, showSuccessToast, showWarningToast } from '../utils/alerts';
 import { TeacherAttendanceTab } from './TeacherAttendanceTab';
 
@@ -833,7 +833,7 @@ const fetchedItems = supabaseItems && supabaseItems.length > 0 ? supabaseItems :
   const handleDelete = async (record: AttendanceRecord) => {
     const confirmed = await showConfirmDialog(
       'Hapus Log Presensi?',
-      `Hapus catatan presensi untuk ${record.studentName} pada tanggal ${record.date}?`
+      `Hapus catatan presensi untuk ${record.studentName} pada tanggal ${formatDateDMY(record.date)}?`
     );
     if (confirmed) {
       deleteAttendanceRecord(record.id);
@@ -2286,7 +2286,7 @@ const fetchedItems = supabaseItems && supabaseItems.length > 0 ? supabaseItems :
                             )}
                           </button>
                         </td>
-                        <td className="py-3 px-4 font-mono font-bold text-slate-700">{rec.date}</td>
+                        <td className="py-3 px-4 font-mono font-bold text-slate-700">{formatDateDMY(rec.date)}</td>
                         <td className="py-3 px-4 font-mono text-slate-600">{rec.nis}</td>
                         <td className="py-3 px-4 font-bold text-slate-900 uppercase">
                           {rec.studentName}
@@ -3083,7 +3083,7 @@ const fetchedItems = supabaseItems && supabaseItems.length > 0 ? supabaseItems :
                                 {i + 1}
                               </td>
                               <td className="py-2 px-3 font-mono font-bold text-slate-700">
-                                {rec.date}
+                                {formatDateDMY(rec.date)}
                               </td>
                               <td className="py-2 px-3 font-black text-slate-900 uppercase">
                                 {rec.studentName}

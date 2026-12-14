@@ -2,6 +2,15 @@ import * as XLSX from 'xlsx';
 import { AttendanceRecord, SchoolSettings, Student } from '../types';
 import { buildOfficialKopHtml, printHtmlDocument } from './printUtils';
 
+export function formatDateDMY(value?: string | null): string {
+  if (!value) return '-';
+  const m = String(value).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return `${m[3]}/${m[2]}/${m[1]}`;
+  const d = new Date(value);
+  if (!isNaN(d.getTime())) return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+  return String(value);
+}
+
 export function exportAttendanceToExcel(
   records: AttendanceRecord[],
   title: string,
@@ -18,7 +27,7 @@ export function exportAttendanceToExcel(
   // 1. Prepare data rows
   const dataRows = records.map((rec, index) => ({
     No: index + 1,
-    Tanggal: rec.date,
+    Tanggal: formatDateDMY(rec.date),
     NIS: rec.nis,
     'Nama Siswa': rec.studentName,
     Kelas: rec.className,
@@ -46,7 +55,7 @@ export function exportAttendanceToExcel(
     ['Alamat : Jl. Masjid Adiloko, No.03, Rt.04/Rw.04, Rowosari, Limpung, Batang'],
     [],
     [`LAPORAN REKAPITULASI PRESENSI SISWA (${title.toUpperCase()})`],
-    [`Periode: ${filterInfo.period.toUpperCase()}` + (filterInfo.startDate ? ` (${filterInfo.startDate} s/d ${filterInfo.endDate})` : '')],
+    [`Periode: ${filterInfo.period.toUpperCase()}` + (filterInfo.startDate ? ` (${formatDateDMY(filterInfo.startDate)} s/d ${formatDateDMY(filterInfo.endDate)})` : '')],
     [`Filter Kelas: ${filterInfo.classFilter}` + (filterInfo.studentName ? ` | Siswa: ${filterInfo.studentName}` : '')],
     [],
     ['RINGKASAN KEHADIRAN:'],
@@ -110,7 +119,7 @@ export function printFormalReport(
       (r, idx) => `
       <tr style="border-bottom: 1px solid #cbd5e1; font-size: 11px;">
         <td style="text-align: center; padding: 6px 4px;">${idx + 1}</td>
-        <td style="padding: 6px 6px; text-align: center;">${r.date}</td>
+        <td style="padding: 6px 6px; text-align: center;">${formatDateDMY(r.date)}</td>
         <td style="padding: 6px 6px; font-family: monospace; text-align: center;">${r.nis}</td>
         <td style="padding: 6px 6px; font-weight: 600;">${r.studentName}</td>
         <td style="padding: 6px 6px; text-align: center;">${r.className}</td>
@@ -320,7 +329,7 @@ export function printFormalReport(
         <h3>LAPORAN REKAPITULASI PRESENSI SISWA</h3>
         <p style="font-size: 11px; margin: 3px 0 0 0; color: #475569;">
           Periode: <strong>${filterInfo.period.toUpperCase()}</strong> ${
-            filterInfo.startDate ? `(${filterInfo.startDate} s/d ${filterInfo.endDate})` : ''
+            filterInfo.startDate ? `(${formatDateDMY(filterInfo.startDate)} s/d ${formatDateDMY(filterInfo.endDate)})` : ''
           } | Kelas: <strong>${filterInfo.classFilter}</strong>${filterInfo.homeroomTeacherName ? ` | Wali Kelas: <strong>${filterInfo.homeroomTeacherName}</strong>` : ''} ${
             filterInfo.studentName ? `| Siswa: <strong>${filterInfo.studentName} (${filterInfo.nis || ''})</strong>` : ''
           }
@@ -366,7 +375,7 @@ export function printFormalReport(
         </div>
 
         <div class="sign-box">
-          <p style="margin: 0;">Rowosari, ${todayFormatted}</p>
+          <p style="margin: 0;">Rowosari, ${formatDateDMY(new Date().toISOString())}</p>
           <p style="margin: 2px 0 0 0; font-weight: 600;">Petugas Operator Presensi</p>
           <div class="sign-space"></div>
           <p style="font-weight: 800; text-decoration: underline; margin: 0;">Staff Tata Usaha</p>

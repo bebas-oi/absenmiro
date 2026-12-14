@@ -464,6 +464,8 @@ interface ModalFormState {
   existingRecordId?: string;
 }
 
+const formatDateDMY = (value?: string | null): string => { if (!value) return '-'; const m = String(value).match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[3]}/${m[2]}/${m[1]}` : String(value); };
+
 export const TeacherAttendanceTab: React.FC = () => {
   const { teachers, classes, settings, currentDateString, currentUser, isGuru } = useApp();
 
@@ -815,7 +817,7 @@ export const TeacherAttendanceTab: React.FC = () => {
           key: `${startDate}_${endDate}`,
           startDate,
           endDate,
-          label: `Periode ${startDate} s.d. ${endDate}`,
+          label: `Periode ${formatDateDMY(startDate)} s.d. ${formatDateDMY(endDate)}`,
         });
       }
     }
@@ -1524,7 +1526,7 @@ export const TeacherAttendanceTab: React.FC = () => {
     if (isGuru) return;
     const confirmed = await showConfirmDialog(
       'Hapus Catatan Absensi Guru?',
-      `Hapus catatan absensi ${record.teacherName} pada tanggal ${record.date}?`
+      `Hapus catatan absensi ${record.teacherName} pada tanggal ${formatDateDMY(record.date)}?`
     );
     if (!confirmed) return;
     applyLocalRecordDelete(record.id);
@@ -2297,7 +2299,7 @@ export const TeacherAttendanceTab: React.FC = () => {
     XLSX.utils.book_append_sheet(wb, wsDetail, 'Rincian Harian');
 
     const suffix =
-      periodMode === 'tahunan' ? `Tahunan_${selectedYear}` : `Periode_${startDate}_sd_${endDate}`;
+      periodMode === 'tahunan' ? `Tahunan_${selectedYear}` : `Periode_${formatDateDMY(startDate)}_sd_${endDate}`;
     XLSX.writeFile(wb, `Absensi_Guru_${suffix}.xlsx`);
   };
 
@@ -4030,7 +4032,7 @@ export const TeacherAttendanceTab: React.FC = () => {
                 <h3 className="text-sm sm:text-base font-black text-slate-900">
                   {periodMode === 'tahunan'
                     ? `Rekapitulasi Kehadiran Guru Tahun ${selectedYear}`
-                    : `Rekapitulasi Kehadiran Guru Periode ${startDate} s/d ${endDate}`}
+                    : `Rekapitulasi Kehadiran Guru Periode ${formatDateDMY(startDate)} s/d ${endDate}`}
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
                   Ringkasan statistik kehadiran setiap guru berdasarkan log absensi manual
