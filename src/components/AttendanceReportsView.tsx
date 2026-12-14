@@ -355,11 +355,11 @@ export const AttendanceReportsView: React.FC = () => {
           if (!isMountedRef.current) return;
           if (isFirestoreQuotaError(err)) {
             setQuotaNotice(
-              `Kuota baca Firestore harian tercapai saat memuat ${label}. Data kehadiran siswa yang sudah tersimpan tetap ditampilkan dan tidak terhapus.`
+              `Kuota baca Firestore harian tercapai saat memuat ${label}. Data kehadiran siswa yang sudah tersimpan tetap ditampilkan dan tidak terhapus. (${err instanceof Error ? err.message.slice(0, 220) : String(err).slice(0, 220)})`
             );
           } else {
             setQuotaNotice(
-              `Gagal memuat data kehadiran cloud untuk ${label}. Data kehadiran yang sudah tersimpan tetap ditampilkan dan tidak terhapus.`
+              `Gagal memuat data kehadiran cloud untuk ${label}. Data kehadiran yang sudah tersimpan tetap ditampilkan dan tidak terhapus. (${err instanceof Error ? err.message.slice(0, 220) : String(err).slice(0, 220)})`
             );
           }
         } finally {

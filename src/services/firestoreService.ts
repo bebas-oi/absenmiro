@@ -462,16 +462,34 @@ export async function fetchCloudAttendanceByRange(
   if (!cleanStart || !cleanEnd) return [];
 
   try {
-    const q = query(
-      collection(db, ATTENDANCE_COLLECTION),
-      where('date', '>=', cleanStart),
-      where('date', '<=', cleanEnd)
-    );
-    const snap = await getDocs(q);
-    const items: AttendanceRecord[] = [];
-    snap.forEach((d) => {
-      items.push({ id: d.id, ...(d.data() as Omit<AttendanceRecord, 'id'>) });
-    });
+      const items: AttendanceRecord[] = [];
+const seenIds = new Set<string>();
+const startMs = Date.parse(cleanStart + 'T00:00:00Z');
+const endMs = Date.parse(cleanEnd + 'T00:00:00Z');
+const chunkMs = 7 * 24 * 60 * 60 * 1000;
+for (let cur = startMs; cur <= endMs; cur += chunkMs) {
+const chunkStart = new Date(cur).toISOString().slice(0, 10);
+const chunkEnd = new Date(Math.min(cur + chunkMs - 86400000, endMs)).toISOString().slice(0, 10);
+let lastError: unknown = null;
+let loaded = false;
+for (let attempt = 0; attempt < 3 && !loaded; attempt++) {
+try {
+const q = query(collection(db, ATTENDANCE_COLLECTION), where('date', '>=', chunkStart), where('date', '<=', chunkEnd));
+const snap = await getDocs(q);
+snap.forEach((d) => {
+if (!seenIds.has(d.id)) {
+seenIds.add(d.id);
+items.push({ id: d.id, ...(d.data() as Omit<AttendanceRecord, 'id'>) });
+}
+});
+loaded = true;
+} catch (chunkError) {
+lastError = chunkError;
+if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 800 * (attempt + 1)));
+}
+}
+if (!loaded) throw lastError;
+    }
     items.sort((a, b) => {
       if (a.date !== b.date) return b.date.localeCompare(a.date);
       return (a.studentName || '').localeCompare(b.studentName || '', 'id', {
